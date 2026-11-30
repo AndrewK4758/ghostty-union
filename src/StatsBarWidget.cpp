@@ -8,9 +8,9 @@
 #include <QDBusPendingReply>
 #elif defined(Q_OS_WIN)
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
-#include <netioapi.h>
 #elif defined(Q_OS_MACOS)
 #include <ifaddrs.h>
 #include <mach/mach.h>
