@@ -1947,6 +1947,14 @@ private Q_SLOTS:
         QVERIFY(pane0 && pane0->activeTerminal());
         TerminalWidget *term0 = pane0->activeTerminal();
         QTRY_VERIFY_WITH_TIMEOUT(term0->hasFocus(), 2000);
+#ifdef Q_OS_WIN
+        // Wait for ConPTY's initial shell OSC 0 title + prompt to settle so async shell
+        // startup cannot overwrite the synthetic OSC 2 title injected below.
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !term0->title().isEmpty() && term0->plainTextSnapshot().contains(QLatin1Char('>')),
+            kLiveShellTimeoutMs);
+        QTest::qWait(80);
+#endif
 
         auto *renameModal = win.findChild<QWidget *>(QStringLiteral("tabRenameModal"));
         auto *renameInput = win.findChild<QLineEdit *>(QStringLiteral("tabRenameInput"));
