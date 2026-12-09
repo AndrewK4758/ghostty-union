@@ -299,7 +299,9 @@ private:
     void *m_ptyInWrite = nullptr;
     void *m_ptyOutRead = nullptr;
     void *m_childProcess = nullptr;
+    void *m_ptyStopEvent = nullptr;
     std::thread m_ptyReadThread;
+    std::thread m_ptyWaitThread;
     std::atomic<bool> m_ptyStopRequested{false};
     std::atomic<bool> m_ptyDrainStop{false};
 #else
