@@ -43,6 +43,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVariantAnimation>
+#include <QtEndian>
 
 #include <algorithm>
 #include <cmath>
@@ -634,10 +635,12 @@ public:
         update();
     }
 
-    void setVpnData(const QString &valueText, bool online, const QColor &accent) {
+    void setVpnData(const QString &valueText, bool online, const QColor &accent,
+                    const QString &interfaceName = QString()) {
         m_valueText = valueText;
         m_online = online;
         m_accent = accent;
+        m_vpnInterface = interfaceName;
         syncVpnPulseState();
         update();
     }
@@ -1254,11 +1257,15 @@ private:
         }
 
         const int stateLeft = 26 + pillW + 6;
-        if (rightEdge - stateLeft >= 34) {
+        const int availStateW = rightEdge - stateLeft;
+        if (availStateW >= 34) {
             p.setFont(m_microFont);
             p.setPen(m_online ? QColor(GhosttyUnionTheme::kGreenHex) : QColor(GhosttyUnionTheme::kDimTextHex));
-            const QString stateText = m_online ? QStringLiteral("ACTIVE") : QStringLiteral("IDLE");
-            p.drawText(QRect(stateLeft, 7, rightEdge - stateLeft, 16), Qt::AlignVCenter | Qt::AlignRight, stateText);
+            const QString rawState = m_online
+                                         ? (!m_vpnInterface.isEmpty() ? m_vpnInterface : QStringLiteral("ACTIVE"))
+                                         : QStringLiteral("IDLE");
+            const QString stateText = QFontMetrics(m_microFont).elidedText(rawState, Qt::ElideRight, availStateW);
+            p.drawText(QRect(stateLeft, 7, availStateW, 16), Qt::AlignVCenter | Qt::AlignRight, stateText);
         }
 
         // Middle readout: tunnel IP or status (cleanly stripped of redundant "VPN " prefix)
@@ -1316,6 +1323,7 @@ private:
     QFont m_tagFont;
 
     QString m_valueText;
+    QString m_vpnInterface;
     QString m_sampleValueText;
     QString m_privateIpText;
     QString m_publicIpText;
@@ -1662,7 +1670,7 @@ void StatsBarWidget::buildUi() {
     m_vpnCard = new StatsCardWidget(StatsCardWidget::Mode::VpnStatus, QString(),
                                     m_valueFont, m_tagFont, this);
     m_vpnCard->setWidthSample(QStringLiteral("192.168.100.100"));
-    m_vpnCard->setToolTip(QStringLiteral("WireGuard home-lan tunnel status — click to copy VPN IP"));
+    m_vpnCard->setToolTip(QStringLiteral("VPN tunnel status — click to copy VPN IP"));
     m_vpnCard->setOnClick([this](const QPoint & /*pos*/) -> QString {
         if (m_lastVpnIp.isEmpty()) {
             return {};
@@ -2278,10 +2286,318 @@ bool StatsBarWidget::isVirtualOrTunnelInterface(const QString &ifName) {
     static constexpr const char *kVirtualPrefixes[] = {
         "docker", "br-", "veth", "virbr", "cni", "podman",
         "wg", "tun", "tap", "tailscale", "zt",
+        "utun", "ppp", "ipsec", "nordlynx", "mullvad",
+        "proton", "cscotun", "gpd", "nebula",
     };
     return std::ranges::any_of(kVirtualPrefixes, [&ifName](const char *prefix) {
         return ifName.startsWith(QLatin1String(prefix));
     });
+}
+
+QString StatsBarWidget::readLinuxNetDevType(const QString &ifName, const QString &sysNetRoot) {
+    const QString trimmedName = ifName.trimmed();
+    if (trimmedName.isEmpty() ||
+        trimmedName.contains(QLatin1Char('/')) ||
+        trimmedName.contains(QLatin1Char('\\')) ||
+        trimmedName.contains(QLatin1String(".."))) {
+        return {};
+    }
+    QFile uevent(QDir(sysNetRoot).filePath(trimmedName + QStringLiteral("/uevent")));
+    if (!uevent.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return {};
+    }
+    const QList<QByteArray> lines = uevent.readAll().split('\n');
+    for (const QByteArray &rawLine : lines) {
+        const QString line = QString::fromUtf8(rawLine).trimmed();
+        if (line.startsWith(QLatin1String("DEVTYPE="))) {
+            return line.mid(8).trimmed();
+        }
+    }
+    return {};
+}
+
+bool StatsBarWidget::isLinuxTunInterface(const QString &ifName, const QString &sysNetRoot) {
+    const QString trimmedName = ifName.trimmed();
+    if (trimmedName.isEmpty() ||
+        trimmedName.contains(QLatin1Char('/')) ||
+        trimmedName.contains(QLatin1Char('\\')) ||
+        trimmedName.contains(QLatin1String(".."))) {
+        return false;
+    }
+    return QFile::exists(QDir(sysNetRoot).filePath(trimmedName + QStringLiteral("/tun_flags")));
+}
+
+namespace {
+
+bool isValidVpnIpv4(const QString &ipv4) {
+    const QHostAddress addr(ipv4.trimmed());
+    return !addr.isNull() &&
+           addr.protocol() == QAbstractSocket::IPv4Protocol &&
+           !addr.isLoopback() &&
+           !addr.isLinkLocal();
+}
+
+bool isExcludedNonVpn(const StatsBarWidget::VpnInterfaceCandidate &candidate) {
+    if (candidate.isLoopback) {
+        return true;
+    }
+    const QString nameLower = candidate.name.trimmed().toLower();
+    const QString displayLower = candidate.displayName.trimmed().toLower();
+    const QString descLower = candidate.description.trimmed().toLower();
+
+    static const QRegularExpression reLoopbackName(QStringLiteral("^lo[0-9]*$"));
+    if (reLoopbackName.match(nameLower).hasMatch() || reLoopbackName.match(displayLower).hasMatch()) {
+        return true;
+    }
+
+    static constexpr const char *kExcludedPrefixes[] = {
+        "docker", "br-", "veth", "virbr", "cni", "podman",
+        "kube-", "flannel", "cali", "lxc", "incus", "vboxnet",
+        "vmnet", "awdl", "llw", "bridge", "anpi", "gif", "stf",
+    };
+    for (const char *prefix : kExcludedPrefixes) {
+        const QLatin1String p(prefix);
+        if (nameLower.startsWith(p) || displayLower.startsWith(p)) {
+            return true;
+        }
+    }
+
+    static constexpr const char *kExcludedSubstrings[] = {
+        "hyper-v", "vethernet", "wsl", "virtualbox", "vmware",
+        "loopback", "teredo", "isatap", "6to4", "km-test",
+        "npcap", "bluetooth",
+    };
+    for (const char *sub : kExcludedSubstrings) {
+        const QLatin1String s(sub);
+        if (descLower.contains(s) || displayLower.contains(s)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int classifyVpnCandidateTier(const StatsBarWidget::VpnInterfaceCandidate &candidate,
+                             const QString &preferredInterface) {
+    const QString pref = preferredInterface.trimmed();
+    if (!pref.isEmpty() &&
+        (candidate.name.compare(pref, Qt::CaseInsensitive) == 0 ||
+         candidate.displayName.compare(pref, Qt::CaseInsensitive) == 0)) {
+        return 0;
+    }
+
+    const QString nameTrim = candidate.name.trimmed();
+    const QString displayTrim = candidate.displayName.trimmed();
+    const QString descTrim = candidate.description.trimmed();
+
+    // Tier 1: WireGuard interfaces across Linux (DEVTYPE=wireguard), Windows (WireGuard/Wintun), and custom names
+    if (descTrim.compare(QLatin1String("wireguard"), Qt::CaseInsensitive) == 0 ||
+        descTrim.contains(QLatin1String("wireguard"), Qt::CaseInsensitive) ||
+        descTrim.contains(QLatin1String("wintun"), Qt::CaseInsensitive)) {
+        return 1;
+    }
+    static const QRegularExpression reWg(
+        QStringLiteral("^wg([0-9_-].*)?$"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (nameTrim.compare(QLatin1String("home-lan"), Qt::CaseInsensitive) == 0 ||
+        displayTrim.compare(QLatin1String("home-lan"), Qt::CaseInsensitive) == 0 ||
+        nameTrim.contains(QLatin1String("wireguard"), Qt::CaseInsensitive) ||
+        displayTrim.contains(QLatin1String("wireguard"), Qt::CaseInsensitive) ||
+        reWg.match(nameTrim).hasMatch() ||
+        reWg.match(displayTrim).hasMatch()) {
+        return 1;
+    }
+
+    // Tier 2: Known VPN / tunnel drivers and OS interface prefixes
+    if (candidate.isPointToPoint && descTrim.compare(QLatin1String("tun"), Qt::CaseInsensitive) == 0) {
+        return 2;
+    }
+    static constexpr const char *kVpnDescKeywords[] = {
+        "openvpn", "tap-windows", "tailscale", "zerotier", "nordlynx",
+        "mullvad", "protonvpn", "cisco anyconnect", "pangp", "globalprotect",
+        "fortinet", "vpn", "tunnel",
+    };
+    for (const char *kw : kVpnDescKeywords) {
+        const QLatin1String k(kw);
+        if (descTrim.contains(k, Qt::CaseInsensitive) ||
+            displayTrim.contains(k, Qt::CaseInsensitive)) {
+            return 2;
+        }
+    }
+
+    static const QRegularExpression reTunnelName(
+        QStringLiteral("^(?:utun[0-9]+|tun([0-9_-].*)?|tap([0-9_-].*)?|"
+                       "tailscale[0-9_-]*|zt[a-z0-9_-]+|ppp[0-9]+|ipsec[0-9]+|"
+                       "nordlynx.*|mullvad.*|proton.*|cscotun.*|gpd[0-9]*|"
+                       "nebula.*|ovpn.*|openvpn.*)$"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (reTunnelName.match(nameTrim).hasMatch() || reTunnelName.match(displayTrim).hasMatch()) {
+        return 2;
+    }
+
+    return -1;
+}
+
+} // namespace
+
+StatsBarWidget::ActiveVpnInfo StatsBarWidget::selectActiveVpn(
+    const QList<VpnInterfaceCandidate> &candidates,
+    const QString &preferredInterface) {
+    struct RankedCandidate {
+        int tier = -1;
+        VpnInterfaceCandidate candidate;
+        QString label;
+    };
+
+    QList<RankedCandidate> matches;
+    for (const VpnInterfaceCandidate &c : candidates) {
+        if (!c.isUp || !isValidVpnIpv4(c.ipv4) || isExcludedNonVpn(c)) {
+            continue;
+        }
+        const int tier = classifyVpnCandidateTier(c, preferredInterface);
+        if (tier < 0) {
+            continue;
+        }
+        const QString display = c.displayName.trimmed();
+        const QString label = !display.isEmpty() ? display : c.name.trimmed();
+        matches.append(RankedCandidate{tier, c, label});
+    }
+
+    if (matches.isEmpty()) {
+        return {};
+    }
+
+    const auto bestIt = std::min_element(
+        matches.cbegin(), matches.cend(),
+        [](const RankedCandidate &a, const RankedCandidate &b) {
+            if (a.tier != b.tier) {
+                return a.tier < b.tier;
+            }
+            if (a.candidate.isRunning != b.candidate.isRunning) {
+                return a.candidate.isRunning && !b.candidate.isRunning;
+            }
+            const bool aHomeLan = (a.candidate.name.compare(QLatin1String("home-lan"), Qt::CaseInsensitive) == 0);
+            const bool bHomeLan = (b.candidate.name.compare(QLatin1String("home-lan"), Qt::CaseInsensitive) == 0);
+            if (aHomeLan != bHomeLan) {
+                return aHomeLan && !bHomeLan;
+            }
+            const int cmp = QString::compare(a.label, b.label, Qt::CaseInsensitive);
+            if (cmp != 0) {
+                return cmp < 0;
+            }
+            return a.candidate.name < b.candidate.name;
+        });
+
+    return ActiveVpnInfo{bestIt->label, bestIt->candidate.ipv4.trimmed()};
+}
+
+StatsBarWidget::ActiveVpnInfo StatsBarWidget::queryActiveVpn(const QString &preferredInterface) {
+    QString effectivePreferred = preferredInterface.trimmed();
+    if (effectivePreferred.isEmpty()) {
+        effectivePreferred = qEnvironmentVariable("GHOSTTY_UNION_VPN_INTERFACE").trimmed();
+    }
+
+    QList<VpnInterfaceCandidate> candidates;
+
+#if defined(Q_OS_WIN)
+    ULONG bufSize = 16384;
+    std::vector<unsigned char> buffer;
+    ULONG ret = ERROR_BUFFER_OVERFLOW;
+    for (int attempt = 0; attempt < 4 && ret == ERROR_BUFFER_OVERFLOW; ++attempt) {
+        buffer.resize(bufSize);
+        ret = ::GetAdaptersAddresses(
+            AF_INET,
+            GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+            nullptr,
+            reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()),
+            &bufSize);
+    }
+    if (ret == NO_ERROR) {
+        for (PIP_ADAPTER_ADDRESSES adapter = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data());
+             adapter != nullptr;
+             adapter = adapter->Next) {
+            if (adapter->OperStatus != IfOperStatusUp ||
+                adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
+                continue;
+            }
+            QString ipv4Str;
+            for (PIP_ADAPTER_UNICAST_ADDRESS ua = adapter->FirstUnicastAddress;
+                 ua != nullptr;
+                 ua = ua->Next) {
+                if (!ua->Address.lpSockaddr || ua->Address.lpSockaddr->sa_family != AF_INET) {
+                    continue;
+                }
+                const auto *sin = reinterpret_cast<const struct sockaddr_in *>(ua->Address.lpSockaddr);
+                const quint32 ipv4Host = qFromBigEndian<quint32>(
+                    reinterpret_cast<const uchar *>(&sin->sin_addr));
+                const QHostAddress addr(ipv4Host);
+                if (!addr.isNull() && !addr.isLoopback() && !addr.isLinkLocal()) {
+                    ipv4Str = addr.toString();
+                    break;
+                }
+            }
+            if (ipv4Str.isEmpty()) {
+                continue;
+            }
+            VpnInterfaceCandidate cand;
+            cand.name = QString::fromLatin1(adapter->AdapterName);
+            cand.displayName = adapter->FriendlyName ? QString::fromWCharArray(adapter->FriendlyName) : QString();
+            cand.description = adapter->Description ? QString::fromWCharArray(adapter->Description) : QString();
+            cand.ipv4 = ipv4Str;
+            cand.isUp = true;
+            cand.isRunning = true;
+            cand.isPointToPoint = (adapter->IfType == IF_TYPE_PPP || adapter->IfType == IF_TYPE_TUNNEL);
+#ifdef IF_TYPE_PROP_VIRTUAL
+            cand.isPointToPoint = cand.isPointToPoint || (adapter->IfType == IF_TYPE_PROP_VIRTUAL);
+#endif
+            cand.isLoopback = false;
+            candidates.append(cand);
+        }
+    }
+#else
+    const QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
+    candidates.reserve(interfaces.size());
+    for (const QNetworkInterface &netInterface : interfaces) {
+        if (!netInterface.isValid()) {
+            continue;
+        }
+        const auto flags = netInterface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) ||
+            flags.testFlag(QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+        QString ipv4Str;
+        for (const QNetworkAddressEntry &entry : netInterface.addressEntries()) {
+            const QHostAddress ip = entry.ip();
+            if (ip.protocol() == QAbstractSocket::IPv4Protocol &&
+                !ip.isLoopback() && !ip.isLinkLocal()) {
+                ipv4Str = ip.toString();
+                break;
+            }
+        }
+        if (ipv4Str.isEmpty()) {
+            continue;
+        }
+        const QString name = netInterface.name();
+        const QString human = netInterface.humanReadableName();
+        VpnInterfaceCandidate cand;
+        cand.name = name;
+        cand.displayName = human.isEmpty() ? name : human;
+        cand.ipv4 = ipv4Str;
+        cand.isUp = flags.testFlag(QNetworkInterface::IsUp);
+        cand.isRunning = flags.testFlag(QNetworkInterface::IsRunning);
+        cand.isPointToPoint = flags.testFlag(QNetworkInterface::IsPointToPoint);
+        cand.isLoopback = false;
+#if defined(Q_OS_LINUX)
+        cand.description = readLinuxNetDevType(name);
+        if (cand.description.isEmpty() && cand.isPointToPoint && isLinuxTunInterface(name)) {
+            cand.description = QStringLiteral("tun");
+        }
+#endif
+        candidates.append(cand);
+    }
+#endif
+
+    return selectActiveVpn(candidates, effectivePreferred);
 }
 
 QString StatsBarWidget::queryIpv4ForInterface(const QString &ifName) {
@@ -2320,6 +2636,12 @@ QString StatsBarWidget::queryPrimaryPrivateIpv4() {
         if (isVirtualOrTunnelInterface(name)) {
             continue;
         }
+#if defined(Q_OS_LINUX)
+        if (readLinuxNetDevType(name).compare(QLatin1String("wireguard"), Qt::CaseInsensitive) == 0 ||
+            isLinuxTunInterface(name)) {
+            continue;
+        }
+#endif
         for (const QNetworkAddressEntry &entry : netInterface.addressEntries()) {
             const QHostAddress ip = entry.ip();
             if (ip.protocol() == QAbstractSocket::IPv4Protocol &&
@@ -2437,9 +2759,11 @@ void StatsBarWidget::requestPublicIpEndpoint(int endpointIndex) {
 
 void StatsBarWidget::schedulePublicIpRefresh() {
     if (m_lastPrivateIp != m_prevPublicIpTriggerPrivate ||
-        m_lastVpnIp != m_prevPublicIpTriggerVpn) {
+        m_lastVpnIp != m_prevPublicIpTriggerVpn ||
+        m_lastVpnInterface != m_prevPublicIpTriggerVpnInterface) {
         m_prevPublicIpTriggerPrivate = m_lastPrivateIp;
         m_prevPublicIpTriggerVpn = m_lastVpnIp;
+        m_prevPublicIpTriggerVpnInterface = m_lastVpnInterface;
         if (m_lastPrivateIp.isEmpty() && m_lastVpnIp.isEmpty()) {
             if (m_publicIpReply) {
                 static_cast<void>(m_publicIpReply->disconnect(this));
@@ -2477,13 +2801,20 @@ void StatsBarWidget::refreshVpnAndClock() {
     m_clockPill->setDateTimeText(now.toString(QStringLiteral("ddd MMM d")),
                                  now.toString(QStringLiteral("HH:mm:ss")));
 
-    m_lastVpnIp = queryIpv4ForInterface(QStringLiteral("home-lan"));
-    if (!m_lastVpnIp.isEmpty()) {
+    const ActiveVpnInfo vpn = queryActiveVpn();
+    m_lastVpnIp = vpn.ipv4;
+    m_lastVpnInterface = vpn.interfaceName;
+    if (vpn.isActive()) {
         m_vpnCard->setVpnData(QStringLiteral("VPN %1").arg(m_lastVpnIp), true,
-                              QColor(GhosttyUnionTheme::kGreenHex));
+                              QColor(GhosttyUnionTheme::kGreenHex), m_lastVpnInterface);
+        m_vpnCard->setToolTip(
+            QStringLiteral("Active VPN tunnel (%1: %2) — click to copy VPN IP")
+                .arg(m_lastVpnInterface, m_lastVpnIp));
     } else {
         m_vpnCard->setVpnData(QStringLiteral("VPN off"), false,
                               QColor(GhosttyUnionTheme::kDimTextHex));
+        m_vpnCard->setToolTip(
+            QStringLiteral("VPN tunnel status (WireGuard / OpenVPN / Tailscale / TUN) — no active tunnel"));
     }
     schedulePublicIpRefresh();
 

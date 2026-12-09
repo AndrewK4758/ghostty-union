@@ -93,9 +93,43 @@ A native Qt6 Widgets cross-platform terminal emulator (**Linux**, **WSL2**, **ma
 | **`kate`** | Optional | Used for `Ctrl+Click` on `file:line:col` links if found in `PATH`; otherwise falls back to `xdg-open` (`QDesktopServices`). |
 | **FiraCode Nerd Font** | Optional | Preferred font (`FiraCode Nerd Font SemBd`); falls back to the system monospace font if not installed. |
 
-### Current Machine-Specific Defaults to Keep in Mind
-- **VPN telemetry card:** Currently monitors the network interface named `home-lan` (`src/StatsBarWidget.cpp`). On machines without a `home-lan` interface, the card safely shows `VPN off`.
+### Telemetry & Network Notes
+- **VPN telemetry card:** Dynamically detects active WireGuard and VPN tunnels across **Linux** (`DEVTYPE=wireguard` in `/sys/class/net/*/uevent`, `tun_flags`, plus `wg*`/`tun*`/`tap*`/`tailscale*`/`zt*`/`nordlynx*`/`mullvad*`/`proton*` names — including custom names like `wg-andrew`, `home-lan`, or `btg`), **macOS** (`utun*`, `wg*`, `tun*`, `tailscale*`, `ipsec*`, `ppp*`), and **Windows** (`GetAdaptersAddresses` matching `"WireGuard Tunnel"`, `Wintun`, `OpenVPN`, `Tailscale`, etc., excluding Hyper-V/WSL/Teredo pseudo-adapters). Displays the active tunnel name and IPv4 address; set `GHOSTTY_UNION_VPN_INTERFACE` to prioritize a specific interface when multiple tunnels are active.
 - **Public IP lookup:** Periodically queries `api4.ipify.org` (with fallbacks to `ipv4.icanhazip.com` and `ifconfig.me/ip`) for the NET card's `PUB` readout.
+
+---
+
+## Quick Install (Automated Scripts)
+
+The automated install scripts check, download, and install all required dependencies (`CMake`, C++20 compiler, `Qt 6.8+`, `libksysguard`/`libsensors` on Linux, the Zig version declared in `ghostty`'s `build.zig.zon`, and `libghostty-vt`), then build, run the test suite, and install `ghostty-union`.
+
+### Linux (Arch, Fedora, Debian/Ubuntu, openSUSE, WSL2) & macOS
+
+Run directly without cloning first:
+```bash
+curl -fsSL https://raw.githubusercontent.com/AndrewK4758/ghostty-union/main/scripts/install.sh | bash
+```
+
+Or from a local checkout (supports `--prefix <dir>`, `--system` for `/usr/local`, `--qt-prefix <dir>`, `--ghostty-vt-prefix <dir>`, `--skip-deps`, `--skip-tests`, `--dry-run`, and `-y`/`--yes`):
+```bash
+./scripts/install.sh --dry-run   # Preview actions without modifying the system
+./scripts/install.sh             # Install dependencies + ghostty-union into ~/.local
+```
+
+### Windows 10/11 (PowerShell 5.1 & PowerShell 7+)
+
+Run directly in PowerShell:
+```powershell
+irm https://raw.githubusercontent.com/AndrewK4758/ghostty-union/main/scripts/install.ps1 | iex
+```
+
+Or from a local checkout (supports `-InstallDir`, `-DepsDir`, `-QtVersion`, `-QtPrefix`, `-GhosttyVtPrefix`, `-SkipTests`, `-SkipShortcut`, `-NoPath`, and `-DryRun`):
+```powershell
+.\scripts\install.ps1 -DryRun    # Preview actions without modifying the system
+.\scripts\install.ps1            # Install dependencies, deploy Qt DLLs, update PATH, and add Start Menu shortcut
+```
+
+> **Note:** On Windows, missing dependencies are installed automatically via `winget` (`Git.Git`, `Kitware.CMake`, `Microsoft.VisualStudio.2022.BuildTools` with C++20 tools, and `Python.Python.3.12` + `aqtinstall` for Qt 6.8+), followed by `windeployqt` bundling.
 
 ---
 
@@ -118,7 +152,7 @@ sudo pacman -S --needed cmake base-devel qt6-base libksysguard ksystemstats libg
 ```bash
 sudo dnf install cmake gcc-c++ make git curl tar xz qt6-qtbase-devel libksysguard-devel lm_sensors-devel ksystemstats
 ```
-Then build and install `libghostty-vt` from source using the official Zig tarball matching `ghostty`'s `build.zig.zon` (`minimum_zig_version`, currently `0.17.1`) as shown below.
+Then build and install `libghostty-vt` from source using the official Zig tarball matching `ghostty`'s `build.zig.zon` (`minimum_zig_version`, e.g. `0.17.0`+) as shown below.
 
 #### Debian (13/Trixie+) / Ubuntu (25.04+, Native or WSL2)
 ```bash
@@ -126,7 +160,7 @@ sudo apt update
 sudo apt install cmake build-essential git curl xz-utils qt6-base-dev libksysguard-dev libsensors-dev ksystemstats
 ```
 - **`libsensors-dev` is required even in WSL2:** `libksysguard-dev`'s `KSysGuard::SystemStats` CMake target links against `libsensors.so` at build time, and Debian/Ubuntu do not always pull `libsensors-dev` in automatically with `libksysguard-dev`.
-- **Do not use `apt install zig`:** Debian/Ubuntu repositories ship older Zig releases (e.g. `0.14.x`), which fail to compile `ghostty` (`main` currently requires Zig `0.17.1`, declared in `build.zig.zon`). Fetch the exact official Zig tarball from `ziglang.org` as shown in the next section.
+- **Do not use `apt install zig`:** Debian/Ubuntu repositories ship older Zig releases (e.g. `0.14.x`), which fail to compile `ghostty` (`main` requires the Zig release declared in `build.zig.zon`, e.g. `0.17.0`+). Fetch the exact official Zig tarball from `ziglang.org` as shown in the next section.
 
 > **Note for Ubuntu 24.04 LTS:** Ubuntu 24.04 ships Qt 6.4, which is below the `Qt6 6.8+` requirement in `CMakeLists.txt`. Use **Ubuntu 25.04+**, **Debian 13 (Trixie)+**, **Fedora 41+**, or **Arch Linux** (native or WSL2).
 
@@ -168,7 +202,7 @@ Needed on **Fedora**, **Debian**, and **Ubuntu** (and optional on **Arch** if no
 git clone https://github.com/ghostty-org/ghostty.git
 cd ghostty
 
-# Download the exact official Zig tarball matching build.zig.zon (currently 0.17.1).
+# Download the exact official Zig tarball matching build.zig.zon (e.g. 0.17.0+).
 # Avoid distro packages such as `apt install zig` (0.14.x), which cannot build ghostty.
 ZIG_VERSION="$(sed -n 's/.*\.minimum_zig_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' build.zig.zon | head -n 1)"
 test -n "$ZIG_VERSION"
@@ -197,7 +231,7 @@ Then pass `-DCMAKE_PREFIX_PATH="$HOME/.local"` when configuring `ghostty-union` 
 
 - **WSL2 Debian/Ubuntu install order (for humans or coding agents):**
   1. Install the `apt` prerequisites above — specifically including **`libsensors-dev`** (required by `KSysGuard::SystemStats` at link time even though WSL2 lacks hardware temperature sensors) along with `curl` and `xz-utils`.
-  2. Build and install `libghostty-vt` using the **official Zig tarball** matching `ghostty`'s `build.zig.zon` (`minimum_zig_version`, currently **`0.17.1`**) via `https://ziglang.org/download/${ZIG_VERSION}/zig-$(uname -m)-linux-${ZIG_VERSION}.tar.xz` — **do not** run `apt install zig` (installs `0.14.x`, which fails).
+  2. Build and install `libghostty-vt` using the **official Zig tarball** matching `ghostty`'s `build.zig.zon` (`minimum_zig_version`, e.g. **`0.17.0`+**) via `https://ziglang.org/download/${ZIG_VERSION}/zig-$(uname -m)-linux-${ZIG_VERSION}.tar.xz` — **do not** run `apt install zig` (installs `0.14.x`, which fails).
   3. Return to the `ghostty-union` checkout and run **Configure, Build, and Test** followed by **Install Binary & Desktop Entry** below.
 - **No `zsh`, Ghostty, KDE Plasma, or `ksystemstats` required:** It launches `$SHELL` (falling back to `/bin/bash` → `/bin/zsh` → `/bin/sh` if `$SHELL` is unset) and falls back to `TERM=xterm-256color` when Ghostty terminfo/shell-integration is absent.
 - **Telemetry bar in WSL2:** Without a running `ksystemstats` daemon on session D-Bus, CPU/RAM/GPU/NET throughput cards show `--` while the terminal, clock, and IP readouts work normally. Hardware temperature sensors and `/proc/driver/nvidia/gpus` are typically unavailable inside the WSL2 VM.
@@ -249,6 +283,9 @@ ghostty-union --help                  # Show CLI options
 .
 ├── CMakeLists.txt           # CMake build (C++20, Qt6 6.8+, KSysGuard, libghostty-vt 1.0+)
 ├── ghostty-union.desktop.in # FreeDesktop launcher template (configured with absolute Exec= path)
+├── scripts/
+│   ├── install.sh           # Automated Linux (Arch/Fedora/Debian/Ubuntu/openSUSE/WSL2) & macOS installer
+│   └── install.ps1          # Automated Windows 10/11 PowerShell installer (winget + aqtinstall + Zig + windeployqt)
 ├── assets/
 │   └── ghostty-union.svg    # Fallback hicolor scalable vector application icon
 ├── src/
