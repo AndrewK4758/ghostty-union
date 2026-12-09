@@ -241,7 +241,10 @@ private Q_SLOTS:
         QVERIFY(StatsBarWidget::isVirtualOrTunnelInterface(QStringLiteral("veth123")));
         QVERIFY(StatsBarWidget::isVirtualOrTunnelInterface(QStringLiteral("home-lan")));
         QVERIFY(StatsBarWidget::isVirtualOrTunnelInterface(QStringLiteral("wg0")));
+        QVERIFY(StatsBarWidget::isVirtualOrTunnelInterface(QStringLiteral("wg-andrew")));
         QVERIFY(StatsBarWidget::isVirtualOrTunnelInterface(QStringLiteral("tun0")));
+        QVERIFY(StatsBarWidget::isVirtualOrTunnelInterface(QStringLiteral("utun0")));
+        QVERIFY(StatsBarWidget::isVirtualOrTunnelInterface(QStringLiteral("ppp0")));
         QVERIFY(StatsBarWidget::isVirtualOrTunnelInterface(QStringLiteral("tailscale0")));
         QVERIFY(!StatsBarWidget::isVirtualOrTunnelInterface(QStringLiteral("wlan0")));
         QVERIFY(!StatsBarWidget::isVirtualOrTunnelInterface(QStringLiteral("wlp2s0")));
@@ -262,6 +265,7 @@ private Q_SLOTS:
         const QStringList summaries = bar.summaryTexts();
         QCOMPARE(summaries.size(), 4 + gpuCount);
         const int netIdx = 2 + gpuCount;
+        const int vpnIdx = 3 + gpuCount;
         QVERIFY(summaries[netIdx].contains(QLatin1String("PRI ")));
         QVERIFY(summaries[netIdx].contains(QLatin1String("PUB 203.0.113.42")));
 
@@ -269,6 +273,10 @@ private Q_SLOTS:
         QWidget *netCard = bar.layout()->itemAt(netIdx) ? bar.layout()->itemAt(netIdx)->widget() : nullptr;
         QVERIFY(netCard != nullptr);
         QCOMPARE(netCard->height(), 64);
+
+        QWidget *vpnCard = bar.layout()->itemAt(vpnIdx) ? bar.layout()->itemAt(vpnIdx)->widget() : nullptr;
+        QVERIFY(vpnCard != nullptr);
+        QCOMPARE(vpnCard->height(), 64);
 
         if (!bar.privateIp().isEmpty()) {
             QApplication::clipboard()->setText(QStringLiteral("stale"));
@@ -281,6 +289,162 @@ private Q_SLOTS:
         QApplication::clipboard()->setText(QStringLiteral("stale"));
         QTest::mouseClick(netCard, Qt::LeftButton, Qt::NoModifier, QPoint(20, 24));
         QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("203.0.113.42"));
+
+        if (!bar.vpnIp().isEmpty()) {
+            QVERIFY(!bar.vpnInterface().isEmpty());
+            QCOMPARE(summaries[vpnIdx], QStringLiteral("VPN %1").arg(bar.vpnIp()));
+            QApplication::clipboard()->setText(QStringLiteral("stale"));
+            QTest::mouseClick(vpnCard, Qt::LeftButton, Qt::NoModifier, QPoint(20, 24));
+            QCOMPARE(QApplication::clipboard()->text(), bar.vpnIp());
+        } else {
+            QCOMPARE(summaries[vpnIdx], QStringLiteral("VPN off"));
+        }
+    }
+
+    [[maybe_unused]] static void testStatsBarDynamicVpnDetection() {
+        QTemporaryDir sysfsDir;
+        QVERIFY(sysfsDir.isValid());
+        const QDir root(sysfsDir.path());
+
+        auto writeMockFile = [&](const QString &relPath, const QByteArray &content) {
+            const QString fullPath = root.filePath(relPath);
+            QVERIFY(QDir().mkpath(QFileInfo(fullPath).absolutePath()));
+            QFile f(fullPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(f.write(content), content.size());
+        };
+
+        writeMockFile(QStringLiteral("wg-andrew/uevent"), "DEVTYPE=wireguard\nINTERFACE=wg-andrew\nIFINDEX=17\n");
+        writeMockFile(QStringLiteral("btg/uevent"), "DEVTYPE=wireguard\nINTERFACE=btg\nIFINDEX=18\n");
+        writeMockFile(QStringLiteral("wlan0/uevent"), "DEVTYPE=wlan\nINTERFACE=wlan0\nIFINDEX=4\n");
+        writeMockFile(QStringLiteral("corp-vpn/tun_flags"), "0x1001\n");
+
+        QCOMPARE(StatsBarWidget::readLinuxNetDevType(QStringLiteral("wg-andrew"), sysfsDir.path()),
+                 QStringLiteral("wireguard"));
+        QCOMPARE(StatsBarWidget::readLinuxNetDevType(QStringLiteral("btg"), sysfsDir.path()),
+                 QStringLiteral("wireguard"));
+        QCOMPARE(StatsBarWidget::readLinuxNetDevType(QStringLiteral("wlan0"), sysfsDir.path()),
+                 QStringLiteral("wlan"));
+        QCOMPARE(StatsBarWidget::readLinuxNetDevType(QStringLiteral("missing"), sysfsDir.path()),
+                 QString());
+        QCOMPARE(StatsBarWidget::readLinuxNetDevType(QStringLiteral("../etc"), sysfsDir.path()),
+                 QString());
+        QCOMPARE(StatsBarWidget::readLinuxNetDevType(QStringLiteral("a/b"), sysfsDir.path()),
+                 QString());
+
+        QVERIFY(StatsBarWidget::isLinuxTunInterface(QStringLiteral("corp-vpn"), sysfsDir.path()));
+        QVERIFY(!StatsBarWidget::isLinuxTunInterface(QStringLiteral("wlan0"), sysfsDir.path()));
+        QVERIFY(!StatsBarWidget::isLinuxTunInterface(QStringLiteral("../etc"), sysfsDir.path()));
+        QVERIFY(!StatsBarWidget::isLinuxTunInterface(QStringLiteral("a/b"), sysfsDir.path()));
+
+        using Cand = StatsBarWidget::VpnInterfaceCandidate;
+        using Info = StatsBarWidget::ActiveVpnInfo;
+
+        // 1. Custom-named Linux WireGuard interfaces (wg-andrew, btg) and priority over generic tun/tailscale
+        {
+            const QList<Cand> cands = {
+                {QStringLiteral("wlan0"), QStringLiteral("wlan0"), QStringLiteral("wlan"), QStringLiteral("10.0.0.50"), true, true, false, false},
+                {QStringLiteral("docker0"), QStringLiteral("docker0"), QStringLiteral("bridge"), QStringLiteral("172.17.0.1"), true, true, false, false},
+                {QStringLiteral("tun0"), QStringLiteral("tun0"), QStringLiteral("tun"), QStringLiteral("10.8.0.2"), true, true, true, false},
+                {QStringLiteral("tailscale0"), QStringLiteral("tailscale0"), QStringLiteral("tun"), QStringLiteral("100.64.0.10"), true, true, true, false},
+                {QStringLiteral("wg-andrew"), QStringLiteral("wg-andrew"), QStringLiteral("wireguard"), QStringLiteral("192.168.2.3"), true, true, true, false},
+            };
+            const Info picked = StatsBarWidget::selectActiveVpn(cands);
+            QVERIFY(picked.isActive());
+            QCOMPARE(picked.interfaceName, QStringLiteral("wg-andrew"));
+            QCOMPARE(picked.ipv4, QStringLiteral("192.168.2.3"));
+
+            // Explicit preferredInterface overrides Tier 1 WireGuard
+            const Info prefPicked = StatsBarWidget::selectActiveVpn(cands, QStringLiteral("tailscale0"));
+            QCOMPARE(prefPicked.interfaceName, QStringLiteral("tailscale0"));
+            QCOMPARE(prefPicked.ipv4, QStringLiteral("100.64.0.10"));
+        }
+
+        // 2. Arbitrary Linux WireGuard interface without "wg" prefix (btg with DEVTYPE=wireguard)
+        {
+            const QList<Cand> cands = {
+                {QStringLiteral("btg"), QStringLiteral("btg"), QStringLiteral("wireguard"), QStringLiteral("10.99.0.5"), true, true, true, false},
+            };
+            const Info picked = StatsBarWidget::selectActiveVpn(cands);
+            QCOMPARE(picked.interfaceName, QStringLiteral("btg"));
+            QCOMPARE(picked.ipv4, QStringLiteral("10.99.0.5"));
+        }
+
+        // 3. London-wg is not blocked by loopback prefix filter
+        {
+            const QList<Cand> cands = {
+                {QStringLiteral("london-wg"), QStringLiteral("london-wg"), QStringLiteral("wireguard"), QStringLiteral("10.44.0.2"), true, true, true, false},
+            };
+            const Info picked = StatsBarWidget::selectActiveVpn(cands);
+            QCOMPARE(picked.interfaceName, QStringLiteral("london-wg"));
+            QCOMPARE(picked.ipv4, QStringLiteral("10.44.0.2"));
+        }
+
+        // 4. macOS utun3 with valid IPv4 selected; utun0 with link-local or empty IPv4 rejected
+        {
+            const QList<Cand> cands = {
+                {QStringLiteral("lo0"), QStringLiteral("lo0"), QString(), QStringLiteral("127.0.0.1"), true, true, false, true},
+                {QStringLiteral("utun0"), QStringLiteral("utun0"), QString(), QString(), true, true, true, false},
+                {QStringLiteral("utun1"), QStringLiteral("utun1"), QString(), QStringLiteral("169.254.1.2"), true, true, true, false},
+                {QStringLiteral("utun3"), QStringLiteral("utun3"), QString(), QStringLiteral("10.77.0.4"), true, true, true, false},
+            };
+            const Info picked = StatsBarWidget::selectActiveVpn(cands);
+            QCOMPARE(picked.interfaceName, QStringLiteral("utun3"));
+            QCOMPARE(picked.ipv4, QStringLiteral("10.77.0.4"));
+        }
+
+        // 5. Windows adapters (WireGuard Tunnel, OpenVPN, Tailscale) & exclusions (Hyper-V WSL, Teredo, Docker)
+        {
+            const QList<Cand> excludedOnly = {
+                {QStringLiteral("lo"), QStringLiteral("Loopback Pseudo-Interface 1"), QStringLiteral("Software Loopback Interface"), QStringLiteral("127.0.0.1"), true, true, false, true},
+                {QStringLiteral("docker0"), QStringLiteral("docker0"), QString(), QStringLiteral("172.17.0.1"), true, true, false, false},
+                {QStringLiteral("br-154dd75b2740"), QStringLiteral("br-154dd75b2740"), QString(), QStringLiteral("172.18.0.1"), true, true, false, false},
+                {QStringLiteral("veth123"), QStringLiteral("veth123"), QString(), QStringLiteral("10.0.1.2"), true, true, false, false},
+                {QStringLiteral("wlan0"), QStringLiteral("Wi-Fi"), QStringLiteral("Intel Wi-Fi 6E"), QStringLiteral("192.168.1.40"), true, true, false, false},
+                {QStringLiteral("{WSL-GUID}"), QStringLiteral("vEthernet (WSL (Hyper-V firewall))"), QStringLiteral("Hyper-V Virtual Ethernet Adapter"), QStringLiteral("172.25.16.1"), true, true, false, false},
+                {QStringLiteral("{TEREDO-GUID}"), QStringLiteral("Teredo Tunneling Pseudo-Interface"), QStringLiteral("Microsoft Teredo Tunneling Adapter"), QStringLiteral("203.0.113.99"), true, true, true, false},
+            };
+            QVERIFY(!StatsBarWidget::selectActiveVpn(excludedOnly).isActive());
+
+            QList<Cand> withWinWg = excludedOnly;
+            withWinWg.append({QStringLiteral("{WG-GUID}"), QStringLiteral("Wireguard-Andrew"), QStringLiteral("WireGuard Tunnel"), QStringLiteral("192.168.2.3"), true, true, true, false});
+            const Info wgPicked = StatsBarWidget::selectActiveVpn(withWinWg);
+            QCOMPARE(wgPicked.interfaceName, QStringLiteral("Wireguard-Andrew"));
+            QCOMPARE(wgPicked.ipv4, QStringLiteral("192.168.2.3"));
+
+            QList<Cand> withOvpn = excludedOnly;
+            withOvpn.append({QStringLiteral("{OVPN-GUID}"), QStringLiteral("Corp OpenVPN"), QStringLiteral("OpenVPN Data Channel Offload"), QStringLiteral("10.9.0.14"), true, true, true, false});
+            const Info ovpnPicked = StatsBarWidget::selectActiveVpn(withOvpn);
+            QCOMPARE(ovpnPicked.interfaceName, QStringLiteral("Corp OpenVPN"));
+            QCOMPARE(ovpnPicked.ipv4, QStringLiteral("10.9.0.14"));
+
+            QList<Cand> withTailscale = excludedOnly;
+            withTailscale.append({QStringLiteral("{TS-GUID}"), QStringLiteral("Tailscale"), QStringLiteral("Tailscale Tunnel"), QStringLiteral("100.88.1.9"), true, true, true, false});
+            const Info tsPicked = StatsBarWidget::selectActiveVpn(withTailscale);
+            QCOMPARE(tsPicked.interfaceName, QStringLiteral("Tailscale"));
+            QCOMPARE(tsPicked.ipv4, QStringLiteral("100.88.1.9"));
+        }
+
+        // 6. Deterministic tie-breaking: isRunning preferred, then home-lan, then lexical order
+        {
+            const QList<Cand> runningTie = {
+                {QStringLiteral("wg-alpha"), QStringLiteral("wg-alpha"), QStringLiteral("wireguard"), QStringLiteral("10.1.0.1"), true, false, true, false},
+                {QStringLiteral("wg-zeta"), QStringLiteral("wg-zeta"), QStringLiteral("wireguard"), QStringLiteral("10.1.0.2"), true, true, true, false},
+            };
+            QCOMPARE(StatsBarWidget::selectActiveVpn(runningTie).interfaceName, QStringLiteral("wg-zeta"));
+
+            const QList<Cand> homeLanTie = {
+                {QStringLiteral("wg-alpha"), QStringLiteral("wg-alpha"), QStringLiteral("wireguard"), QStringLiteral("10.1.0.1"), true, true, true, false},
+                {QStringLiteral("home-lan"), QStringLiteral("home-lan"), QStringLiteral("wireguard"), QStringLiteral("10.1.0.9"), true, true, true, false},
+            };
+            QCOMPARE(StatsBarWidget::selectActiveVpn(homeLanTie).interfaceName, QStringLiteral("home-lan"));
+
+            const QList<Cand> lexicalTie = {
+                {QStringLiteral("wg-beta"), QStringLiteral("wg-beta"), QStringLiteral("wireguard"), QStringLiteral("10.1.0.2"), true, true, true, false},
+                {QStringLiteral("wg-alpha"), QStringLiteral("wg-alpha"), QStringLiteral("wireguard"), QStringLiteral("10.1.0.1"), true, true, true, false},
+            };
+            QCOMPARE(StatsBarWidget::selectActiveVpn(lexicalTie).interfaceName, QStringLiteral("wg-alpha"));
+        }
     }
 
     [[maybe_unused]] static void testStatsBarFullWidthEvenGrowthAndShrink() {
