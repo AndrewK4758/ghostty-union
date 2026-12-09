@@ -12,6 +12,7 @@
 #include <QPropertyAnimation>
 #include <QSettings>
 #include <QString>
+#include <QTimer>
 #include <array>
 #include <ghostty/vt.h>
 
@@ -409,6 +410,18 @@ inline void popupSolarForgeMenuAnimated(QMenu *menu, const QPoint &globalPos) {
     if (!menu) {
         return;
     }
+#if defined(Q_OS_WIN)
+    // Native windowOpacity avoids QGraphicsOpacityEffect crashes on Win32 layered QMenu popups
+    menu->setWindowOpacity(0.0);
+    menu->popup(globalPos);
+
+    auto *fade = new QPropertyAnimation(menu, "windowOpacity", menu);
+    fade->setDuration(115);
+    fade->setStartValue(0.0);
+    fade->setEndValue(1.0);
+    fade->setEasingCurve(QEasingCurve::OutCubic);
+    fade->start(QAbstractAnimation::DeleteWhenStopped);
+#else
     auto *fx = new QGraphicsOpacityEffect(menu);
     fx->setOpacity(0.0);
     menu->setGraphicsEffect(fx);
@@ -422,10 +435,16 @@ inline void popupSolarForgeMenuAnimated(QMenu *menu, const QPoint &globalPos) {
     const QPointer<QMenu> guard(menu);
     QObject::connect(fade, &QPropertyAnimation::finished, menu, [guard]() {
         if (guard) {
-            guard->setGraphicsEffect(nullptr);
+            // Defer removal so QPropertyAnimation finishes unwinding before fx is destroyed
+            QTimer::singleShot(0, guard.data(), [guard]() {
+                if (guard) {
+                    guard->setGraphicsEffect(nullptr);
+                }
+            });
         }
     });
     fade->start(QAbstractAnimation::DeleteWhenStopped);
+#endif
 }
 
 } // namespace GhosttyUnionTheme

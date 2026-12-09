@@ -1572,7 +1572,7 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
             if (resolved.isEmpty()) {
                 resolved = shellOverride;
             }
-            cmdLineStr = QStringLiteral("\"%1\"").arg(resolved);
+            cmdLineStr = QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(resolved));
         }
     } else {
         QString shellExe = QStandardPaths::findExecutable(QStringLiteral("pwsh.exe"));
@@ -1585,7 +1585,7 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
         if (shellExe.isEmpty()) {
             shellExe = QStringLiteral("cmd.exe");
         }
-        cmdLineStr = QStringLiteral("\"%1\"").arg(shellExe);
+        cmdLineStr = QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(shellExe));
     }
     std::wstring cmdLineW = cmdLineStr.toStdWString();
     cmdLineW.push_back(L'\0');

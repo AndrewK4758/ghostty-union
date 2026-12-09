@@ -675,7 +675,14 @@ private Q_SLOTS:
             QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
             f.write(QStringLiteral("Model: \t\t %1\nIRQ: \t\t 100\n").arg(modelName).toUtf8());
         };
-        writeProcGpu(QStringLiteral("0000:01:00.0"), QStringLiteral("NVIDIA GeForce RTX 5070 Ti Laptop GPU"));
+#ifdef Q_OS_WIN
+        const QString bus1 = QStringLiteral("0000_01_00.0");
+        const QString bus2 = QStringLiteral("0000_09_00.0");
+#else
+        const QString bus1 = QStringLiteral("0000:01:00.0");
+        const QString bus2 = QStringLiteral("0000:09:00.0");
+#endif
+        writeProcGpu(bus1, QStringLiteral("NVIDIA GeForce RTX 5070 Ti Laptop GPU"));
 
         const QList<StatsBarWidget::GpuDescriptor> mixedCandidates{
             {QStringLiteral("gpu/gpu0"), QStringLiteral("NVIDIA GeForce RTX 5070 Ti Laptop GPU"), {}, true},
@@ -691,7 +698,7 @@ private Q_SLOTS:
         QCOMPARE(activeSingle[0].tag, QStringLiteral("5070Ti"));
 
         // Docked RTX 5080 appears alongside RTX 5070 Ti while Radeon 610M stays hidden
-        writeProcGpu(QStringLiteral("0000:09:00.0"), QStringLiteral("NVIDIA GeForce RTX 5080"));
+        writeProcGpu(bus2, QStringLiteral("NVIDIA GeForce RTX 5080"));
         const QStringList procDual = StatsBarWidget::readConnectedNvidiaModelsFromProc(tmpProc.path());
         QCOMPARE(procDual.size(), 2);
         const auto activeDual = StatsBarWidget::selectActiveGpus(mixedCandidates, procDual, true);
@@ -997,6 +1004,10 @@ private Q_SLOTS:
                      QStringLiteral("file://prod_box/etc/hosts"),
                      QStringLiteral("arch_laptop")),
                  QString());
+        QCOMPARE(GhosttyUnionLink::parseOsc7Pwd(
+                     QStringLiteral("file://winbox/C:/Users/demo/proj"),
+                     QStringLiteral("winbox")),
+                 QStringLiteral("C:/Users/demo/proj"));
 
         TerminalWidget term(QStringLiteral("/"), nullptr, /*startShell=*/false);
         const QString host = QSysInfo::machineHostName();
@@ -1053,10 +1064,13 @@ private Q_SLOTS:
         // Row 6: origin/develop (non-existent, must not match)
         const int wrapSlugLen = std::max(20, cols - 10);
         const QString longUrl = QStringLiteral("https://example.com/") + QString(wrapSlugLen, QLatin1Char('a'));
+        auto toFileUriPath = [](const QString &p) -> QString {
+            return p.startsWith(QLatin1Char('/')) ? p : (QLatin1Char('/') + p);
+        };
         QByteArray vt;
-        vt.append(QStringLiteral("\x1b]7;file://%1%2\x1b\\").arg(host, tmpDir.path()).toUtf8());
+        vt.append(QStringLiteral("\x1b]7;file://%1%2\x1b\\").arg(host, toFileUriPath(tmpDir.path())).toUtf8());
         vt.append(QStringLiteral("\x1b]8;;file://%1%2#L42\x1b\\Widget\x1b]8;;\x1b\\\r\n")
-                      .arg(host, canonicalWidget).toUtf8());
+                      .arg(host, toFileUriPath(canonicalWidget)).toUtf8());
         vt.append(longUrl.toUtf8());
         vt.append("\r\n");
         vt.append("src/Widget.cpp:128:9: error:\r\n");
