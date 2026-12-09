@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <Qt>
 
@@ -26,6 +27,9 @@ struct SessionSplitNode {
     Qt::Orientation orientation = Qt::Horizontal;
     QList<double> ratios;
     QList<SessionSplitNode> children;
+
+    // Persistent per-pane history identifier (kept last for aggregate initializer compatibility)
+    QString paneId{};
 
     [[nodiscard]] bool isValid() const;
     [[nodiscard]] int terminalCount() const;
@@ -62,6 +66,8 @@ struct SessionState {
 
 [[nodiscard]] QJsonObject toJson(const SessionState &state);
 [[nodiscard]] std::optional<SessionState> fromJson(const QJsonObject &obj);
+[[nodiscard]] QSet<QString> collectPaneIds(const SessionState &state);
+[[nodiscard]] QSet<QString> savedSessionPaneIds(const QString &filePath = {});
 
 bool saveToFile(const SessionState &state, const QString &filePath = {});
 [[nodiscard]] std::optional<SessionState> loadFromFile(const QString &filePath = {});

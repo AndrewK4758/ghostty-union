@@ -45,8 +45,14 @@ class TerminalWidget final : public QWidget {
 public:
     explicit TerminalWidget(const QString &workingDirectory = {},
                             QWidget *parent = nullptr,
-                            bool startShell = true);
+                            bool startShell = true,
+                            const QString &paneId = {});
     ~TerminalWidget() override;
+
+    [[nodiscard]] QString paneId() const { return m_paneId; }
+    [[nodiscard]] QString historyFilePath() const;
+    void setPreserveHistoryOnDestroy(bool preserve) { m_preserveHistoryOnDestroy = preserve; }
+    [[nodiscard]] bool preserveHistoryOnDestroy() const { return m_preserveHistoryOnDestroy; }
 
     [[nodiscard]] QString title() const { return m_title; }
     [[nodiscard]] QString currentWorkingDirectory() const { return m_pwd; }
@@ -311,6 +317,9 @@ private:
 #endif
     bool m_exitedEmitted = false;
     bool m_startShellPending = false;
+    QString m_paneId;
+    bool m_historyFileCreated = false;
+    bool m_preserveHistoryOnDestroy = false;
 
     QFont m_font;
     QFont m_boldFont;
