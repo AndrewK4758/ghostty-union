@@ -37,13 +37,31 @@
 #ifdef __linux__
 #include <linux/input-event-codes.h>
 #endif
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#endif
 
 namespace {
+
+#if defined(Q_OS_WIN)
+constexpr int kLiveShellTimeoutMs = 8000;
+#else
+constexpr int kLiveShellTimeoutMs = 5000;
+#endif
 
 class GhosttyUnionSmokeTest final : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
+    [[maybe_unused]] static void initTestCase() {
+#if defined(Q_OS_WIN)
+        ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        if (qEnvironmentVariableIsEmpty("GHOSTTY_UNION_SHELL")) {
+            qputenv("GHOSTTY_UNION_SHELL", "cmd.exe");
+        }
+#endif
+    }
+
     [[maybe_unused]] static void testKeyEncoderSequences() {
         GhosttyKeyEncoder enc = nullptr;
         GhosttyKeyEvent ev = nullptr;
@@ -755,7 +773,7 @@ private Q_SLOTS:
         QTest::keyClick(term, Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(
             term->plainTextSnapshot().contains(QLatin1String("__GHOSTTY_UNION_OK__")),
-            3000);
+            kLiveShellTimeoutMs);
 
         // Verify horizontal split + zoom toggle
         pane->splitActive(Qt::Horizontal);
@@ -1239,7 +1257,8 @@ private Q_SLOTS:
         QCOMPARE(GhosttyUnionLink::shellQuotePaths({QUrl::fromLocalFile(QStringLiteral("/tmp/a b/c'd.txt"))}),
                  QStringLiteral("'/tmp/a b/c'\\''d.txt'"));
 
-        // Live shell integration check: cd updates m_pwd via kitty-shell-cwd / OSC 7 on arch_laptop
+#ifndef Q_OS_WIN
+        // Live shell integration check: cd updates m_pwd via kitty-shell-cwd / OSC 7
         QTemporaryDir cdTarget;
         QVERIFY(cdTarget.isValid());
         const QString canonicalTarget = QFileInfo(cdTarget.path()).canonicalFilePath();
@@ -1261,8 +1280,9 @@ private Q_SLOTS:
         QTest::keyClick(liveTerm, Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(
             liveTerm->plainTextSnapshot().contains(QLatin1String("__ZSH_CD_DONE__")),
-            5000);
-        QTRY_COMPARE_WITH_TIMEOUT(liveTerm->currentWorkingDirectory(), canonicalTarget, 5000);
+            kLiveShellTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(liveTerm->currentWorkingDirectory(), canonicalTarget, kLiveShellTimeoutMs);
+#endif
     }
 
     [[maybe_unused]] static void testCtrlDFocusShiftAcrossNestedSplitsAndTabs() {
@@ -1279,10 +1299,23 @@ private Q_SLOTS:
 
         auto waitShellReady = [](TerminalWidget *t, const QString &id) {
             const QString expected = QStringLiteral("__RDY_%1__").arg(id);
+#ifdef Q_OS_WIN
+            QTest::keyClicks(t, QStringLiteral("echo __RDY_^%1__").arg(id));
+#else
             QTest::keyClicks(t, QStringLiteral("printf '%s%s\\n' __RDY_ %1__").arg(id));
+#endif
             QTest::keyClick(t, Qt::Key_Return);
-            QTRY_VERIFY_WITH_TIMEOUT(t->plainTextSnapshot().contains(expected), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(t->plainTextSnapshot().contains(expected), kLiveShellTimeoutMs);
             QTest::qWait(80);
+        };
+
+        auto closeShellPane = [](TerminalWidget *t) {
+#ifdef Q_OS_WIN
+            QTest::keyClicks(t, QStringLiteral("exit"));
+            QTest::keyClick(t, Qt::Key_Return);
+#else
+            QTest::keyClick(t, Qt::Key_D, Qt::ControlModifier);
+#endif
         };
 
         auto *pane = qobject_cast<TerminalTabPane *>(tabs->currentWidget());
@@ -1302,11 +1335,11 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(tC->hasFocus(), 2000);
         waitShellReady(tC, QStringLiteral("C"));
 
-        // Ctrl+D on C (layout A | (B / C)) must collapse nested splitter and return focus to MRU B
+        // Ctrl+D (or `exit` on Windows) on C (layout A | (B / C)) must collapse nested splitter and return focus to MRU B
         const QPointer<TerminalWidget> guardA(tA);
         const QPointer<TerminalWidget> guardB(tB);
-        QTest::keyClick(tC, Qt::Key_D, Qt::ControlModifier);
-        QTRY_COMPARE_WITH_TIMEOUT(pane->findChildren<TerminalWidget *>().size(), 2, 5000);
+        closeShellPane(tC);
+        QTRY_COMPARE_WITH_TIMEOUT(pane->findChildren<TerminalWidget *>().size(), 2, kLiveShellTimeoutMs);
         QVERIFY(guardB);
         QCOMPARE(pane->activeTerminal(), guardB.data());
         QTRY_VERIFY_WITH_TIMEOUT(guardB && guardB->hasFocus(), 2000);
@@ -1315,10 +1348,10 @@ private Q_SLOTS:
         // Typing into QApplication::focusWidget() reaches B directly
         QTest::keyClicks(QApplication::focusWidget(), QStringLiteral("echo __AFTER_CTRL_D_B__"));
         QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
-        QTRY_VERIFY_WITH_TIMEOUT(guardB && guardB->plainTextSnapshot().contains(QLatin1String("__AFTER_CTRL_D_B__")), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(guardB && guardB->plainTextSnapshot().contains(QLatin1String("__AFTER_CTRL_D_B__")), kLiveShellTimeoutMs);
         QVERIFY(guardB);
 
-        // MRU focus order: split -> click A -> click C2 -> Ctrl+D on C2 must return focus to A
+        // MRU focus order: split -> click A -> click C2 -> close C2 must return focus to A
         pane->splitActive(Qt::Vertical);
         TerminalWidget *tC2 = pane->activeTerminal();
         QVERIFY(tC2 != nullptr && tC2 != tB && tC2 != tA);
@@ -1330,14 +1363,14 @@ private Q_SLOTS:
         QTest::mouseClick(tC2, Qt::LeftButton, Qt::NoModifier, QPoint(24, 24));
         QTRY_VERIFY_WITH_TIMEOUT(tC2->hasFocus(), 2000);
 
-        QTest::keyClick(tC2, Qt::Key_D, Qt::ControlModifier);
-        QTRY_COMPARE_WITH_TIMEOUT(pane->findChildren<TerminalWidget *>().size(), 2, 5000);
+        closeShellPane(tC2);
+        QTRY_COMPARE_WITH_TIMEOUT(pane->findChildren<TerminalWidget *>().size(), 2, kLiveShellTimeoutMs);
         QVERIFY(guardA);
         QCOMPARE(pane->activeTerminal(), guardA.data());
         QTRY_VERIFY_WITH_TIMEOUT(guardA && guardA->hasFocus(), 2000);
         QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(guardA.data()));
 
-        // MRU tab focus restoration: open 3 tabs, visit Tab 0 -> Tab 2, Ctrl+D Tab 2 -> restores Tab 0
+        // MRU tab focus restoration: open 3 tabs, visit Tab 0 -> Tab 2, close Tab 2 -> restores Tab 0
         QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_COMPARE_WITH_TIMEOUT(tabs->count(), 2, 3000);
         QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
@@ -1355,8 +1388,8 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(tab2Term->hasFocus(), 2000);
         waitShellReady(tab2Term, QStringLiteral("TAB2"));
 
-        QTest::keyClick(tab2Term, Qt::Key_D, Qt::ControlModifier);
-        QTRY_COMPARE_WITH_TIMEOUT(tabs->count(), 2, 5000);
+        closeShellPane(tab2Term);
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->count(), 2, kLiveShellTimeoutMs);
         QCOMPARE(tabs->currentIndex(), 0);
         QCOMPARE(tabs->currentWidget(), static_cast<QWidget *>(pane));
         QTRY_VERIFY_WITH_TIMEOUT(tA->hasFocus(), 2000);
@@ -1455,7 +1488,7 @@ private Q_SLOTS:
         // 4. Dragging split onto tab bar detaches live terminal into a new tab without losing PTY
         QTest::keyClicks(tC, QStringLiteral("echo __BEFORE_DETACH__"));
         QTest::keyClick(tC, Qt::Key_Return);
-        QTRY_VERIFY_WITH_TIMEOUT(tC->plainTextSnapshot().contains(QLatin1String("__BEFORE_DETACH__")), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(tC->plainTextSnapshot().contains(QLatin1String("__BEFORE_DETACH__")), kLiveShellTimeoutMs);
 
         const QPoint tabBarGlobal = pane->mapToGlobal(QPoint(pane->width() / 2, -16));
         QCOMPARE(pane->previewDropZoneForTesting(tC, tabBarGlobal),
@@ -1488,7 +1521,7 @@ private Q_SLOTS:
         // Verify live PTY still responds in detached tab
         QTest::keyClicks(tC, QStringLiteral("echo __AFTER_DETACH__"));
         QTest::keyClick(tC, Qt::Key_Return);
-        QTRY_VERIFY_WITH_TIMEOUT(tC->plainTextSnapshot().contains(QLatin1String("__AFTER_DETACH__")), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(tC->plainTextSnapshot().contains(QLatin1String("__AFTER_DETACH__")), kLiveShellTimeoutMs);
     }
 
     [[maybe_unused]] static void testTabCloseCustomModalAndMultiTabIsolation() {

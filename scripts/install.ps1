@@ -5610,7 +5610,7 @@ if ($DryRun) {
     Write-Host "[dry-run] cmake -S $srcDir -B $buildDir -G `"$cmakeGenerator`" -A $vsArch -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=`"$cmakePrefixArg`""
     Write-Host "[dry-run] cmake --build $buildDir --config Release --parallel"
     if (-not $SkipTests) {
-        Write-Host "[dry-run] ctest --test-dir $buildDir -C Release --output-on-failure"
+        Write-Host "[dry-run] ctest --test-dir $buildDir -C Release --timeout 120 --output-on-failure"
     }
     Write-Host "[dry-run] Install ghostty-union.exe, ghostty-union.ico, and ghostty-union.svg to $InstallDir and run windeployqt.exe"
     if (-not $NoPath) { Write-Host "[dry-run] Add $InstallDir to User PATH" }
@@ -5644,7 +5644,7 @@ $env:Path = (($runtimeBins | Where-Object { Test-Path -LiteralPath $_ }) -join "
 
 if (-not $SkipTests) {
     Write-Info "Running test suite (ctest)..."
-    & ctest --test-dir $buildDir -C Release --output-on-failure
+    & ctest --test-dir $buildDir -C Release --timeout 120 --output-on-failure
     if ($LASTEXITCODE -ne 0) { throw "ctest failed." }
 } else {
     Write-Info "Skipping tests (-SkipTests)."

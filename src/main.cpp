@@ -12,7 +12,9 @@
 #include <QStandardPaths>
 #include <QTextStream>
 #include <optional>
-#if !defined(Q_OS_WIN)
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#else
 #include <signal.h>
 #endif
 
@@ -84,7 +86,9 @@ QIcon resolveAppWindowIcon() {
 } // namespace
 
 int main(int argc, char *argv[]) {
-#if !defined(Q_OS_WIN)
+#if defined(Q_OS_WIN)
+    ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+#else
     ::signal(SIGPIPE, SIG_IGN);
 #endif
 

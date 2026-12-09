@@ -1259,22 +1259,34 @@ TerminalWidget::TerminalWidget(const QString &workingDirectory, QWidget *parent,
 
 TerminalWidget::~TerminalWidget() {
 #ifdef Q_OS_WIN
-    m_ptyStopRequested.store(true);
-    if (m_conpty) {
-        ::ClosePseudoConsole(static_cast<HPCON>(m_conpty));
-        m_conpty = nullptr;
-    }
+    m_ptyStopRequested.store(true, std::memory_order_release);
     if (m_ptyInWrite) {
         ::CloseHandle(static_cast<HANDLE>(m_ptyInWrite));
         m_ptyInWrite = nullptr;
     }
+    if (m_childProcess) {
+        // Terminate any still-running (or still-initializing) child shell BEFORE closing ConPTY
+        // so Windows does not fail kernelbase.dll console attach with 0xC0000142.
+        if (::WaitForSingleObject(static_cast<HANDLE>(m_childProcess), 0) == WAIT_TIMEOUT) {
+            ::TerminateProcess(static_cast<HANDLE>(m_childProcess), 0);
+            ::WaitForSingleObject(static_cast<HANDLE>(m_childProcess), 500);
+        }
+    }
+    if (m_conpty) {
+        // m_ptyReadThread continues draining m_ptyOutRead until EOF while ClosePseudoConsole tears down.
+        ::ClosePseudoConsole(static_cast<HPCON>(m_conpty));
+        m_conpty = nullptr;
+    }
+    m_ptyDrainStop.store(true, std::memory_order_release);
     if (m_ptyOutRead) {
         ::CancelIoEx(static_cast<HANDLE>(m_ptyOutRead), nullptr);
-        ::CloseHandle(static_cast<HANDLE>(m_ptyOutRead));
-        m_ptyOutRead = nullptr;
     }
     if (m_ptyReadThread.joinable()) {
         m_ptyReadThread.join();
+    }
+    if (m_ptyOutRead) {
+        ::CloseHandle(static_cast<HANDLE>(m_ptyOutRead));
+        m_ptyOutRead = nullptr;
     }
     if (m_childProcess) {
         ::CloseHandle(static_cast<HANDLE>(m_childProcess));
@@ -1545,33 +1557,61 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
         return false;
     }
 
-    // Resolve PowerShell 7 (`pwsh.exe`), then Windows PowerShell (`powershell.exe`), then `%COMSPEC%` / `cmd.exe`
-    QString shellExe = QStandardPaths::findExecutable(QStringLiteral("pwsh.exe"));
-    if (shellExe.isEmpty()) {
-        shellExe = QStandardPaths::findExecutable(QStringLiteral("powershell.exe"));
+    // Allow explicit override (e.g. GHOSTTY_UNION_SHELL=cmd.exe in automated tests);
+    // otherwise resolve PowerShell 7 (`pwsh.exe`), then Windows PowerShell (`powershell.exe`), then `%COMSPEC%` / `cmd.exe`
+    QString cmdLineStr;
+    const QString shellOverride = qEnvironmentVariable("GHOSTTY_UNION_SHELL").trimmed();
+    if (!shellOverride.isEmpty()) {
+        const bool hasWhitespace = std::any_of(shellOverride.cbegin(), shellOverride.cend(), [](QChar ch) {
+            return ch.isSpace();
+        });
+        if (hasWhitespace) {
+            cmdLineStr = shellOverride;
+        } else {
+            QString resolved = QStandardPaths::findExecutable(shellOverride);
+            if (resolved.isEmpty()) {
+                resolved = shellOverride;
+            }
+            cmdLineStr = QStringLiteral("\"%1\"").arg(resolved);
+        }
+    } else {
+        QString shellExe = QStandardPaths::findExecutable(QStringLiteral("pwsh.exe"));
+        if (shellExe.isEmpty()) {
+            shellExe = QStandardPaths::findExecutable(QStringLiteral("powershell.exe"));
+        }
+        if (shellExe.isEmpty()) {
+            shellExe = qEnvironmentVariable("COMSPEC");
+        }
+        if (shellExe.isEmpty()) {
+            shellExe = QStringLiteral("cmd.exe");
+        }
+        cmdLineStr = QStringLiteral("\"%1\"").arg(shellExe);
     }
-    if (shellExe.isEmpty()) {
-        shellExe = qEnvironmentVariable("COMSPEC");
-    }
-    if (shellExe.isEmpty()) {
-        shellExe = QStringLiteral("cmd.exe");
-    }
-    QString cmdLineStr = QStringLiteral("\"%1\"").arg(shellExe);
     std::wstring cmdLineW = cmdLineStr.toStdWString();
     cmdLineW.push_back(L'\0');
 
-    // Build child-only UTF-16 environment block with truecolor + Ghostty hints
+    // Build child-only UTF-16 environment block (sorted case-insensitively per CreateProcessW contract)
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert(QStringLiteral("TERM"), QStringLiteral("xterm-256color"));
     env.insert(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
     env.insert(QStringLiteral("TERM_PROGRAM"), QStringLiteral("ghostty"));
     env.insert(QStringLiteral("TERM_PROGRAM_VERSION"), QStringLiteral("1.4.0"));
     env.insert(QStringLiteral("WT_SESSION"), QStringLiteral("ghostty-union"));
-    const QStringList envList = env.toStringList();
+    QStringList envList = env.toStringList();
+    std::sort(envList.begin(), envList.end(), [](const QString &a, const QString &b) {
+        const qsizetype eqA = a.indexOf(QLatin1Char('='));
+        const qsizetype eqB = b.indexOf(QLatin1Char('='));
+        const QStringView keyA = (eqA >= 0) ? QStringView(a).left(eqA) : QStringView(a);
+        const QStringView keyB = (eqB >= 0) ? QStringView(b).left(eqB) : QStringView(b);
+        return keyA.compare(keyB, Qt::CaseInsensitive) < 0;
+    });
     std::vector<wchar_t> envBlock;
     for (const QString &entry : envList) {
         const std::wstring w = entry.toStdWString();
         envBlock.insert(envBlock.end(), w.begin(), w.end());
+        envBlock.push_back(L'\0');
+    }
+    if (envBlock.empty()) {
         envBlock.push_back(L'\0');
     }
     envBlock.push_back(L'\0');
@@ -1631,6 +1671,7 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
     m_appliedCellWidth = m_cellWidth;
     m_appliedCellHeight = m_cellHeight;
     m_ptyStopRequested.store(false);
+    m_ptyDrainStop.store(false);
 
     const QPointer<TerminalWidget> guard(this);
     HANDLE outReadHandle = ptyOutRead;
@@ -1638,9 +1679,12 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
     m_ptyReadThread = std::thread([this, guard, outReadHandle, childProcHandle]() {
         char buf[32768];
         DWORD bytesRead = 0;
-        while (!m_ptyStopRequested.load()) {
+        while (!m_ptyDrainStop.load(std::memory_order_acquire)) {
             if (!::ReadFile(outReadHandle, buf, sizeof(buf), &bytesRead, nullptr) || bytesRead == 0) {
                 break;
+            }
+            if (m_ptyStopRequested.load(std::memory_order_acquire)) {
+                continue;
             }
             QByteArray chunk(buf, static_cast<qsizetype>(bytesRead));
             QMetaObject::invokeMethod(
@@ -1652,7 +1696,7 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
                 },
                 Qt::QueuedConnection);
         }
-        if (!m_ptyStopRequested.load()) {
+        if (!m_ptyStopRequested.load(std::memory_order_acquire)) {
             DWORD exitCode = 0;
             ::WaitForSingleObject(childProcHandle, 250);
             ::GetExitCodeProcess(childProcHandle, &exitCode);
