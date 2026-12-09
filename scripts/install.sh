@@ -485,13 +485,15 @@ detect_qt_version() {
                 fi
             fi
         done
-        if [[ -r "$QT_PREFIX/lib/cmake/Qt6/Qt6ConfigVersion.cmake" ]]; then
-            ver="$(sed -n 's/^set(PACKAGE_VERSION "\([^"]*\)")/\1/p' "$QT_PREFIX/lib/cmake/Qt6/Qt6ConfigVersion.cmake" | head -n 1)"
-            if [[ -n "$ver" ]]; then
-                echo "$ver"
-                return 0
+        for candidate in "$QT_PREFIX/lib/cmake/Qt6/Qt6ConfigVersionImpl.cmake" "$QT_PREFIX/lib/cmake/Qt6/Qt6ConfigVersion.cmake"; do
+            if [[ -r "$candidate" ]]; then
+                ver="$(sed -n 's/^set(PACKAGE_VERSION "\([^"]*\)")/\1/p' "$candidate" | head -n 1)"
+                if [[ -n "$ver" ]]; then
+                    echo "$ver"
+                    return 0
+                fi
             fi
-        fi
+        done
     fi
 
     for candidate in qmake6 qtpaths6 qmake-qt6; do
@@ -517,9 +519,13 @@ detect_qt_version() {
     fi
 
     for candidate in \
+        /usr/lib/cmake/Qt6/Qt6ConfigVersionImpl.cmake \
         /usr/lib/cmake/Qt6/Qt6ConfigVersion.cmake \
+        /usr/lib64/cmake/Qt6/Qt6ConfigVersionImpl.cmake \
         /usr/lib64/cmake/Qt6/Qt6ConfigVersion.cmake \
+        /usr/lib/x86_64-linux-gnu/cmake/Qt6/Qt6ConfigVersionImpl.cmake \
         /usr/lib/x86_64-linux-gnu/cmake/Qt6/Qt6ConfigVersion.cmake \
+        /usr/lib/aarch64-linux-gnu/cmake/Qt6/Qt6ConfigVersionImpl.cmake \
         /usr/lib/aarch64-linux-gnu/cmake/Qt6/Qt6ConfigVersion.cmake; do
         if [[ -r "$candidate" ]]; then
             ver="$(sed -n 's/^set(PACKAGE_VERSION "\([^"]*\)")/\1/p' "$candidate" | head -n 1)"
