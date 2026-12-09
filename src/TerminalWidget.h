@@ -301,6 +301,7 @@ private:
     void *m_childProcess = nullptr;
     std::thread m_ptyReadThread;
     std::atomic<bool> m_ptyStopRequested{false};
+    std::atomic<bool> m_ptyDrainStop{false};
 #else
     int m_ptyMasterFd = -1;
     pid_t m_childPid = -1;

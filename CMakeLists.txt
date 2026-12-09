@@ -140,10 +140,17 @@ include(GNUInstallDirs)
 add_test(NAME ghostty_union_smoke COMMAND ghostty-union-tests)
 if(GHOSTTY_UNION_LINUX)
     set_tests_properties(ghostty_union_smoke PROPERTIES
+        TIMEOUT 120
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_BUILD_DESKTOP=${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop"
+    )
+elseif(WIN32)
+    set_tests_properties(ghostty_union_smoke PROPERTIES
+        TIMEOUT 120
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_SHELL=cmd.exe"
     )
 else()
     set_tests_properties(ghostty_union_smoke PROPERTIES
+        TIMEOUT 120
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     )
 endif()
