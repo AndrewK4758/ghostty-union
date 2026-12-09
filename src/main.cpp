@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "PaneHistory.h"
 #include "SessionState.h"
 #include "Theme.h"
 
@@ -117,6 +118,12 @@ int main(int argc, char *argv[]) {
     parser.addOption(themeOpt);
     parser.addOption(noRestoreOpt);
     parser.process(app);
+
+    // Prune stale (>24h) orphaned history files not present in session.json without
+    // touching live unsaved panes belonging to other running Ghostty Union instances.
+    GhosttyUnionHistory::pruneHistoryFiles(
+        GhosttyUnionSession::savedSessionPaneIds(),
+        24LL * 60LL * 60LL);
 
     std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride;
     if (parser.isSet(themeOpt)) {

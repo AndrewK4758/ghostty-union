@@ -45,6 +45,8 @@ endif()
 add_library(ghostty-union-core STATIC
     src/MainWindow.cpp
     src/MainWindow.h
+    src/PaneHistory.cpp
+    src/PaneHistory.h
     src/SessionState.cpp
     src/SessionState.h
     src/StatsBarWidget.cpp

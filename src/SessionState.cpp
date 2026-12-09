@@ -1,4 +1,5 @@
 #include "SessionState.h"
+#include "PaneHistory.h"
 
 #include <QDir>
 #include <QFile>
@@ -58,6 +59,9 @@ QJsonObject splitNodeToJson(const SessionSplitNode &node) {
         if (node.active) {
             obj.insert(QStringLiteral("active"), true);
         }
+        if (GhosttyUnionHistory::isValidPaneId(node.paneId)) {
+            obj.insert(QStringLiteral("paneId"), node.paneId);
+        }
         return obj;
     }
 
@@ -87,6 +91,10 @@ std::optional<SessionSplitNode> splitNodeFromJson(const QJsonObject &obj) {
         node.type = SessionSplitNode::Type::Terminal;
         node.cwd = obj.value(QStringLiteral("cwd")).toString();
         node.active = obj.value(QStringLiteral("active")).toBool(false);
+        const QString rawPaneId = obj.value(QStringLiteral("paneId")).toString().trimmed();
+        if (GhosttyUnionHistory::isValidPaneId(rawPaneId)) {
+            node.paneId = rawPaneId;
+        }
         return node;
     }
     if (typeStr != QStringLiteral("split")) {
@@ -205,6 +213,34 @@ QString effectivePath(const QString &filePath) {
     return filePath.isEmpty() ? defaultSessionFilePath() : filePath;
 }
 
+void deduplicateNodePaneIds(SessionSplitNode &node, QSet<QString> &seenPaneIds) {
+    if (node.type == SessionSplitNode::Type::Terminal) {
+        if (!node.paneId.isEmpty()) {
+            if (seenPaneIds.contains(node.paneId)) {
+                node.paneId.clear();
+            } else {
+                seenPaneIds.insert(node.paneId);
+            }
+        }
+        return;
+    }
+    for (SessionSplitNode &child : node.children) {
+        deduplicateNodePaneIds(child, seenPaneIds);
+    }
+}
+
+void collectNodePaneIds(const SessionSplitNode &node, QSet<QString> &out) {
+    if (node.type == SessionSplitNode::Type::Terminal) {
+        if (GhosttyUnionHistory::isValidPaneId(node.paneId)) {
+            out.insert(node.paneId);
+        }
+        return;
+    }
+    for (const SessionSplitNode &child : node.children) {
+        collectNodePaneIds(child, out);
+    }
+}
+
 } // namespace
 
 bool SessionSplitNode::isValid() const {
@@ -292,7 +328,31 @@ std::optional<SessionState> fromJson(const QJsonObject &obj) {
     if (!state.isValid()) {
         return std::nullopt;
     }
+    QSet<QString> seenPaneIds;
+    for (SessionWindowState &win : state.windows) {
+        for (SessionTabState &tab : win.tabs) {
+            deduplicateNodePaneIds(tab.root, seenPaneIds);
+        }
+    }
     return state;
+}
+
+QSet<QString> collectPaneIds(const SessionState &state) {
+    QSet<QString> ids;
+    for (const SessionWindowState &win : state.windows) {
+        for (const SessionTabState &tab : win.tabs) {
+            collectNodePaneIds(tab.root, ids);
+        }
+    }
+    return ids;
+}
+
+QSet<QString> savedSessionPaneIds(const QString &filePath) {
+    const auto loaded = loadFromFile(filePath);
+    if (!loaded.has_value()) {
+        return {};
+    }
+    return collectPaneIds(*loaded);
 }
 
 bool saveToFile(const SessionState &state, const QString &filePath) {
