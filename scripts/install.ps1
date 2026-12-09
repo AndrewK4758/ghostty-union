@@ -27,6 +27,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
@@ -247,14 +248,39 @@ function Get-QtKitVersion {
     if ([string]::IsNullOrWhiteSpace($PrefixPath) -or -not (Test-Path -LiteralPath $PrefixPath)) {
         return $null
     }
-    $cfgVer = Join-Path $PrefixPath "lib\cmake\Qt6\Qt6ConfigVersion.cmake"
-    if (-not (Test-Path -LiteralPath $cfgVer)) {
+    $cfgMain = Join-Path $PrefixPath "lib\cmake\Qt6\Qt6Config.cmake"
+    if (-not (Test-Path -LiteralPath $cfgMain)) {
         return $null
     }
-    $content = Get-Content -LiteralPath $cfgVer -Raw
-    if ($content -match 'set\(PACKAGE_VERSION "([0-9]+\.[0-9]+\.[0-9]+)"\)') {
-        return $Matches[1]
+
+    foreach ($verRel in @("lib\cmake\Qt6\Qt6ConfigVersionImpl.cmake", "lib\cmake\Qt6\Qt6ConfigVersion.cmake")) {
+        $cfgVer = Join-Path $PrefixPath $verRel
+        if (Test-Path -LiteralPath $cfgVer) {
+            $content = Get-Content -LiteralPath $cfgVer -Raw
+            if ($content -match 'set\(PACKAGE_VERSION\s+"([0-9]+\.[0-9]+\.[0-9]+)"\)') {
+                return $Matches[1]
+            }
+        }
     }
+
+    foreach ($toolSpec in @(
+        @{ Rel = "bin\qmake6.exe"; Arg = @("-query", "QT_VERSION") },
+        @{ Rel = "bin\qmake.exe"; Arg = @("-query", "QT_VERSION") },
+        @{ Rel = "bin\qtpaths6.exe"; Arg = @("--qt-version") },
+        @{ Rel = "bin\qtpaths.exe"; Arg = @("--qt-version") }
+    )) {
+        $toolPath = Join-Path $PrefixPath $toolSpec.Rel
+        if (Test-Path -LiteralPath $toolPath) {
+            try {
+                $out = ((& $toolPath @($toolSpec.Arg) 2>$null) -join "").Trim()
+                if ($LASTEXITCODE -eq 0 -and $out -match '^([0-9]+\.[0-9]+\.[0-9]+)') {
+                    return $Matches[1]
+                }
+            } catch {
+            }
+        }
+    }
+
     return $null
 }
 
@@ -270,15 +296,21 @@ function Find-QtPrefix {
     )
     foreach ($root in $qtRoots) {
         if (Test-Path -LiteralPath $root) {
-            $verDirs = Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+            $verDirs = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
                 Where-Object { $_.Name -match '^6\.' } |
-                Sort-Object Name -Descending
+                Sort-Object Name -Descending)
             foreach ($vd in $verDirs) {
                 if ($isArm64) {
                     $candidates += (Join-Path $vd.FullName "msvc2022_arm64")
                 } else {
                     $candidates += (Join-Path $vd.FullName "msvc2022_64")
                     $candidates += (Join-Path $vd.FullName "msvc2019_64")
+                }
+                $extraMsvcDirs = @(Get-ChildItem -LiteralPath $vd.FullName -Directory -Filter "msvc*" -ErrorAction SilentlyContinue)
+                foreach ($ed in $extraMsvcDirs) {
+                    if ($candidates -notcontains $ed.FullName) {
+                        $candidates += $ed.FullName
+                    }
                 }
             }
         }
@@ -354,7 +386,7 @@ if ($qtInfo) {
 
         $qtInfo = Find-QtPrefix
         if (-not $qtInfo) {
-            throw "Qt $QtVersion was installed under $qtRootDir, but Qt6ConfigVersion.cmake was not found."
+            throw "Qt $QtVersion was installed under $qtRootDir, but a valid Qt 6.8+ kit (Qt6Config.cmake / version metadata) was not found."
         }
         $resolvedQtPrefix = $qtInfo.Prefix
         Write-Info "Installed Qt $($qtInfo.Version) at $resolvedQtPrefix"
