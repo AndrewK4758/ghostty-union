@@ -2,6 +2,7 @@
 
 #include <QMainWindow>
 #include <QPointer>
+#include <QSet>
 #include <optional>
 
 #include "SessionState.h"
@@ -73,6 +74,8 @@ private:
     void closeTabAt(int index);
     void wireShortcuts();
     void updateWindowTitle();
+    [[nodiscard]] QSet<QString> livePaneIds() const;
+    void setPreserveHistoryOnDestroy(bool preserve);
 
     StatsBarWidget *m_statsBar = nullptr;
     QTabWidget *m_tabs = nullptr;

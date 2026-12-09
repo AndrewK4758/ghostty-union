@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QPointer>
+#include <QSet>
 #include <QSplitter>
 #include <QWidget>
 
@@ -47,6 +48,8 @@ public:
 
     [[nodiscard]] TerminalWidget *activeTerminal() const { return m_active; }
     [[nodiscard]] int terminalCount() const;
+    [[nodiscard]] QSet<QString> livePaneIds() const;
+    void setPreserveHistoryOnDestroy(bool preserve);
     [[nodiscard]] QString title() const;
     [[nodiscard]] QString customTitle() const { return m_customTitle; }
     [[nodiscard]] bool hasCustomTitle() const { return !m_customTitle.isEmpty(); }
@@ -84,7 +87,7 @@ private:
     class DropOverlayWidget;
 
     void initLayout(TerminalWidget *firstTerminal);
-    TerminalWidget *createTerminal(const QString &cwd);
+    TerminalWidget *createTerminal(const QString &cwd, const QString &paneId = {});
     void wireTerminal(TerminalWidget *term);
     void recordFocusedTerminal(TerminalWidget *term);
     void activateTerminal(TerminalWidget *term);

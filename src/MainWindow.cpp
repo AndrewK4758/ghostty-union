@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "PaneHistory.h"
 #include "StatsBarWidget.h"
 #include "TerminalTabPane.h"
 #include "TerminalWidget.h"
@@ -2149,15 +2150,20 @@ void MainWindow::resetMultiWindowSessionSavedFlagForTesting() {
 }
 
 bool MainWindow::saveSessionLayout(bool includeAllWindows, const QString &filePath) const {
+    const QSet<QString> prevSavedIds =
+        filePath.isEmpty() ? GhosttyUnionSession::savedSessionPaneIds() : QSet<QString>{};
+
     GhosttyUnionSession::SessionState session;
     session.version = 1;
+    QList<MainWindow *> savedWindows;
 
     if (includeAllWindows) {
         const QList<MainWindow *> wins = openWindows();
-        for (const MainWindow *mw : wins) {
+        for (MainWindow *mw : wins) {
             const auto state = mw->captureSessionState();
             if (state.isValid()) {
                 session.windows.append(state);
+                savedWindows.append(mw);
             }
         }
     }
@@ -2165,14 +2171,53 @@ bool MainWindow::saveSessionLayout(bool includeAllWindows, const QString &filePa
         const auto selfState = captureSessionState();
         if (selfState.isValid()) {
             session.windows.append(selfState);
+            savedWindows.append(const_cast<MainWindow *>(this));
         }
     }
 
     const bool ok = GhosttyUnionSession::saveToFile(session, filePath);
     if (ok) {
         g_multiWindowLayoutSavedThisSession = (session.windows.size() > 1);
+        for (MainWindow *mw : savedWindows) {
+            if (mw) {
+                mw->setPreserveHistoryOnDestroy(true);
+            }
+        }
+        if (filePath.isEmpty()) {
+            QSet<QString> keepIds = GhosttyUnionSession::collectPaneIds(session);
+            for (const MainWindow *mw : openWindows()) {
+                if (mw) {
+                    keepIds.unite(mw->livePaneIds());
+                }
+            }
+            GhosttyUnionHistory::removeSpecificPaneHistories(prevSavedIds, keepIds);
+        }
     }
     return ok;
+}
+
+QSet<QString> MainWindow::livePaneIds() const {
+    QSet<QString> ids;
+    if (!m_tabs) {
+        return ids;
+    }
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (const auto *p = qobject_cast<TerminalTabPane *>(m_tabs->widget(i))) {
+            ids.unite(p->livePaneIds());
+        }
+    }
+    return ids;
+}
+
+void MainWindow::setPreserveHistoryOnDestroy(bool preserve) {
+    if (!m_tabs) {
+        return;
+    }
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto *p = qobject_cast<TerminalTabPane *>(m_tabs->widget(i))) {
+            p->setPreserveHistoryOnDestroy(preserve);
+        }
+    }
 }
 
 TerminalTabPane *MainWindow::currentPane() const {
@@ -2356,8 +2401,17 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::ResetName, cyanCol),
         QStringLiteral("Clear Saved Layout"));
     connect(clearLayoutAct, &QAction::triggered, this, []() {
+        const QSet<QString> prevSavedIds = GhosttyUnionSession::savedSessionPaneIds();
         GhosttyUnionSession::clearSessionFile();
         g_multiWindowLayoutSavedThisSession = false;
+        QSet<QString> liveIds;
+        for (MainWindow *mw : openWindows()) {
+            if (mw) {
+                mw->setPreserveHistoryOnDestroy(false);
+                liveIds.unite(mw->livePaneIds());
+            }
+        }
+        GhosttyUnionHistory::removeSpecificPaneHistories(prevSavedIds, liveIds);
     });
 
     menu->addSeparator();

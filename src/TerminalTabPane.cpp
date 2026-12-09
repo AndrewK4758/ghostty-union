@@ -240,7 +240,8 @@ TerminalTabPane::TerminalTabPane(const GhosttyUnionSession::SessionTabState &ses
         targetSplitter->setOrientation(splitNode.orientation);
         for (const GhosttyUnionSession::SessionSplitNode &child : splitNode.children) {
             if (child.type == GhosttyUnionSession::SessionSplitNode::Type::Terminal) {
-                TerminalWidget *term = createTerminal(GhosttyUnionSession::resolveRestoredCwd(child.cwd));
+                TerminalWidget *term = createTerminal(
+                    GhosttyUnionSession::resolveRestoredCwd(child.cwd), child.paneId);
                 targetSplitter->addWidget(term);
                 term->show();
                 if (!firstTerminal) {
@@ -267,7 +268,9 @@ TerminalTabPane::TerminalTabPane(const GhosttyUnionSession::SessionTabState &ses
         !sessionState.root.children.isEmpty()) {
         buildSplitChildren(m_rootSplitter, sessionState.root);
     } else {
-        TerminalWidget *term = createTerminal(GhosttyUnionSession::resolveRestoredCwd(sessionState.root.cwd));
+        TerminalWidget *term = createTerminal(
+            GhosttyUnionSession::resolveRestoredCwd(sessionState.root.cwd),
+            sessionState.root.paneId);
         m_rootSplitter->addWidget(term);
         term->show();
         firstTerminal = term;
@@ -319,6 +322,7 @@ GhosttyUnionSession::SessionTabState TerminalTabPane::captureSessionState() cons
             leaf.type = GhosttyUnionSession::SessionSplitNode::Type::Terminal;
             leaf.cwd = term->liveWorkingDirectory();
             leaf.active = (term == m_active);
+            leaf.paneId = term->paneId();
             return leaf;
         }
         if (const auto *splitter = qobject_cast<const QSplitter *>(widget)) {
@@ -407,11 +411,39 @@ void TerminalTabPane::resizeEvent(QResizeEvent *event) {
     }
 }
 
-TerminalWidget *TerminalTabPane::createTerminal(const QString &cwd) {
-    auto *term = new TerminalWidget(cwd, this);
+TerminalWidget *TerminalTabPane::createTerminal(const QString &cwd, const QString &paneId) {
+    auto *term = new TerminalWidget(cwd, this, /*startShell=*/true, paneId);
     term->setTerminalTheme(m_themeId);
     wireTerminal(term);
     return term;
+}
+
+QSet<QString> TerminalTabPane::livePaneIds() const {
+    QSet<QString> ids;
+    if (!m_rootSplitter) {
+        return ids;
+    }
+    QList<TerminalWidget *> terms;
+    collectTerminals(m_rootSplitter, terms);
+    for (const TerminalWidget *term : terms) {
+        if (term && !term->paneId().isEmpty()) {
+            ids.insert(term->paneId());
+        }
+    }
+    return ids;
+}
+
+void TerminalTabPane::setPreserveHistoryOnDestroy(bool preserve) {
+    if (!m_rootSplitter) {
+        return;
+    }
+    QList<TerminalWidget *> terms;
+    collectTerminals(m_rootSplitter, terms);
+    for (TerminalWidget *term : terms) {
+        if (term) {
+            term->setPreserveHistoryOnDestroy(preserve);
+        }
+    }
 }
 
 void TerminalTabPane::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id) {

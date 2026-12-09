@@ -31,7 +31,8 @@ A native Qt6 Widgets cross-platform terminal emulator (**Linux**, **WSL2**, **ma
 - Nested horizontal and vertical split trees per tab with directional focus navigation, resizing, split zoom, orientation rotation, equalization, and MRU focus restoration when panes close.
 - Live drag-and-drop pane rearrangement: swap panes, dock to any edge or root edge, or detach a split into its own tab.
 - Custom Solar Forge modals for tab renaming, tab close confirmation, and window session save prompts, plus adaptive tab bar sizing.
-- **Native session & layout persistence:** Save tabs, custom tab titles, nested split trees (orientations & ratios), pane working directories (`OSC 7` + Linux `/proc/<pid>/cwd`), and window geometry to `~/.config/ghostty-union/session.json`. Prompts on manual window close (with single-window **Save & Close** or multi-window **Save All (N)** array support), or save anytime via `Ctrl+Shift+S` / tab bar context menu. Restores automatically on launch unless `-d` or `--no-restore` is passed.
+- **Native session & layout persistence:** Save tabs, custom tab titles, nested split trees (orientations & ratios), pane working directories (`OSC 7` + Linux `/proc/<pid>/cwd`), per-pane command history IDs, and window geometry to `~/.config/ghostty-union/session.json`. Prompts on manual window close (with single-window **Save & Close** or multi-window **Save All (N)** array support), or save anytime via `Ctrl+Shift+S` / tab bar context menu. Restores automatically on launch unless `-d` or `--no-restore` is passed.
+- **Per-pane isolated shell history (Linux, macOS, Windows):** Each terminal split/tab starts with its own isolated history file under `<config>/pane-history/<paneId>.history` (`Zsh`, `Bash`, and Windows `PowerShell`/`pwsh` `PSReadLine`), keeping Up-Arrow isolated per pane, persisting saved session panes across restarts, and automatically cleaning up unsaved/closed pane histories without disturbing concurrent windows.
 
 ---
 
