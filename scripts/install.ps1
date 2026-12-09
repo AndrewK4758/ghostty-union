@@ -5608,7 +5608,7 @@ $cmakePrefixArg = "$resolvedQtPrefix;$resolvedGhosttyVtPrefix"
 
 if ($DryRun) {
     Write-Host "[dry-run] cmake -S $srcDir -B $buildDir -G `"$cmakeGenerator`" -A $vsArch -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=`"$cmakePrefixArg`""
-    Write-Host "[dry-run] cmake --build $buildDir --config Release --parallel"
+    Write-Host "[dry-run] cmake --build $buildDir --config Release --clean-first --parallel"
     if (-not $SkipTests) {
         Write-Host "[dry-run] ctest --test-dir $buildDir -C Release --timeout 120 --output-on-failure"
     }
@@ -5630,8 +5630,8 @@ Write-Info "Configuring ghostty-union ($cmakeGenerator, $vsArch)..."
     -DCMAKE_PREFIX_PATH="$cmakePrefixArg"
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
 
-Write-Info "Building ghostty-union (Release)..."
-& $cmakeExe --build $buildDir --config Release --parallel
+Write-Info "Building ghostty-union (Release, clean build)..."
+& $cmakeExe --build $buildDir --config Release --clean-first --parallel
 if ($LASTEXITCODE -ne 0) { throw "CMake build failed." }
 
 # Prepend Qt & ghostty-vt runtime paths for ctest
