@@ -1260,6 +1260,12 @@ TerminalWidget::TerminalWidget(const QString &workingDirectory, QWidget *parent,
 TerminalWidget::~TerminalWidget() {
 #ifdef Q_OS_WIN
     m_ptyStopRequested.store(true, std::memory_order_release);
+    if (m_ptyStopEvent) {
+        ::SetEvent(static_cast<HANDLE>(m_ptyStopEvent));
+    }
+    if (m_ptyWaitThread.joinable()) {
+        m_ptyWaitThread.join();
+    }
     if (m_ptyInWrite) {
         ::CloseHandle(static_cast<HANDLE>(m_ptyInWrite));
         m_ptyInWrite = nullptr;
@@ -1291,6 +1297,10 @@ TerminalWidget::~TerminalWidget() {
     if (m_childProcess) {
         ::CloseHandle(static_cast<HANDLE>(m_childProcess));
         m_childProcess = nullptr;
+    }
+    if (m_ptyStopEvent) {
+        ::CloseHandle(static_cast<HANDLE>(m_ptyStopEvent));
+        m_ptyStopEvent = nullptr;
     }
 #else
     if (m_ptyNotifier) {
@@ -1629,8 +1639,22 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
         return false;
     }
 
+    HANDLE stopEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!stopEvent) {
+        ::DeleteProcThreadAttributeList(attrList);
+        ::ClosePseudoConsole(hPC);
+        ::CloseHandle(ptyInWrite);
+        ::CloseHandle(ptyOutRead);
+        return false;
+    }
+
+    // Isolate standard handles from parent redirection so Windows binds stdio strictly to ConPTY.
     STARTUPINFOEXW siEx{};
     siEx.StartupInfo.cb = sizeof(STARTUPINFOEXW);
+    siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    siEx.StartupInfo.hStdInput = nullptr;
+    siEx.StartupInfo.hStdOutput = nullptr;
+    siEx.StartupInfo.hStdError = nullptr;
     siEx.lpAttributeList = attrList;
 
     std::wstring cwdW;
@@ -1655,6 +1679,7 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
     ::DeleteProcThreadAttributeList(attrList);
 
     if (!created) {
+        ::CloseHandle(stopEvent);
         ::ClosePseudoConsole(hPC);
         ::CloseHandle(ptyInWrite);
         ::CloseHandle(ptyOutRead);
@@ -1666,6 +1691,7 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
     m_ptyInWrite = ptyInWrite;
     m_ptyOutRead = ptyOutRead;
     m_childProcess = pi.hProcess;
+    m_ptyStopEvent = stopEvent;
     m_appliedPtyCols = m_cols;
     m_appliedPtyRows = m_rows;
     m_appliedCellWidth = m_cellWidth;
@@ -1699,6 +1725,23 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
         if (!m_ptyStopRequested.load(std::memory_order_acquire)) {
             DWORD exitCode = 0;
             ::WaitForSingleObject(childProcHandle, 250);
+            ::GetExitCodeProcess(childProcHandle, &exitCode);
+            QMetaObject::invokeMethod(
+                this,
+                [guard, code = static_cast<int>(exitCode)]() {
+                    if (guard) {
+                        guard->onWindowsPtyExited(code);
+                    }
+                },
+                Qt::QueuedConnection);
+        }
+    });
+    // ConPTY keeps ptyOutWrite open until ClosePseudoConsole, so watch hProcess directly for shell exit.
+    m_ptyWaitThread = std::thread([this, guard, childProcHandle, stopEvent]() {
+        HANDLE waitHandles[2] = {childProcHandle, stopEvent};
+        const DWORD waitRes = ::WaitForMultipleObjects(2, waitHandles, FALSE, INFINITE);
+        if (waitRes == WAIT_OBJECT_0 && !m_ptyStopRequested.load(std::memory_order_acquire)) {
+            DWORD exitCode = 0;
             ::GetExitCodeProcess(childProcHandle, &exitCode);
             QMetaObject::invokeMethod(
                 this,
