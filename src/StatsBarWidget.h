@@ -42,6 +42,23 @@ public:
         bool hasPower = true;
     };
 
+    struct VpnInterfaceCandidate {
+        QString name;        // OS interface name (e.g. "wg-andrew", "home-lan", "btg", "utun3")
+        QString displayName; // Friendly display name (e.g. Windows adapter Alias or OS name)
+        QString description; // Platform driver/devtype hint (Linux uevent DEVTYPE / "tun", Windows Description)
+        QString ipv4;        // IPv4 address string
+        bool isUp = false;
+        bool isRunning = false;
+        bool isPointToPoint = false;
+        bool isLoopback = false;
+    };
+
+    struct ActiveVpnInfo {
+        QString interfaceName;
+        QString ipv4;
+        [[nodiscard]] bool isActive() const { return !ipv4.isEmpty(); }
+    };
+
     explicit StatsBarWidget(QWidget *parent = nullptr);
     ~StatsBarWidget() override;
 
@@ -65,6 +82,8 @@ public:
 
     [[nodiscard]] QString privateIp() const { return m_lastPrivateIp; }
     [[nodiscard]] QString publicIp() const { return m_lastPublicIp; }
+    [[nodiscard]] QString vpnIp() const { return m_lastVpnIp; }
+    [[nodiscard]] QString vpnInterface() const { return m_lastVpnInterface; }
     void setPublicIpForTesting(const QString &ip);
 
     static bool isIntegratedGpuName(const QString &name);
@@ -79,6 +98,13 @@ public:
     static QString parsePublicIpv4Response(const QByteArray &body);
     static QString queryPrimaryPrivateIpv4();
     static bool isVirtualOrTunnelInterface(const QString &ifName);
+    static QString readLinuxNetDevType(const QString &ifName,
+                                       const QString &sysNetRoot = QStringLiteral("/sys/class/net"));
+    static bool isLinuxTunInterface(const QString &ifName,
+                                    const QString &sysNetRoot = QStringLiteral("/sys/class/net"));
+    static ActiveVpnInfo selectActiveVpn(const QList<VpnInterfaceCandidate> &candidates,
+                                         const QString &preferredInterface = QString());
+    static ActiveVpnInfo queryActiveVpn(const QString &preferredInterface = QString());
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -159,6 +185,8 @@ private:
     QString m_lastPrivateIp;
     QString m_lastPublicIp;
     QString m_lastVpnIp;
+    QString m_lastVpnInterface;
     QString m_prevPublicIpTriggerPrivate;
     QString m_prevPublicIpTriggerVpn;
+    QString m_prevPublicIpTriggerVpnInterface;
 };

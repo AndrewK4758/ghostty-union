@@ -2114,7 +2114,7 @@ void TerminalWidget::feedVtBytes(const QByteArray &bytes) {
 
 void TerminalWidget::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
-    if (m_ptyMasterFd >= 0) {
+    if (hasActivePty()) {
         // Coalesce transient reparent/layout geometries so zsh ZLE doesn't receive a SIGWINCH storm.
         m_resizeCoalesceTimer.start();
     } else {
@@ -2130,7 +2130,7 @@ void TerminalWidget::resizeTerminalToWidget() {
     if (std::abs(dpr - m_metricsDpr) > 0.001) {
         updateFontMetrics();
     }
-    if (m_ptyMasterFd >= 0) {
+    if (hasActivePty()) {
         if (!isVisible() ||
             width() < kPadX + kPadRight + 8 * std::max(1, m_cellWidth) ||
             height() < 2 * kPadY + 3 * std::max(1, m_cellHeight)) {
@@ -2139,8 +2139,8 @@ void TerminalWidget::resizeTerminalToWidget() {
     }
     const int availW = std::max(m_cellWidth, width() - kPadX - kPadRight);
     const int availH = std::max(m_cellHeight, height() - 2 * kPadY);
-    const int minCols = (m_ptyMasterFd >= 0) ? 8 : 2;
-    const int minRows = (m_ptyMasterFd >= 0) ? 3 : 1;
+    const int minCols = hasActivePty() ? 8 : 2;
+    const int minRows = hasActivePty() ? 3 : 1;
     const uint16_t newCols = static_cast<uint16_t>(std::clamp(availW / m_cellWidth, minCols, 1000));
     const uint16_t newRows = static_cast<uint16_t>(std::clamp(availH / m_cellHeight, minRows, 1000));
 
@@ -2989,7 +2989,7 @@ void TerminalWidget::keyReleaseEvent(QKeyEvent *event) {
 
 void TerminalWidget::sendKeyToPty(const QKeyEvent *event, GhosttyKeyAction action) {
     ensureShellSpawned();
-    if (!m_terminal || !m_keyEncoder || !m_keyEvent || (m_ptyMasterFd < 0 && !m_ptyOutputSpy)) {
+    if (!m_terminal || !m_keyEncoder || !m_keyEvent || (!hasActivePty() && !m_ptyOutputSpy)) {
         return;
     }
 
@@ -4010,7 +4010,7 @@ void TerminalWidget::handleSelectionMouseRelease(const QMouseEvent *event) {
 }
 
 bool TerminalWidget::tryClickToMovePromptCursor(const QPointF &pos) const {
-    if (!m_terminal || !m_keyEncoder || !m_keyEvent || (m_ptyMasterFd < 0 && !m_ptyOutputSpy)) {
+    if (!m_terminal || !m_keyEncoder || !m_keyEvent || (!hasActivePty() && !m_ptyOutputSpy)) {
         return false;
     }
     GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
@@ -4434,7 +4434,7 @@ void TerminalWidget::zoomReset() {
 }
 
 void TerminalWidget::sendFocusEventToPty(GhosttyFocusEvent ev) const {
-    if (!m_terminal || (m_ptyMasterFd < 0 && !m_ptyOutputSpy)) {
+    if (!m_terminal || (!hasActivePty() && !m_ptyOutputSpy)) {
         return;
     }
     GhosttyTerminalModeConfig cfg{
