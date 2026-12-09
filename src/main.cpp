@@ -19,6 +19,30 @@
 namespace {
 
 QIcon resolveAppWindowIcon() {
+    auto findBundledAppIcon = []() -> QIcon {
+        const QDir appDir(QCoreApplication::applicationDirPath());
+        for (const QString &fileName : {
+                 QStringLiteral("ghostty-union.ico"),
+                 QStringLiteral("ghostty-union.png"),
+                 QStringLiteral("ghostty-union.svg"),
+             }) {
+            const QString fullPath = appDir.filePath(fileName);
+            if (QFileInfo::exists(fullPath)) {
+                const QIcon fileIcon(fullPath);
+                if (!fileIcon.isNull()) {
+                    return fileIcon;
+                }
+            }
+        }
+        return {};
+    };
+
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    if (const QIcon bundled = findBundledAppIcon(); !bundled.isNull()) {
+        return bundled;
+    }
+#endif
+
     for (const QString &themeName : {
              QStringLiteral("com.mitchellh.ghostty"),
              QStringLiteral("ghostty-union"),
@@ -47,6 +71,12 @@ QIcon resolveAppWindowIcon() {
             }
         }
     }
+
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
+    if (const QIcon bundled = findBundledAppIcon(); !bundled.isNull()) {
+        return bundled;
+    }
+#endif
 
     return QIcon::fromTheme(QStringLiteral("utilities-terminal"));
 }

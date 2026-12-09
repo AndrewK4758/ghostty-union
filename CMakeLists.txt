@@ -120,6 +120,9 @@ add_executable(ghostty-union
     src/main.cpp
 )
 if(WIN32)
+    target_sources(ghostty-union PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/ghostty-union.rc"
+    )
     set_target_properties(ghostty-union PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
 target_link_libraries(ghostty-union PRIVATE ghostty-union-core)
@@ -146,6 +149,14 @@ else()
 endif()
 
 install(TARGETS ghostty-union RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+
+if(WIN32)
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/ghostty-union.ico"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/ghostty-union.svg"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    )
+endif()
 
 if(GHOSTTY_UNION_LINUX)
     set(GHOSTTY_UNION_EXEC "${CMAKE_INSTALL_FULL_BINDIR}/ghostty-union")

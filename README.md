@@ -129,7 +129,7 @@ Or from a local checkout (supports `-InstallDir`, `-DepsDir`, `-QtVersion`, `-Qt
 .\scripts\install.ps1            # Install dependencies, deploy Qt DLLs, update PATH, and add Start Menu shortcut
 ```
 
-> **Note:** On Windows, missing dependencies are installed automatically via `winget` (`Git.Git`, `Kitware.CMake`, `Microsoft.VisualStudio.2022.BuildTools` with C++20 tools, and `Python.Python.3.12` + `aqtinstall` for Qt 6.8+), followed by `windeployqt` bundling.
+> **Note:** On Windows, missing dependencies are installed automatically via `winget` (`Git.Git`, `Kitware.CMake`, `Microsoft.VisualStudio.2022.BuildTools` with C++20 tools, and `Python.Python.3.12` + `aqtinstall` for Qt 6.8+), followed by `windeployqt` bundling. The script embeds and installs both the Solar Forge `.svg` source and multi-resolution `.ico` app/shortcut icon, and re-running the same `irm ... | iex` command updates an existing installation cleanly while reusing installed dependencies.
 
 ---
 
@@ -285,9 +285,11 @@ ghostty-union --help                  # Show CLI options
 ├── ghostty-union.desktop.in # FreeDesktop launcher template (configured with absolute Exec= path)
 ├── scripts/
 │   ├── install.sh           # Automated Linux (Arch/Fedora/Debian/Ubuntu/openSUSE/WSL2) & macOS installer
-│   └── install.ps1          # Automated Windows 10/11 PowerShell installer (winget + aqtinstall + Zig + windeployqt)
+│   └── install.ps1          # Automated Windows 10/11 PowerShell installer (winget + aqtinstall + Zig + windeployqt + icons)
 ├── assets/
-│   └── ghostty-union.svg    # Fallback hicolor scalable vector application icon
+│   ├── ghostty-union.svg    # Solar Forge scalable vector application icon
+│   ├── ghostty-union.ico    # Multi-resolution Windows icon (16..256px generated from SVG)
+│   └── ghostty-union.rc     # Win32 icon resource embedding ghostty-union.ico into ghostty-union.exe
 ├── src/
 │   ├── main.cpp             # Application entry point & CLI parser
 │   ├── MainWindow.{h,cpp}   # Window shell, tabs, shortcuts, Solar Forge modals
