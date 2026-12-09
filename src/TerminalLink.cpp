@@ -27,6 +27,21 @@ bool hasControlChars(const QString &s) {
     });
 }
 
+bool isWindowsDrivePath(const QString &p) {
+    return p.size() >= 2 && p[0].isLetter() && p[1] == QLatin1Char(':') &&
+           (p.size() == 2 || p[2] == QLatin1Char('/') || p[2] == QLatin1Char('\\'));
+}
+
+QString normalizeFileUriPath(QString path) {
+    // RFC 8089 Windows file URIs encode "C:/..." as "/C:/..."
+    if (path.size() >= 3 && path[0] == QLatin1Char('/') &&
+        path[1].isLetter() && path[2] == QLatin1Char(':') &&
+        (path.size() == 3 || path[3] == QLatin1Char('/'))) {
+        path.remove(0, 1);
+    }
+    return path;
+}
+
 bool isLocalHost(const QString &host, const QString &localHostName) {
     if (host.isEmpty()) {
         return true;
@@ -285,9 +300,9 @@ bool parseFileUriToLocal(const QString &uri,
         if (!isLocalHost(host, localHostName)) {
             return false;
         }
-        pathPart = QUrl::fromPercentEncoding(rest.mid(slashIdx).toUtf8());
+        pathPart = normalizeFileUriPath(QUrl::fromPercentEncoding(rest.mid(slashIdx).toUtf8()));
     } else if (mainUri.startsWith(QStringLiteral("file:/"), Qt::CaseInsensitive)) {
-        pathPart = QUrl::fromPercentEncoding(mainUri.mid(5).toUtf8());
+        pathPart = normalizeFileUriPath(QUrl::fromPercentEncoding(mainUri.mid(5).toUtf8()));
     } else {
         return false;
     }
@@ -311,7 +326,7 @@ bool parseFileUriToLocal(const QString &uri,
         return true;
     }
 
-    if (!requireExists && pathPart.startsWith(QLatin1Char('/'))) {
+    if (!requireExists && (pathPart.startsWith(QLatin1Char('/')) || isWindowsDrivePath(pathPart))) {
         resolvedPathOut = QDir::cleanPath(pathPart);
         lineOut = fragLine;
         colOut = fragCol;
@@ -442,7 +457,7 @@ QString parseOsc7Pwd(const QString &raw, const QString &localHostName) {
             return {};
         }
         const QString host = rest.left(slashIdx);
-        const QString path = rest.mid(slashIdx);
+        const QString path = normalizeFileUriPath(rest.mid(slashIdx));
         return isLocalHost(host, localHostName) ? path : QString();
     }
     if (raw.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
@@ -452,10 +467,11 @@ QString parseOsc7Pwd(const QString &raw, const QString &localHostName) {
             return {};
         }
         const QString host = QUrl::fromPercentEncoding(rest.left(slashIdx).toUtf8());
-        const QString path = QUrl::fromPercentEncoding(rest.mid(slashIdx).toUtf8());
-        return (isLocalHost(host, localHostName) && path.startsWith(QLatin1Char('/'))) ? path : QString();
+        const QString path = normalizeFileUriPath(QUrl::fromPercentEncoding(rest.mid(slashIdx).toUtf8()));
+        const bool validPath = path.startsWith(QLatin1Char('/')) || isWindowsDrivePath(path);
+        return (isLocalHost(host, localHostName) && validPath) ? path : QString();
     }
-    if (raw.startsWith(QLatin1Char('/'))) {
+    if (raw.startsWith(QLatin1Char('/')) || isWindowsDrivePath(raw)) {
         return raw;
     }
     return {};
