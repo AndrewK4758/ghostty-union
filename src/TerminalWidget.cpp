@@ -3698,6 +3698,13 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
 
     menu->addSeparator();
 
+    QAction *checkUpdatesAct = menu->addAction(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Update, cyanCol),
+        QStringLiteral("Check for Updates…"));
+    connect(checkUpdatesAct, &QAction::triggered, this, &TerminalWidget::checkForUpdatesRequested);
+
+    menu->addSeparator();
+
     QAction *softResetAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::ResetName, cyanCol),
         QStringLiteral("Reset Input Modes\tCtrl+Shift+K"));

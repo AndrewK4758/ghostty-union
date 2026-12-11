@@ -319,6 +319,10 @@ UpdateCheckClient::UpdateCheckClient(QObject *parent)
 }
 
 UpdateCheckClient::~UpdateCheckClient() {
+    cancel();
+}
+
+void UpdateCheckClient::cancel() {
     if (m_reply) {
         static_cast<void>(m_reply->disconnect(this));
         m_reply->abort();
@@ -327,15 +331,18 @@ UpdateCheckClient::~UpdateCheckClient() {
     }
 }
 
-void UpdateCheckClient::checkForUpdate(bool ignoreThrottle) {
+void UpdateCheckClient::checkForUpdate(bool ignoreThrottle, bool ignoreSkipped) {
     if (m_reply) {
-        return;
+        if (!ignoreSkipped) {
+            return;
+        }
+        cancel();
     }
 
     const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
     const UpdateState state = loadUpdateState();
     if (!ignoreThrottle && !shouldAutoCheck(state, nowSec)) {
-        Q_EMIT upToDate();
+        Q_EMIT upToDate(QString());
         return;
     }
 
@@ -353,7 +360,7 @@ void UpdateCheckClient::checkForUpdate(bool ignoreThrottle) {
 
     QNetworkReply *reply = m_netAccess->get(req);
     m_reply = reply;
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, ignoreSkipped]() {
         if (m_reply == reply) {
             m_reply.clear();
         }
@@ -373,13 +380,14 @@ void UpdateCheckClient::checkForUpdate(bool ignoreThrottle) {
         static_cast<void>(saveUpdateState(nextState));
 
         const ReleaseInfo info = parseGitHubLatestReleaseJson(body);
-        if (info.valid &&
-            isUpdateAvailable(currentVersion(), info.tagName) &&
-            nextState.skippedVersion != info.tagName &&
-            nextState.skippedVersion != info.normalizedVersion) {
+        const bool isSkipped = !ignoreSkipped &&
+                               !nextState.skippedVersion.isEmpty() &&
+                               (nextState.skippedVersion == info.tagName ||
+                                nextState.skippedVersion == info.normalizedVersion);
+        if (info.valid && isUpdateAvailable(currentVersion(), info.tagName) && !isSkipped) {
             Q_EMIT updateAvailable(info);
         } else {
-            Q_EMIT upToDate();
+            Q_EMIT upToDate(info.valid ? info.tagName : QString());
         }
     });
 }

@@ -113,6 +113,7 @@ Q_SIGNALS:
     void moveToNewTabRequested();
     void renameTabRequested();
     void terminalThemeRequested(GhosttyUnionTheme::TerminalThemeId id);
+    void checkForUpdatesRequested();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
