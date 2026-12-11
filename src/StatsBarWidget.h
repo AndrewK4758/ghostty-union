@@ -16,6 +16,7 @@ class QTimer;
 class StatsCardWidget;
 
 #if GHOSTTY_UNION_USE_KSYSGUARD
+class QDBusServiceWatcher;
 namespace KSysGuard::SystemStats {
 class DBusInterface;
 }
@@ -60,6 +61,10 @@ public:
     };
 
     explicit StatsBarWidget(QWidget *parent = nullptr);
+#if GHOSTTY_UNION_USE_KSYSGUARD
+    StatsBarWidget(QWidget *parent, const QString &dbusServiceName);
+    void setDbusDisconnectGraceMsForTesting(int ms);
+#endif
     ~StatsBarWidget() override;
 
     /// Subscribe or unsubscribe from ksystemstats D-Bus updates (e.g. when hidden/minimized).
@@ -112,6 +117,10 @@ protected:
 private Q_SLOTS:
 #if GHOSTTY_UNION_USE_KSYSGUARD
     void onNewSensorData(const KSysGuard::SensorDataList &updates);
+    void onDbusServiceOwnerChanged(const QString &serviceName,
+                                   const QString &oldOwner,
+                                   const QString &newOwner);
+    void onDbusDisconnectGraceTimeout();
 #endif
     void refreshDisplay();
     void refreshVpnAndClock();
@@ -131,6 +140,10 @@ private:
     };
 
     void buildUi();
+#if GHOSTTY_UNION_USE_KSYSGUARD
+    void reconnectDbusInterface();
+    void requestDbusServiceActivationIfNeeded();
+#endif
     void discoverGpusFromDbus();
     void applyGpuDescriptors(const QList<GpuDescriptor> &gpus);
     void syncSensorSubscriptions();
@@ -147,7 +160,14 @@ private:
     static QString queryIpv4ForInterface(const QString &ifName);
 
 #if GHOSTTY_UNION_USE_KSYSGUARD
+    QString m_dbusServiceName;
     KSysGuard::SystemStats::DBusInterface *m_dbus = nullptr;
+    QDBusServiceWatcher *m_dbusWatcher = nullptr;
+    QTimer *m_dbusDisconnectTimer = nullptr;
+    quint64 m_dbusGeneration = 0;
+    bool m_dbusServiceAvailable = false;
+    bool m_dbusSeenAvailable = false;
+    bool m_dbusActivationAttempted = false;
 #else
     quint64 m_prevCpuIdle = 0;
     quint64 m_prevCpuTotal = 0;

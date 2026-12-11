@@ -25,7 +25,7 @@ A native Qt6 Widgets cross-platform terminal emulator (**Linux**, **WSL2**, **ma
 
 ### Mounted System Telemetry Bar (`74px`)
 - **Live oscilloscope cards:** CPU load + max package temperature, RAM used (GiB & %), dynamically enumerated 1-to-N GPU cards (load, temperature, power, plus NVIDIA hotplug detection via `/proc/driver/nvidia/gpus`), network throughput + private/public IPv4 (click top row to copy private IP, bottom row to copy public IP), VPN tunnel beacon (click to copy tunnel IP), and a 1-second chronometer.
-- **Power-aware:** Automatically unsubscribes from `org.kde.ksystemstats1` sensor updates whenever the window is minimized or hidden.
+- **Power-aware & resilient:** Automatically unsubscribes from `org.kde.ksystemstats1` sensor updates whenever the window is minimized or hidden, and automatically reconnects, rediscovers GPUs, and re-subscribes across `org.kde.ksystemstats1` / `plasma-ksystemstats.service` restarts (with a 2-second disconnect grace period before clearing stale readouts or triggering D-Bus reactivation).
 
 ### Tabs & Dynamic Splits
 - Nested horizontal and vertical split trees per tab with directional focus navigation, resizing, split zoom, orientation rotation, equalization, and MRU focus restoration when panes close.
