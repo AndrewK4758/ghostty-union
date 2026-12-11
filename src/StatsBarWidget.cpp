@@ -2900,7 +2900,8 @@ void StatsBarWidget::requestPublicIpEndpoint(int endpointIndex) {
 
     QNetworkRequest req{QUrl(QString::fromLatin1(kPublicIpEndpoints[endpointIndex]))};
     req.setTransferTimeout(kPublicIpTimeoutMs);
-    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("ghostty-union/0.1"));
+    req.setHeader(QNetworkRequest::UserAgentHeader,
+                  QStringLiteral("ghostty-union/" GHOSTTY_UNION_VERSION));
 
     QNetworkReply *reply = m_netAccess->get(req);
     m_publicIpReply = reply;

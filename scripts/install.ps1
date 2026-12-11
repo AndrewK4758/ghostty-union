@@ -5669,6 +5669,11 @@ $installedExe = Join-Path $InstallDir "ghostty-union.exe"
 Copy-Item -LiteralPath $builtExe -Destination $installedExe -Force
 Write-PackagedIcons -TargetDir $InstallDir -SourceAssetsDir $srcAssetsDir
 
+$srcUpdateScript = Join-Path $srcDir "scripts\update.ps1"
+if (Test-Path -LiteralPath $srcUpdateScript) {
+    Copy-Item -LiteralPath $srcUpdateScript -Destination (Join-Path $InstallDir "update.ps1") -Force
+}
+
 # Copy libghostty-vt DLLs if built dynamically
 foreach ($vtSearchDir in @((Join-Path $resolvedGhosttyVtPrefix "bin"), (Join-Path $resolvedGhosttyVtPrefix "lib"))) {
     if (Test-Path -LiteralPath $vtSearchDir) {
@@ -5747,6 +5752,27 @@ public static class GhosttyUnionShellNotify {
     [GhosttyUnionShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
 } catch {
     Write-WarnMsg "Could not refresh Windows icon cache: $_"
+}
+
+if (-not $DryRun) {
+    try {
+        $metaDir = Join-Path $env:APPDATA "ghostty-union"
+        New-Item -ItemType Directory -Force -Path $metaDir | Out-Null
+        $metaPath = Join-Path $metaDir "install-meta.json"
+        $metaTmp = "$metaPath.tmp"
+        $metaObj = [ordered]@{
+            InstallDir = $InstallDir
+            DepsDir = $DepsDir
+            RepoUrl = $RepoUrl
+            QtPrefix = $resolvedQtPrefix
+            GhosttyVtPrefix = $resolvedGhosttyVtPrefix
+            QtVersion = $QtVersion
+        }
+        $metaObj | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $metaTmp -Encoding UTF8
+        Move-Item -LiteralPath $metaTmp -Destination $metaPath -Force
+    } catch {
+        Write-WarnMsg "Could not write install metadata: $_"
+    }
 }
 
 Write-Info "Successfully installed Ghostty Union to $installedExe"

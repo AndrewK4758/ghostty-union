@@ -5406,7 +5406,7 @@ bool TerminalWidget::onDeviceAttributesQuery(GhosttyTerminal /*terminal*/, void 
 }
 
 GhosttyString TerminalWidget::onXtversionQuery(GhosttyTerminal /*terminal*/, void * /*userdata*/) {
-    static constexpr const char kVer[] = "ghostty-union 1.0.0";
+    static constexpr const char kVer[] = "ghostty-union " GHOSTTY_UNION_VERSION;
     return GhosttyString{reinterpret_cast<const uint8_t *>(kVer), sizeof(kVer) - 1};
 }
 
