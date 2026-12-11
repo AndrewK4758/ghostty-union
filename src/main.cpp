@@ -97,6 +97,7 @@ int main(int argc, char *argv[]) {
 
     if (argc == 2 && (std::strcmp(argv[1], "--version") == 0 || std::strcmp(argv[1], "-v") == 0)) {
         std::printf("ghostty-union %s\n", GHOSTTY_UNION_VERSION);
+        std::fflush(stdout);
         return 0;
     }
 
