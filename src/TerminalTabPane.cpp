@@ -505,6 +505,7 @@ void TerminalTabPane::wireTerminal(TerminalWidget *term) {
         Q_EMIT renameTabRequested(this);
     });
     connect(term, &TerminalWidget::terminalThemeRequested, this, &TerminalTabPane::terminalThemeRequested);
+    connect(term, &TerminalWidget::checkForUpdatesRequested, this, &TerminalTabPane::checkForUpdatesRequested);
 }
 
 void TerminalTabPane::recordFocusedTerminal(TerminalWidget *term) {

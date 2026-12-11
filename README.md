@@ -119,7 +119,7 @@ Or from a local checkout (supports `--prefix <dir>`, `--system` for `/usr/local`
 
 ### Updating Existing Installations
 
-Ghostty Union checks GitHub Releases once every 24 hours on startup (disable with `--no-update-check` or `GHOSTTY_UNION_NO_UPDATE_CHECK=1`) and displays a Solar Forge **Update Available** prompt whenever a newer stable release is published, allowing you to pull and install it directly or skip that version.
+Ghostty Union checks GitHub Releases on every launch (disable with `--no-update-check` or `GHOSTTY_UNION_NO_UPDATE_CHECK=1`) and displays a Solar Forge **Update Available** prompt whenever a newer stable release is published, allowing you to pull and install it directly or skip that version. You can also trigger **Check for Updates…** anytime from the terminal or tab bar right-click context menu.
 
 You can also check or apply updates anytime from the command line:
 - **Linux & macOS:** Run `ghostty-union-update` (installed into `<prefix>/bin/ghostty-union-update` from `scripts/update.sh`). Supports `--check-only`, `--yes`, `--ref <tag>`, `--prefix <dir>`, `--skip-tests`, `--dry-run`, and `--relaunch`.

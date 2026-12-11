@@ -16,6 +16,7 @@
 #include <QDir> // IWYU pragma: keep
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -34,6 +35,8 @@
 #include <QSysInfo>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir> // IWYU pragma: keep
 #include <QTest>
 #include <QUrl>
@@ -3614,6 +3617,186 @@ private Q_SLOTS:
         QCOMPARE(proc.exitCode(), 0);
         QCOMPARE(QString::fromUtf8(proc.readAllStandardOutput()).trimmed(),
                  QStringLiteral("ghostty-union " GHOSTTY_UNION_VERSION));
+    }
+
+    [[maybe_unused]] static void testEveryLaunchUpdateCheckAndContextMenus() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+        QByteArray mockJson;
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (QTcpSocket *sock = server.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                auto replied = std::make_shared<bool>(false);
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, buf, replied, &mockJson]() {
+                    buf->append(sock->readAll());
+                    if (*replied || !buf->contains("\r\n\r\n")) {
+                        return;
+                    }
+                    *replied = true;
+                    const QByteArray hdr =
+                        "HTTP/1.1 200 OK\r\n"
+                        "Content-Type: application/json\r\n"
+                        "Connection: close\r\n"
+                        "Content-Length: " +
+                        QByteArray::number(mockJson.size()) + "\r\n\r\n";
+                    sock->write(hdr + mockJson);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+                QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            }
+        });
+
+        QTemporaryDir stateDir;
+        QVERIFY(stateDir.isValid());
+        const bool hadStateEnv = qEnvironmentVariableIsSet("GHOSTTY_UNION_UPDATE_STATE_PATH");
+        const QByteArray prevStateEnv = qgetenv("GHOSTTY_UNION_UPDATE_STATE_PATH");
+        const bool hadApiEnv = qEnvironmentVariableIsSet("GHOSTTY_UNION_UPDATE_API_URL");
+        const QByteArray prevApiEnv = qgetenv("GHOSTTY_UNION_UPDATE_API_URL");
+        const auto restoreEnvs = qScopeGuard([&]() {
+            if (hadStateEnv) {
+                qputenv("GHOSTTY_UNION_UPDATE_STATE_PATH", prevStateEnv);
+            } else {
+                qunsetenv("GHOSTTY_UNION_UPDATE_STATE_PATH");
+            }
+            if (hadApiEnv) {
+                qputenv("GHOSTTY_UNION_UPDATE_API_URL", prevApiEnv);
+            } else {
+                qunsetenv("GHOSTTY_UNION_UPDATE_API_URL");
+            }
+        });
+
+        qputenv("GHOSTTY_UNION_UPDATE_STATE_PATH",
+                stateDir.filePath(QStringLiteral("update-state.json")).toUtf8());
+        qputenv("GHOSTTY_UNION_UPDATE_API_URL",
+                QStringLiteral("http://127.0.0.1:%1/latest").arg(server.serverPort()).toUtf8());
+
+        // Pre-seed a very recent check (5s ago) and a skipped version (v8.8.8)
+        const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+        QVERIFY(GhosttyUnionUpdate::saveUpdateState(
+            GhosttyUnionUpdate::UpdateState{nowSec - 5, QStringLiteral("v8.8.8")}));
+
+        GhosttyUnionUpdate::UpdateCheckClient client;
+        int availCount = 0;
+        QString availTag;
+        int upToDateCount = 0;
+        QString upToDateTag;
+        QObject::connect(&client, &GhosttyUnionUpdate::UpdateCheckClient::updateAvailable,
+                         &client, [&](const GhosttyUnionUpdate::ReleaseInfo &info) {
+                             ++availCount;
+                             availTag = info.tagName;
+                         });
+        QObject::connect(&client, &GhosttyUnionUpdate::UpdateCheckClient::upToDate,
+                         &client, [&](const QString &tag) {
+                             ++upToDateCount;
+                             upToDateTag = tag;
+                         });
+
+        // Every-launch mode (ignoreThrottle=true, ignoreSkipped=false) ignores 24h throttle
+        // while honoring skippedVersion (v8.8.8)
+        mockJson = QByteArray(
+            "{\"tag_name\":\"v8.8.8\",\"name\":\"Ghostty Union v8.8.8\","
+            "\"draft\":false,\"prerelease\":false}");
+        client.checkForUpdate(/*ignoreThrottle=*/true, /*ignoreSkipped=*/false);
+        QTRY_COMPARE_WITH_TIMEOUT(upToDateCount, 1, 3000);
+        QCOMPARE(upToDateTag, QStringLiteral("v8.8.8"));
+        QCOMPARE(availCount, 0);
+
+        mockJson = QByteArray(
+            "{\"tag_name\":\"v9.9.9\",\"name\":\"Ghostty Union v9.9.9\","
+            "\"draft\":false,\"prerelease\":false}");
+        client.checkForUpdate(/*ignoreThrottle=*/true, /*ignoreSkipped=*/false);
+        QTRY_COMPARE_WITH_TIMEOUT(availCount, 1, 3000);
+        QCOMPARE(availTag, QStringLiteral("v9.9.9"));
+
+        MainWindow win;
+        win.resize(1000, 640);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+
+        auto *tabs = win.findChild<QTabWidget *>();
+        QVERIFY(tabs != nullptr);
+        QTabBar *tabBar = tabs->tabBar();
+        QVERIFY(tabBar != nullptr);
+        const QPoint tabCenter = tabBar->tabRect(0).center();
+        QContextMenuEvent tabCtxEv(QContextMenuEvent::Mouse, tabCenter, tabBar->mapToGlobal(tabCenter));
+        QCoreApplication::sendEvent(tabBar, &tabCtxEv);
+
+        QMenu *tabMenu = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((tabMenu = win.findChild<QMenu *>(QStringLiteral("tabBarContextMenu"))) != nullptr &&
+                                     tabMenu->isVisible(),
+                                 2000);
+        bool hasCheckInTabMenu = false;
+        for (QAction *act : tabMenu->actions()) {
+            if (act->text().contains(QLatin1String("Check for Updates"))) {
+                hasCheckInTabMenu = true;
+                break;
+            }
+        }
+        QVERIFY(hasCheckInTabMenu);
+        tabMenu->close();
+
+        auto *pane0 = qobject_cast<TerminalTabPane *>(tabs->widget(0));
+        QVERIFY(pane0 && pane0->activeTerminal());
+        TerminalWidget *term0 = pane0->activeTerminal();
+        QTest::mouseClick(term0, Qt::RightButton, Qt::NoModifier, QPoint(40, 40));
+
+        QMenu *termMenu = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((termMenu = term0->findChild<QMenu *>(QStringLiteral("terminalContextMenu"))) != nullptr &&
+                                     termMenu->isVisible(),
+                                 2000);
+        QAction *termCheckAct = nullptr;
+        for (QAction *act : termMenu->actions()) {
+            if (act->text().contains(QLatin1String("Check for Updates"))) {
+                termCheckAct = act;
+                break;
+            }
+        }
+        QVERIFY(termCheckAct != nullptr);
+
+        // Manual check from context menu overrides skippedVersion (v8.8.8) and shows Update Available
+        mockJson = QByteArray(
+            "{\"tag_name\":\"v8.8.8\",\"name\":\"Ghostty Union v8.8.8\","
+            "\"draft\":false,\"prerelease\":false}");
+        termMenu->close();
+        termCheckAct->trigger();
+
+        auto *titleLabel = win.findChild<QLabel *>(QStringLiteral("updatePromptTitle"));
+        auto *summaryLabel = win.findChild<QLabel *>(QStringLiteral("updatePromptSummaryText"));
+        auto *laterBtn = win.findChild<QPushButton *>(QStringLiteral("updateLaterButton"));
+        auto *confirmBtn = win.findChild<QPushButton *>(QStringLiteral("updateConfirmButton"));
+        QVERIFY(titleLabel && summaryLabel && laterBtn && confirmBtn);
+
+        QTRY_VERIFY_WITH_TIMEOUT(win.isUpdateModalVisible(), 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(titleLabel->text(), QStringLiteral("Update Available"), 3000);
+        QVERIFY(summaryLabel->text().contains(QLatin1String("v8.8.8")));
+
+        QTest::mouseClick(laterBtn, Qt::LeftButton);
+        QVERIFY(!win.isUpdateModalVisible());
+
+        // Manual check when up to date shows "Up to Date" and OK dismisses cleanly
+        mockJson = QStringLiteral(
+                       "{\"tag_name\":\"v%1\",\"name\":\"Ghostty Union v%1\","
+                       "\"draft\":false,\"prerelease\":false}")
+                       .arg(QStringLiteral(GHOSTTY_UNION_VERSION))
+                       .toUtf8();
+        win.checkForUpdatesNow();
+        QVERIFY(win.isUpdateModalVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(titleLabel->text(), QStringLiteral("Up to Date"), 3000);
+        QVERIFY(confirmBtn->isVisible());
+        QCOMPARE(confirmBtn->text(), QStringLiteral("OK"));
+        QTest::mouseClick(confirmBtn, Qt::LeftButton);
+        QVERIFY(!win.isUpdateModalVisible());
+
+        // Network error during manual check shows "Update Check Failed" and Close dismisses cleanly
+        server.close();
+        win.checkForUpdatesNow();
+        QVERIFY(win.isUpdateModalVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(titleLabel->text(), QStringLiteral("Update Check Failed"), 3000);
+        QVERIFY(laterBtn->isVisible());
+        QTest::mouseClick(laterBtn, Qt::LeftButton);
+        QVERIFY(!win.isUpdateModalVisible());
     }
 };
 
