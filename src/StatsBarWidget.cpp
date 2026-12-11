@@ -3,9 +3,11 @@
 
 #if GHOSTTY_UNION_USE_KSYSGUARD
 #include <systemstats/DBusInterface.h>
+#include <QDBusConnectionInterface>
 #include <QDBusMetaType>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QDBusServiceWatcher>
 #elif defined(Q_OS_WIN)
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -20,6 +22,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QEasingCurve>
@@ -65,6 +68,9 @@ constexpr int kNetRowSplitY = 16;
 constexpr int kPublicIpPollMs = 300000;
 constexpr int kPublicIpDebounceMs = 1500;
 constexpr int kPublicIpTimeoutMs = 4000;
+#if GHOSTTY_UNION_USE_KSYSGUARD
+constexpr int kDbusDisconnectGraceMs = 2000;
+#endif
 
 constexpr const char *kPublicIpEndpoints[] = {
     "https://api4.ipify.org",
@@ -1519,11 +1525,24 @@ QList<StatsBarWidget::GpuDescriptor> StatsBarWidget::selectActiveGpus(
     return chosen;
 }
 
+#if GHOSTTY_UNION_USE_KSYSGUARD
+StatsBarWidget::StatsBarWidget(QWidget *parent)
+    : StatsBarWidget(parent, KSysGuard::SystemStats::ServiceName) {
+}
+
+StatsBarWidget::StatsBarWidget(QWidget *parent, const QString &dbusServiceName)
+    : QWidget(parent)
+    , m_dbusServiceName(dbusServiceName.isEmpty() ? KSysGuard::SystemStats::ServiceName : dbusServiceName)
+    , m_baseSensorIds{kCpuUsageId, kCpuTempId,
+                      kMemUsedId, kMemTotalId, kMemPercentId,
+                      kWlanIpId, kNetDownId, kNetUpId} {
+#else
 StatsBarWidget::StatsBarWidget(QWidget *parent)
     : QWidget(parent)
     , m_baseSensorIds{kCpuUsageId, kCpuTempId,
                       kMemUsedId, kMemTotalId, kMemPercentId,
                       kWlanIpId, kNetDownId, kNetUpId} {
+#endif
     setObjectName(QStringLiteral("StatsBarWidget"));
     setFixedHeight(kBarHeightPx);
     buildUi();
@@ -1534,25 +1553,21 @@ StatsBarWidget::StatsBarWidget(QWidget *parent)
     qDBusRegisterMetaType<KSysGuard::SensorData>();
     qDBusRegisterMetaType<KSysGuard::SensorDataList>();
 
-    m_dbus = new KSysGuard::SystemStats::DBusInterface(
-        KSysGuard::SystemStats::ServiceName,
-        KSysGuard::SystemStats::ObjectPath,
+    m_dbusWatcher = new QDBusServiceWatcher(
+        m_dbusServiceName,
         QDBusConnection::sessionBus(),
+        QDBusServiceWatcher::WatchForOwnerChange,
         this);
-    connect(m_dbus, &KSysGuard::SystemStats::DBusInterface::newSensorData,
-            this, &StatsBarWidget::onNewSensorData);
-    connect(m_dbus, &KSysGuard::SystemStats::DBusInterface::sensorAdded,
-            this, [this](const QString &sensorId) {
-                if (!m_testingGpusOverride && sensorId.startsWith(QLatin1String("gpu/gpu"))) {
-                    discoverGpusFromDbus();
-                }
-            });
-    connect(m_dbus, &KSysGuard::SystemStats::DBusInterface::sensorRemoved,
-            this, [this](const QString &sensorId) {
-                if (!m_testingGpusOverride && sensorId.startsWith(QLatin1String("gpu/gpu"))) {
-                    discoverGpusFromDbus();
-                }
-            });
+    connect(m_dbusWatcher, &QDBusServiceWatcher::serviceOwnerChanged,
+            this, &StatsBarWidget::onDbusServiceOwnerChanged);
+
+    m_dbusDisconnectTimer = new QTimer(this);
+    m_dbusDisconnectTimer->setSingleShot(true);
+    m_dbusDisconnectTimer->setInterval(kDbusDisconnectGraceMs);
+    connect(m_dbusDisconnectTimer, &QTimer::timeout,
+            this, &StatsBarWidget::onDbusDisconnectGraceTimeout);
+
+    reconnectDbusInterface();
 #endif
 
     m_netAccess = new QNetworkAccessManager(this);
@@ -1583,10 +1598,10 @@ StatsBarWidget::~StatsBarWidget() {
         m_publicIpReply.clear();
     }
 #if GHOSTTY_UNION_USE_KSYSGUARD
-    if (m_dbus && !m_subscribedSensorIds.isEmpty()) {
+    if (m_dbus && m_dbusServiceAvailable && m_dbus->isValid() && !m_subscribedSensorIds.isEmpty()) {
         m_dbus->unsubscribe(m_subscribedSensorIds);
-        m_subscribedSensorIds.clear();
     }
+    m_subscribedSensorIds.clear();
 #endif
 }
 
@@ -1788,6 +1803,120 @@ void StatsBarWidget::applyGpuDescriptors(const QList<GpuDescriptor> &gpus) {
     update();
 }
 
+#if GHOSTTY_UNION_USE_KSYSGUARD
+void StatsBarWidget::setDbusDisconnectGraceMsForTesting(int ms) {
+    if (m_dbusDisconnectTimer) {
+        m_dbusDisconnectTimer->setInterval(std::max(0, ms));
+    }
+}
+
+void StatsBarWidget::reconnectDbusInterface() {
+    ++m_dbusGeneration;
+    if (m_dbus) {
+        static_cast<void>(m_dbus->disconnect(this));
+        m_dbus->deleteLater();
+        m_dbus = nullptr;
+    }
+    m_subscribedSensorIds.clear();
+    m_discoveryInFlight = false;
+    m_discoveryPending = false;
+
+    m_dbus = new KSysGuard::SystemStats::DBusInterface(
+        m_dbusServiceName,
+        KSysGuard::SystemStats::ObjectPath,
+        QDBusConnection::sessionBus(),
+        this);
+    m_dbusServiceAvailable = m_dbus->isValid();
+    if (m_dbusServiceAvailable) {
+        m_dbusSeenAvailable = true;
+        m_dbusActivationAttempted = false;
+    }
+
+    connect(m_dbus, &KSysGuard::SystemStats::DBusInterface::newSensorData,
+            this, &StatsBarWidget::onNewSensorData);
+    connect(m_dbus, &KSysGuard::SystemStats::DBusInterface::sensorAdded,
+            this, [this](const QString &sensorId) {
+                m_subscribedSensorIds.removeAll(sensorId);
+                if (!m_testingGpusOverride && sensorId.startsWith(QLatin1String("gpu/gpu"))) {
+                    discoverGpusFromDbus();
+                    return;
+                }
+                if (!m_sensorsEnabled) {
+                    return;
+                }
+                const bool isTracked =
+                    m_baseSensorIds.contains(sensorId) ||
+                    std::ranges::any_of(m_gpuEntries, [&sensorId](const GpuCardEntry &g) {
+                        return sensorId == g.usageId ||
+                               sensorId == g.tempId ||
+                               (g.hasPower && sensorId == g.powerId);
+                    });
+                if (isTracked) {
+                    syncSensorSubscriptions();
+                }
+            });
+    connect(m_dbus, &KSysGuard::SystemStats::DBusInterface::sensorRemoved,
+            this, [this](const QString &sensorId) {
+                m_subscribedSensorIds.removeAll(sensorId);
+                if (!m_testingGpusOverride && sensorId.startsWith(QLatin1String("gpu/gpu"))) {
+                    discoverGpusFromDbus();
+                }
+            });
+}
+
+void StatsBarWidget::onDbusServiceOwnerChanged(const QString &serviceName,
+                                               const QString & /*oldOwner*/,
+                                               const QString &newOwner) {
+    if (serviceName != m_dbusServiceName) {
+        return;
+    }
+    if (newOwner.isEmpty()) {
+        m_dbusServiceAvailable = false;
+        ++m_dbusGeneration;
+        m_subscribedSensorIds.clear();
+        m_discoveryInFlight = false;
+        m_discoveryPending = false;
+        if (m_dbusDisconnectTimer && !m_dbusDisconnectTimer->isActive()) {
+            m_dbusDisconnectTimer->start();
+        }
+        return;
+    }
+
+    if (m_dbusDisconnectTimer) {
+        m_dbusDisconnectTimer->stop();
+    }
+    reconnectDbusInterface();
+    if (m_sensorsEnabled) {
+        syncSensorSubscriptions();
+        if (!m_testingGpusOverride) {
+            discoverGpusFromDbus();
+        }
+    }
+}
+
+void StatsBarWidget::requestDbusServiceActivationIfNeeded() {
+    if (!m_sensorsEnabled || m_dbusServiceAvailable || !m_dbusSeenAvailable ||
+        m_dbusActivationAttempted || QCoreApplication::closingDown()) {
+        return;
+    }
+    m_dbusActivationAttempted = true;
+    if (auto *busIface = QDBusConnection::sessionBus().interface(); busIface && busIface->isValid()) {
+        busIface->asyncCall(QStringLiteral("StartServiceByName"), m_dbusServiceName, 0u);
+    }
+}
+
+void StatsBarWidget::onDbusDisconnectGraceTimeout() {
+    if (m_dbusServiceAvailable) {
+        return;
+    }
+    if (!m_values.isEmpty()) {
+        m_values.clear();
+        refreshDisplay();
+    }
+    requestDbusServiceActivationIfNeeded();
+}
+#endif
+
 void StatsBarWidget::syncSensorSubscriptions() {
 #if !GHOSTTY_UNION_USE_KSYSGUARD
     return;
@@ -1812,9 +1941,15 @@ void StatsBarWidget::syncSensorSubscriptions() {
 
     if (!m_sensorsEnabled) {
         if (!m_subscribedSensorIds.isEmpty()) {
-            m_dbus->unsubscribe(m_subscribedSensorIds);
+            if (m_dbusServiceAvailable && m_dbus->isValid()) {
+                m_dbus->unsubscribe(m_subscribedSensorIds);
+            }
             m_subscribedSensorIds.clear();
         }
+        return;
+    }
+
+    if (!m_dbusServiceAvailable || !m_dbus->isValid()) {
         return;
     }
 
@@ -1834,18 +1969,38 @@ void StatsBarWidget::syncSensorSubscriptions() {
             toSub.append(id);
         }
     }
-    if (!toSub.isEmpty()) {
-        m_dbus->subscribe(toSub);
-        const auto *watcher = new QDBusPendingCallWatcher(m_dbus->sensorData(toSub), this);
-        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
-            const QDBusPendingReply<KSysGuard::SensorDataList> reply = *w;
-            if (reply.isValid()) {
-                onNewSensorData(reply.value());
-            }
-            w->deleteLater();
-        });
-    }
+    const quint64 gen = m_dbusGeneration;
     m_subscribedSensorIds = desired;
+
+    if (!toSub.isEmpty()) {
+        const auto *subWatcher = new QDBusPendingCallWatcher(m_dbus->subscribe(toSub), this);
+        connect(subWatcher, &QDBusPendingCallWatcher::finished, this,
+                [this, gen, toSub](QDBusPendingCallWatcher *w) {
+                    const QDBusPendingReply<> subReply = *w;
+                    w->deleteLater();
+                    if (gen != m_dbusGeneration) {
+                        return;
+                    }
+                    if (!subReply.isValid()) {
+                        for (const QString &id : toSub) {
+                            m_subscribedSensorIds.removeAll(id);
+                        }
+                    }
+                });
+
+        const auto *watcher = new QDBusPendingCallWatcher(m_dbus->sensorData(toSub), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this,
+                [this, gen](QDBusPendingCallWatcher *w) {
+                    const QDBusPendingReply<KSysGuard::SensorDataList> reply = *w;
+                    w->deleteLater();
+                    if (gen != m_dbusGeneration) {
+                        return;
+                    }
+                    if (reply.isValid()) {
+                        onNewSensorData(reply.value());
+                    }
+                });
+    }
 #endif
 }
 
@@ -1853,7 +2008,7 @@ void StatsBarWidget::discoverGpusFromDbus() {
 #if !GHOSTTY_UNION_USE_KSYSGUARD
     return;
 #else
-    if (!m_dbus || m_testingGpusOverride) {
+    if (!m_dbus || !m_dbusServiceAvailable || !m_dbus->isValid() || m_testingGpusOverride) {
         return;
     }
     if (m_discoveryInFlight) {
@@ -1861,11 +2016,16 @@ void StatsBarWidget::discoverGpusFromDbus() {
         return;
     }
     m_discoveryInFlight = true;
+    const quint64 gen = m_dbusGeneration;
 
     const auto *allWatcher = new QDBusPendingCallWatcher(m_dbus->allSensors(), this);
-    connect(allWatcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
+    connect(allWatcher, &QDBusPendingCallWatcher::finished, this, [this, gen](QDBusPendingCallWatcher *w) {
         const QDBusPendingReply<KSysGuard::SensorInfoMap> reply = *w;
         w->deleteLater();
+
+        if (gen != m_dbusGeneration) {
+            return;
+        }
 
         if (!reply.isValid() || m_testingGpusOverride) {
             m_discoveryInFlight = false;
@@ -1932,7 +2092,7 @@ void StatsBarWidget::discoverGpusFromDbus() {
             }
         }
 
-        if (queryIds.isEmpty()) {
+        if (queryIds.isEmpty() || !m_dbus || !m_dbusServiceAvailable || !m_dbus->isValid()) {
             m_discoveryInFlight = false;
             const bool rerun = m_discoveryPending;
             m_discoveryPending = false;
@@ -1943,9 +2103,13 @@ void StatsBarWidget::discoverGpusFromDbus() {
         }
 
         const auto *dataWatcher = new QDBusPendingCallWatcher(m_dbus->sensorData(queryIds), this);
-        connect(dataWatcher, &QDBusPendingCallWatcher::finished, this, [this, found](QDBusPendingCallWatcher *dw) {
+        connect(dataWatcher, &QDBusPendingCallWatcher::finished, this, [this, gen, found](QDBusPendingCallWatcher *dw) {
             const QDBusPendingReply<KSysGuard::SensorDataList> dataReply = *dw;
             dw->deleteLater();
+
+            if (gen != m_dbusGeneration) {
+                return;
+            }
 
             m_discoveryInFlight = false;
             const bool rerun = m_discoveryPending;
@@ -2020,6 +2184,12 @@ void StatsBarWidget::setSensorsEnabled(bool enabled) {
     if (enabled && !m_testingGpusOverride) {
         discoverGpusFromDbus();
     }
+#if GHOSTTY_UNION_USE_KSYSGUARD
+    if (enabled && !m_dbusServiceAvailable &&
+        (!m_dbusDisconnectTimer || !m_dbusDisconnectTimer->isActive())) {
+        requestDbusServiceActivationIfNeeded();
+    }
+#endif
 
     if (enabled) {
         if (!m_clockTimer->isActive()) {
@@ -2819,22 +2989,27 @@ void StatsBarWidget::refreshVpnAndClock() {
     schedulePublicIpRefresh();
 
 #if GHOSTTY_UNION_USE_KSYSGUARD
-    if (!m_testingGpusOverride && QDir(QStringLiteral("/proc/driver/nvidia/gpus")).exists()) {
+    if (m_sensorsEnabled && m_dbusServiceAvailable && !m_testingGpusOverride &&
+        QDir(QStringLiteral("/proc/driver/nvidia/gpus")).exists()) {
         const QStringList curNvidia = readConnectedNvidiaModelsFromProc();
         if (curNvidia != m_lastProcNvidiaModels) {
             m_lastProcNvidiaModels = curNvidia;
             discoverGpusFromDbus();
         }
     }
+
+    if (m_dbusServiceAvailable && !m_values.isEmpty()) {
+        pushHistorySample();
+    }
 #else
     if (m_sensorsEnabled) {
         pollNativeSensors();
     }
-#endif
 
     if (!m_values.isEmpty()) {
         pushHistorySample();
     }
+#endif
 }
 
 void StatsBarWidget::refreshDisplay() {

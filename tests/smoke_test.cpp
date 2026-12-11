@@ -44,6 +44,13 @@
 #ifdef __linux__
 #include <linux/input-event-codes.h>
 #endif
+#if GHOSTTY_UNION_USE_KSYSGUARD
+#include <QDBusAbstractAdaptor>
+#include <QDBusConnection>
+#include <QDBusMetaType>
+#include <systemstats/DBusInterface.h>
+#include <systemstats/SensorInfo.h>
+#endif
 #if defined(Q_OS_WIN)
 #include <windows.h>
 #endif
@@ -58,6 +65,193 @@ constexpr int kLiveShellTimeoutMs = 5000;
 
 std::unique_ptr<QTemporaryDir> g_testHistoryDir;
 QByteArray g_prevHistoryDirEnv;
+
+#if GHOSTTY_UNION_USE_KSYSGUARD
+class FakeKSystemStatsDaemon;
+
+class FakeKSystemStatsAdaptor final : public QDBusAbstractAdaptor {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.kde.ksystemstats1")
+
+public:
+    explicit FakeKSystemStatsAdaptor(FakeKSystemStatsDaemon *parent);
+
+public Q_SLOTS:
+    KSysGuard::SensorInfoMap allSensors();
+    KSysGuard::SensorInfoMap sensors(const QStringList &sensorIds);
+    void subscribe(const QStringList &sensorIds);
+    void unsubscribe(const QStringList &sensorIds);
+    KSysGuard::SensorDataList sensorData(const QStringList &sensorIds);
+
+Q_SIGNALS:
+    void newSensorData(const KSysGuard::SensorDataList &sensorData);
+    void sensorAdded(const QString &sensorId);
+    void sensorRemoved(const QString &sensorId);
+    void sensorMetaDataChanged(const KSysGuard::SensorInfoMap &metaData);
+
+private:
+    FakeKSystemStatsDaemon *m_daemon = nullptr;
+};
+
+class FakeKSystemStatsDaemon final : public QObject {
+    Q_OBJECT
+
+public:
+    FakeKSystemStatsDaemon(const QString &serviceName, const QString &connName,
+                           QObject *parent = nullptr)
+        : QObject(parent)
+        , m_serviceName(serviceName)
+        , m_connName(connName)
+        , m_conn(QDBusConnection::connectToBus(QDBusConnection::SessionBus, connName))
+        , m_adaptor(new FakeKSystemStatsAdaptor(this)) {
+        qDBusRegisterMetaType<KSysGuard::SensorInfo>();
+        qDBusRegisterMetaType<KSysGuard::SensorInfoMap>();
+        qDBusRegisterMetaType<KSysGuard::SensorData>();
+        qDBusRegisterMetaType<KSysGuard::SensorDataList>();
+    }
+
+    ~FakeKSystemStatsDaemon() override {
+        stop();
+    }
+
+    bool start() {
+        if (!m_conn.isConnected()) {
+            return false;
+        }
+        if (!m_conn.registerObject(KSysGuard::SystemStats::ObjectPath, this)) {
+            return false;
+        }
+        if (!m_conn.registerService(m_serviceName)) {
+            m_conn.unregisterObject(KSysGuard::SystemStats::ObjectPath);
+            return false;
+        }
+        m_started = true;
+        return true;
+    }
+
+    void stop() {
+        if (m_started) {
+            m_conn.unregisterObject(KSysGuard::SystemStats::ObjectPath);
+            m_conn.unregisterService(m_serviceName);
+            m_started = false;
+        }
+        if (!m_connName.isEmpty()) {
+            m_conn = QDBusConnection(QString());
+            QDBusConnection::disconnectFromBus(m_connName);
+            m_connName.clear();
+        }
+    }
+
+    void setInitialSensor(const QString &sensorId, const QVariant &value) {
+        KSysGuard::SensorInfo info;
+        info.name = sensorId;
+        info.shortName = sensorId;
+        m_sensors.insert(sensorId, info);
+        m_values.insert(sensorId, value);
+    }
+
+    void registerSensorAndNotify(const QString &sensorId, const QVariant &value) {
+        setInitialSensor(sensorId, value);
+        if (m_started) {
+            Q_EMIT m_adaptor->sensorAdded(sensorId);
+        }
+    }
+
+    void pushSensorData(const KSysGuard::SensorDataList &updates) {
+        KSysGuard::SensorDataList subscribedUpdates;
+        for (const KSysGuard::SensorData &item : updates) {
+            if (m_sensors.contains(item.sensorProperty)) {
+                m_values.insert(item.sensorProperty, item.payload);
+            }
+            if (m_subscribed.contains(item.sensorProperty)) {
+                subscribedUpdates.append(item);
+            }
+        }
+        if (m_started && !subscribedUpdates.isEmpty()) {
+            Q_EMIT m_adaptor->newSensorData(subscribedUpdates);
+        }
+    }
+
+    [[nodiscard]] KSysGuard::SensorInfoMap allSensors() const {
+        return m_sensors;
+    }
+
+    [[nodiscard]] KSysGuard::SensorInfoMap sensors(const QStringList &sensorIds) const {
+        KSysGuard::SensorInfoMap out;
+        for (const QString &id : sensorIds) {
+            if (m_sensors.contains(id)) {
+                out.insert(id, m_sensors.value(id));
+            }
+        }
+        return out;
+    }
+
+    void subscribe(const QStringList &sensorIds) {
+        for (const QString &id : sensorIds) {
+            if (m_sensors.contains(id)) {
+                m_subscribed.insert(id);
+            }
+        }
+    }
+
+    void unsubscribe(const QStringList &sensorIds) {
+        for (const QString &id : sensorIds) {
+            m_subscribed.remove(id);
+        }
+    }
+
+    [[nodiscard]] KSysGuard::SensorDataList sensorData(const QStringList &sensorIds) const {
+        KSysGuard::SensorDataList out;
+        for (const QString &id : sensorIds) {
+            if (m_values.contains(id)) {
+                out.append(KSysGuard::SensorData(id, m_values.value(id)));
+            }
+        }
+        return out;
+    }
+
+    [[nodiscard]] QSet<QString> subscribedIds() const { return m_subscribed; }
+
+private:
+    QString m_serviceName;
+    QString m_connName;
+    QDBusConnection m_conn;
+    FakeKSystemStatsAdaptor *m_adaptor = nullptr;
+    KSysGuard::SensorInfoMap m_sensors;
+    QHash<QString, QVariant> m_values;
+    QSet<QString> m_subscribed;
+    bool m_started = false;
+};
+
+FakeKSystemStatsAdaptor::FakeKSystemStatsAdaptor(FakeKSystemStatsDaemon *parent)
+    : QDBusAbstractAdaptor(parent)
+    , m_daemon(parent) {
+}
+
+KSysGuard::SensorInfoMap FakeKSystemStatsAdaptor::allSensors() {
+    return m_daemon ? m_daemon->allSensors() : KSysGuard::SensorInfoMap{};
+}
+
+KSysGuard::SensorInfoMap FakeKSystemStatsAdaptor::sensors(const QStringList &sensorIds) {
+    return m_daemon ? m_daemon->sensors(sensorIds) : KSysGuard::SensorInfoMap{};
+}
+
+void FakeKSystemStatsAdaptor::subscribe(const QStringList &sensorIds) {
+    if (m_daemon) {
+        m_daemon->subscribe(sensorIds);
+    }
+}
+
+void FakeKSystemStatsAdaptor::unsubscribe(const QStringList &sensorIds) {
+    if (m_daemon) {
+        m_daemon->unsubscribe(sensorIds);
+    }
+}
+
+KSysGuard::SensorDataList FakeKSystemStatsAdaptor::sensorData(const QStringList &sensorIds) {
+    return m_daemon ? m_daemon->sensorData(sensorIds) : KSysGuard::SensorDataList{};
+}
+#endif
 bool g_hadHistoryDirEnv = false;
 
 class GhosttyUnionSmokeTest final : public QObject {
@@ -267,6 +461,93 @@ private Q_SLOTS:
         bar.setSensorsEnabled(false);
         bar.setSensorsEnabled(true);
     }
+
+#if GHOSTTY_UNION_USE_KSYSGUARD
+    [[maybe_unused]] static void testStatsBarDbusServiceRestartRecovery() {
+        if (!QDBusConnection::sessionBus().isConnected()) {
+            QSKIP("Session D-Bus is not available in this environment");
+        }
+
+        const QString testService =
+            QStringLiteral("org.kde.ksystemstats1.ghostty_union_test_%1")
+                .arg(QCoreApplication::applicationPid());
+        const double gib = 1024.0 * 1024.0 * 1024.0;
+
+        // 1. Construct StatsBarWidget before daemon registers (invalid interface recovery)
+        StatsBarWidget bar(nullptr, testService);
+        bar.setDbusDisconnectGraceMsForTesting(300);
+        bar.resize(1200, 74);
+        bar.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&bar));
+        QVERIFY(bar.summaryTexts()[0].contains(QLatin1String("--%")));
+
+        auto daemon1 = std::make_unique<FakeKSystemStatsDaemon>(
+            testService, QStringLiteral("ghostty_union_test_conn_1"));
+        daemon1->setInitialSensor(QStringLiteral("cpu/all/usage"), 23.0);
+        daemon1->setInitialSensor(QStringLiteral("cpu/all/maximumTemperature"), 51.0);
+        daemon1->setInitialSensor(QStringLiteral("memory/physical/used"), 8.0 * gib);
+        daemon1->setInitialSensor(QStringLiteral("memory/physical/total"), 32.0 * gib);
+        daemon1->setInitialSensor(QStringLiteral("memory/physical/usedPercent"), 25.0);
+        QVERIFY(daemon1->start());
+
+        QTRY_VERIFY_WITH_TIMEOUT(daemon1->subscribedIds().contains(QStringLiteral("cpu/all/usage")), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(bar.summaryTexts()[0], QStringLiteral("CPU 23% · 51°C"), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(bar.summaryTexts()[1], QStringLiteral("RAM 8.0G · 25%"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(bar.historySampleCount() >= 1, 3000);
+
+        // 2. Fast restart within Option A grace window (no flicker + auto re-subscribe)
+        daemon1.reset();
+        QTest::qWait(80);
+        QCOMPARE(bar.summaryTexts()[0], QStringLiteral("CPU 23% · 51°C"));
+
+        auto daemon2 = std::make_unique<FakeKSystemStatsDaemon>(
+            testService, QStringLiteral("ghostty_union_test_conn_2"));
+        daemon2->setInitialSensor(QStringLiteral("cpu/all/usage"), 67.0);
+        // Intentionally omit cpu/all/maximumTemperature initially to test late sensorAdded recovery
+        daemon2->setInitialSensor(QStringLiteral("memory/physical/used"), 16.0 * gib);
+        daemon2->setInitialSensor(QStringLiteral("memory/physical/total"), 32.0 * gib);
+        daemon2->setInitialSensor(QStringLiteral("memory/physical/usedPercent"), 50.0);
+        QVERIFY(daemon2->start());
+
+        QTRY_VERIFY_WITH_TIMEOUT(daemon2->subscribedIds().contains(QStringLiteral("cpu/all/usage")), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(daemon2->subscribedIds().contains(QStringLiteral("memory/physical/usedPercent")), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(bar.summaryTexts()[0].startsWith(QStringLiteral("CPU 67% · ")), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(bar.summaryTexts()[1], QStringLiteral("RAM 16.0G · 50%"), 3000);
+
+        daemon2->pushSensorData({
+            {QStringLiteral("cpu/all/usage"), 82.0},
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(bar.summaryTexts()[0].startsWith(QStringLiteral("CPU 82% · ")), 3000);
+
+        // 3. Late sensorAdded after restart triggers re-subscription and display update
+        daemon2->registerSensorAndNotify(QStringLiteral("cpu/all/maximumTemperature"), 91.0);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            daemon2->subscribedIds().contains(QStringLiteral("cpu/all/maximumTemperature")), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(bar.summaryTexts()[0], QStringLiteral("CPU 82% · 91°C"), 3000);
+
+        // 4. Disconnect exceeding Option A grace period clears stale readings and stops history flatline
+        daemon2.reset();
+        QTRY_COMPARE_WITH_TIMEOUT(bar.summaryTexts()[0], QStringLiteral("CPU --% · --°C"), 3000);
+        const int samplesAtDisconnect = bar.historySampleCount();
+        QTest::qWait(1200);
+        QCOMPARE(bar.historySampleCount(), samplesAtDisconnect);
+
+        // 5. Restart while hidden/minimized stays unsubscribed until re-enabled
+        bar.setSensorsEnabled(false);
+        auto daemon3 = std::make_unique<FakeKSystemStatsDaemon>(
+            testService, QStringLiteral("ghostty_union_test_conn_3"));
+        daemon3->setInitialSensor(QStringLiteral("cpu/all/usage"), 44.0);
+        daemon3->setInitialSensor(QStringLiteral("cpu/all/maximumTemperature"), 61.0);
+        QVERIFY(daemon3->start());
+
+        QTest::qWait(150);
+        QVERIFY(daemon3->subscribedIds().isEmpty());
+
+        bar.setSensorsEnabled(true);
+        QTRY_VERIFY_WITH_TIMEOUT(daemon3->subscribedIds().contains(QStringLiteral("cpu/all/usage")), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(bar.summaryTexts()[0], QStringLiteral("CPU 44% · 61°C"), 3000);
+    }
+#endif
 
     [[maybe_unused]] static void testStatsBarPrivateAndPublicIps() {
         QCOMPARE(StatsBarWidget::parsePublicIpv4Response(QByteArray("203.0.113.42\n")),
