@@ -8,6 +8,7 @@
 #include "SessionState.h"
 #include "TerminalWidget.h"
 #include "Theme.h"
+#include "UpdateChecker.h"
 
 class QCloseEvent;
 class QTabWidget;
@@ -36,6 +37,9 @@ public:
     [[nodiscard]] GhosttyUnionSession::SessionWindowState captureSessionState() const;
     bool saveSessionLayout(bool includeAllWindows, const QString &filePath = {}) const;
     void requestCloseWithSessionPrompt();
+    void scheduleStartupUpdateCheck();
+    void showUpdatePrompt(const GhosttyUnionUpdate::ReleaseInfo &info);
+    [[nodiscard]] bool isUpdateModalVisible() const;
     [[nodiscard]] static QList<MainWindow *> openWindows();
     static void resetMultiWindowSessionSavedFlagForTesting();
 
@@ -50,6 +54,7 @@ private:
     class SessionSaveModalOverlay;
     class TabCloseModalOverlay;
     class TabRenameModalOverlay;
+    class UpdatePromptModalOverlay;
 
     void initWindowChrome();
     void restoreSessionWindowState(const GhosttyUnionSession::SessionWindowState &sessionState);
@@ -70,6 +75,7 @@ private:
     void dismissTabCloseModal(bool restoreFocus);
     void confirmPendingTabClose();
     void dismissSessionSaveModal(bool restoreFocus);
+    void dismissUpdateModal(bool restoreFocus);
     void finishCloseAfterPrompt(bool saveLayout, bool includeAllWindows);
     void closeTabAt(int index);
     void wireShortcuts();
@@ -83,6 +89,8 @@ private:
     TabCloseModalOverlay *m_closeModal = nullptr;
     TabRenameModalOverlay *m_renameModal = nullptr;
     SessionSaveModalOverlay *m_sessionSaveModal = nullptr;
+    UpdatePromptModalOverlay *m_updateModal = nullptr;
+    GhosttyUnionUpdate::UpdateCheckClient *m_updateChecker = nullptr;
     QPointer<TerminalTabPane> m_pendingClosePane;
     QPointer<TerminalTabPane> m_pendingRenamePane;
     GhosttyUnionTheme::TerminalThemeId m_themeId = GhosttyUnionTheme::TerminalThemeId::SolarForge;

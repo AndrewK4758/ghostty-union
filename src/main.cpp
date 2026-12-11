@@ -12,6 +12,8 @@
 #include <QIcon>
 #include <QStandardPaths>
 #include <QTextStream>
+#include <cstdio>
+#include <cstring>
 #include <optional>
 #if defined(Q_OS_WIN)
 #include <windows.h>
@@ -93,9 +95,15 @@ int main(int argc, char *argv[]) {
     ::signal(SIGPIPE, SIG_IGN);
 #endif
 
+    if (argc == 2 && (std::strcmp(argv[1], "--version") == 0 || std::strcmp(argv[1], "-v") == 0)) {
+        std::printf("ghostty-union %s\n", GHOSTTY_UNION_VERSION);
+        return 0;
+    }
+
     // Set application & desktop identity BEFORE constructing QApplication so Qt6 Wayland
     // binds xdg_toplevel app_id = "ghostty-union" cleanly on the initial surface commit.
     QCoreApplication::setApplicationName(QStringLiteral("ghostty-union"));
+    QCoreApplication::setApplicationVersion(QStringLiteral(GHOSTTY_UNION_VERSION));
     QCoreApplication::setOrganizationName(QStringLiteral("ghostty-union"));
     QGuiApplication::setDesktopFileName(QStringLiteral("ghostty-union"));
 
@@ -106,6 +114,7 @@ int main(int argc, char *argv[]) {
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Union-styled KDE terminal powered by libghostty-vt with mounted system monitor bar"));
     parser.addHelpOption();
+    parser.addVersionOption();
     const QCommandLineOption cwdOpt(QStringList{QStringLiteral("working-directory"), QStringLiteral("d")},
                               QStringLiteral("Initial working directory"),
                               QStringLiteral("dir"));
@@ -114,9 +123,12 @@ int main(int argc, char *argv[]) {
                               QStringLiteral("name"));
     const QCommandLineOption noRestoreOpt(QStringLiteral("no-restore"),
                               QStringLiteral("Start fresh without restoring the saved session layout"));
+    const QCommandLineOption noUpdateCheckOpt(QStringLiteral("no-update-check"),
+                              QStringLiteral("Skip the startup check for newer Ghostty Union releases"));
     parser.addOption(cwdOpt);
     parser.addOption(themeOpt);
     parser.addOption(noRestoreOpt);
+    parser.addOption(noUpdateCheckOpt);
     parser.process(app);
 
     // Prune stale (>24h) orphaned history files not present in session.json without
@@ -139,6 +151,7 @@ int main(int argc, char *argv[]) {
 
     if (!parser.isSet(cwdOpt) && !parser.isSet(noRestoreOpt)) {
         if (const auto savedSession = GhosttyUnionSession::loadFromFile(); savedSession && savedSession->isValid()) {
+            MainWindow *primaryWin = nullptr;
             for (const GhosttyUnionSession::SessionWindowState &winState : savedSession->windows) {
                 auto *win = new MainWindow(winState, nullptr, themeOverride);
                 win->setAttribute(Qt::WA_DeleteOnClose);
@@ -148,6 +161,12 @@ int main(int argc, char *argv[]) {
                 } else {
                     win->show();
                 }
+                if (!primaryWin) {
+                    primaryWin = win;
+                }
+            }
+            if (primaryWin && !parser.isSet(noUpdateCheckOpt)) {
+                primaryWin->scheduleStartupUpdateCheck();
             }
             return QApplication::exec();
         }
@@ -156,5 +175,8 @@ int main(int argc, char *argv[]) {
     MainWindow win(parser.value(cwdOpt), nullptr, themeOverride);
     win.setWindowIcon(appIcon);
     win.show();
+    if (!parser.isSet(noUpdateCheckOpt)) {
+        win.scheduleStartupUpdateCheck();
+    }
     return QApplication::exec();
 }

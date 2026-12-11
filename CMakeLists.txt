@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ghostty-union VERSION 1.0.0 LANGUAGES CXX)
+project(ghostty-union VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,6 +60,8 @@ add_library(ghostty-union-core STATIC
     src/KeyMap.cpp
     src/KeyMap.h
     src/Theme.h
+    src/UpdateChecker.cpp
+    src/UpdateChecker.h
 )
 
 target_include_directories(ghostty-union-core PUBLIC
@@ -108,6 +110,7 @@ endif()
 
 target_compile_definitions(ghostty-union-core PUBLIC
     QT_NO_KEYWORDS
+    GHOSTTY_UNION_VERSION="${PROJECT_VERSION}"
 )
 
 if(MSVC)
@@ -159,10 +162,17 @@ endif()
 
 install(TARGETS ghostty-union RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
+if(UNIX)
+    install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/update.sh"
+            DESTINATION "${CMAKE_INSTALL_BINDIR}"
+            RENAME "ghostty-union-update")
+endif()
+
 if(WIN32)
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/ghostty-union.ico"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/ghostty-union.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/update.ps1"
         DESTINATION "${CMAKE_INSTALL_BINDIR}"
     )
 endif()

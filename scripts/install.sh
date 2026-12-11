@@ -796,6 +796,20 @@ if [[ "$OS_KERNEL" == "Linux" && "$DRY_RUN" -eq 0 ]]; then
     command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q "$PREFIX/share/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
+if [[ "$DRY_RUN" -eq 0 ]]; then
+    META_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ghostty-union"
+    META_FILE="$META_DIR/install-meta.env"
+    if mkdir -p "$META_DIR" 2>/dev/null; then
+        {
+            printf 'INSTALL_PREFIX=%q\n' "$PREFIX"
+            printf 'REPO_URL=%q\n' "$REPO_URL"
+            printf 'QT_PREFIX=%q\n' "${QT_PREFIX:-}"
+            printf 'GHOSTTY_VT_PREFIX=%q\n' "${FOUND_GHOSTTY_VT_PREFIX:-}"
+            printf 'SYSTEM_INSTALL=%q\n' "$SYSTEM_INSTALL"
+        } > "${META_FILE}.tmp" && mv -f "${META_FILE}.tmp" "$META_FILE"
+    fi
+fi
+
 BIN_DIR="$PREFIX/bin"
 log_info "Successfully installed: $BIN_DIR/ghostty-union"
 case ":$PATH:" in
