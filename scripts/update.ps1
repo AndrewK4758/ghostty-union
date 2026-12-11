@@ -113,6 +113,25 @@ function Get-MetaProperty {
     return [string]$prop.Value
 }
 
+function Invoke-GitAllowStderr {
+    param(
+        [string[]]$Arguments,
+        [switch]$Quiet
+    )
+    $prevErrPref = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        if ($Quiet) {
+            & git @Arguments 2>&1 | Out-Null
+        } else {
+            & git @Arguments
+        }
+        return $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevErrPref
+    }
+}
+
 $metaPath = Join-Path $env:APPDATA "ghostty-union\install-meta.json"
 $metaObj = $null
 if (Test-Path -LiteralPath $metaPath) {
@@ -159,13 +178,17 @@ $qtVersionMeta = Get-MetaProperty -Obj $metaObj -Name "QtVersion"
 $installedExe = Join-Path $InstallDir "ghostty-union.exe"
 $installedVer = "0.0.0"
 if (Test-Path -LiteralPath $installedExe) {
+    $prevErrPref = $ErrorActionPreference
     try {
+        $ErrorActionPreference = "Continue"
         $rawVer = (& $installedExe --version 2>$null | Out-String).Trim()
         if ($rawVer -match '([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)') {
             $installedVer = $Matches[1]
         }
     } catch {
         $installedVer = "0.0.0"
+    } finally {
+        $ErrorActionPreference = $prevErrPref
     }
 }
 
@@ -275,17 +298,17 @@ if ($DryRun) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $srcDir) | Out-Null
     if (Test-Path -LiteralPath (Join-Path $srcDir ".git")) {
         Write-Info "Fetching Ghostty Union $targetTag in $srcDir..."
-        & git -C $srcDir fetch --depth 1 origin "refs/tags/$targetTag" 2>$null
-        if ($LASTEXITCODE -ne 0) {
-            & git -C $srcDir fetch --depth 1 origin $targetTag
-            if ($LASTEXITCODE -ne 0) { throw "Failed to fetch $targetTag from $RepoUrl." }
+        $fetchRc = Invoke-GitAllowStderr -Arguments @("-C", $srcDir, "fetch", "--depth", "1", "origin", "refs/tags/$targetTag") -Quiet
+        if ($fetchRc -ne 0) {
+            $fetchRc = Invoke-GitAllowStderr -Arguments @("-C", $srcDir, "fetch", "--depth", "1", "origin", $targetTag)
+            if ($fetchRc -ne 0) { throw "Failed to fetch $targetTag from $RepoUrl." }
         }
-        & git -C $srcDir checkout -f FETCH_HEAD
-        if ($LASTEXITCODE -ne 0) { throw "Failed to checkout FETCH_HEAD for $targetTag." }
+        $checkoutRc = Invoke-GitAllowStderr -Arguments @("-C", $srcDir, "checkout", "-f", "FETCH_HEAD")
+        if ($checkoutRc -ne 0) { throw "Failed to checkout FETCH_HEAD for $targetTag." }
     } else {
         Write-Info "Cloning Ghostty Union ($targetTag) into $srcDir..."
-        & git clone --depth 1 --branch $targetTag $RepoUrl $srcDir
-        if ($LASTEXITCODE -ne 0) { throw "Failed to clone $RepoUrl ($targetTag)." }
+        $cloneRc = Invoke-GitAllowStderr -Arguments @("clone", "--depth", "1", "--branch", $targetTag, $RepoUrl, $srcDir)
+        if ($cloneRc -ne 0) { throw "Failed to clone $RepoUrl ($targetTag)." }
     }
 }
 
@@ -321,9 +344,16 @@ Write-Info "Running Windows installer for $targetTag..."
 & $installerPath @installParams
 
 if (Test-Path -LiteralPath $installedExe) {
-    $newVer = (& $installedExe --version 2>$null | Out-String).Trim()
-    if (-not [string]::IsNullOrWhiteSpace($newVer)) {
-        Write-Info "Update complete ($newVer)."
+    $prevErrPref = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $newVer = (& $installedExe --version 2>$null | Out-String).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($newVer)) {
+            Write-Info "Update complete ($newVer)."
+        }
+    } catch {
+    } finally {
+        $ErrorActionPreference = $prevErrPref
     }
 }
 

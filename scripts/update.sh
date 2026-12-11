@@ -332,7 +332,7 @@ if [[ "$ASSUME_YES" -eq 0 ]]; then
 fi
 
 SRC_DIR="$CACHE_DIR/ghostty-union"
-INSTALL_ARGS=(--skip-deps --yes --prefix "$PREFIX")
+INSTALL_ARGS=(--skip-deps --yes --prefix "$PREFIX" --repo "$REPO_URL")
 if [[ "$PREFIX" == "/usr/local" ]]; then
     INSTALL_ARGS+=(--system)
 fi
