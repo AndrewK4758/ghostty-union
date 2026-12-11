@@ -7,6 +7,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
@@ -16,6 +17,7 @@
 #include <QFontMetrics>
 #include <QFrame>
 #include <QGraphicsDropShadowEffect>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QKeyEvent>
@@ -28,12 +30,16 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QRadialGradient>
 #include <QResizeEvent> // IWYU pragma: keep
+#include <QScrollBar>
 #include <QShortcut>
 #include <QShowEvent>
 #include <QSignalBlocker>
+#include <QStandardPaths>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
@@ -1921,6 +1927,617 @@ private:
     std::function<void()> m_onCancel;
 };
 
+class MainWindow::UpdatePromptModalOverlay final : public QWidget {
+public:
+    explicit UpdatePromptModalOverlay(QWidget *parent)
+        : QWidget(parent) {
+        setObjectName(QStringLiteral("updatePromptModal"));
+        setAttribute(Qt::WA_NoSystemBackground);
+        setFocusPolicy(Qt::StrongFocus);
+        hide();
+
+        auto *outerLayout = new QVBoxLayout(this);
+        outerLayout->setContentsMargins(24, 24, 24, 24);
+        outerLayout->addStretch(1);
+
+        auto *centerRow = new QHBoxLayout();
+        centerRow->addStretch(1);
+
+        m_card = new ModalCardWidget(this);
+        m_card->setObjectName(QStringLiteral("updatePromptCard"));
+        m_card->setFixedWidth(492);
+        m_card->setDangerMode(false);
+        m_card->setStyleSheet(QStringLiteral(
+            "QLabel#updatePromptTitle {"
+            "  color: #F6F7FB;"
+            "  font-size: 16.5px;"
+            "  font-weight: 700;"
+            "  background: transparent;"
+            "}"
+            "QFrame#updatePromptSummaryPill {"
+            "  background-color: rgba(255, 255, 255, 12);"
+            "  border: 1px solid rgba(255, 255, 255, 22);"
+            "  border-radius: 10px;"
+            "}"
+            "QLabel#updatePromptSummaryDot {"
+            "  color: %1;"
+            "  font-size: 9px;"
+            "  background: transparent;"
+            "}"
+            "QLabel#updatePromptSummaryText {"
+            "  color: #E7E9F4;"
+            "  font-size: 12.5px;"
+            "  font-weight: 600;"
+            "  background: transparent;"
+            "}"
+            "QLabel#updatePromptBody {"
+            "  color: #A9ACC0;"
+            "  font-size: 12.5px;"
+            "  background: transparent;"
+            "}"
+            "QPlainTextEdit#updateLogOutput {"
+            "  background-color: #131218;"
+            "  color: #D7D9E4;"
+            "  border: 1px solid rgba(255, 255, 255, 24);"
+            "  border-radius: 8px;"
+            "  font-family: monospace;"
+            "  font-size: 11px;"
+            "  padding: 6px;"
+            "}"
+            "QLabel#updatePromptKeyHint {"
+            "  color: #787B90;"
+            "  font-size: 11px;"
+            "  background: transparent;"
+            "}"
+            "QPushButton#updateLaterButton, QPushButton#updateSkipButton {"
+            "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3A3945, stop:1 #2F2E38);"
+            "  color: #F0EFF6;"
+            "  border: 1px solid rgba(255, 255, 255, 32);"
+            "  border-radius: 10px;"
+            "  padding: 8px 14px;"
+            "  font-size: 13px;"
+            "  font-weight: 600;"
+            "  min-height: 22px;"
+            "}"
+            "QPushButton#updateLaterButton:hover, QPushButton#updateSkipButton:hover {"
+            "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #464554, stop:1 #383743);"
+            "  border: 1px solid rgba(255, 255, 255, 48);"
+            "}"
+            "QPushButton#updateLaterButton:pressed, QPushButton#updateSkipButton:pressed {"
+            "  background-color: #2A2932;"
+            "}"
+            "QPushButton#updateLaterButton:focus, QPushButton#updateSkipButton:focus {"
+            "  border: 2px solid %1;"
+            "}"
+            "QPushButton#updateLaterButton:disabled, QPushButton#updateSkipButton:disabled {"
+            "  color: #6B6D7E;"
+            "}"
+            "QPushButton#updateConfirmButton {"
+            "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F3B321, stop:1 #D97917);"
+            "  color: #17161B;"
+            "  border: 1px solid rgba(255, 230, 140, 145);"
+            "  border-radius: 10px;"
+            "  padding: 8px 14px;"
+            "  font-size: 13px;"
+            "  font-weight: 700;"
+            "  min-height: 22px;"
+            "}"
+            "QPushButton#updateConfirmButton:hover {"
+            "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FFC63B, stop:1 #E88721);"
+            "  border: 1px solid rgba(255, 240, 175, 190);"
+            "}"
+            "QPushButton#updateConfirmButton:pressed {"
+            "  background-color: #C36912;"
+            "}"
+            "QPushButton#updateConfirmButton:focus {"
+            "  border: 2px solid #FFFFFF;"
+            "}"
+            "QPushButton#updateConfirmButton:disabled {"
+            "  background: #6B5733;"
+            "  color: #2B2A30;"
+            "}"
+        ).arg(QString::fromLatin1(GhosttyUnionTheme::kGoldHex)));
+
+        auto *shadow = new QGraphicsDropShadowEffect(m_card);
+        shadow->setBlurRadius(46.0);
+        shadow->setOffset(0.0, 14.0);
+        shadow->setColor(QColor(0, 0, 0, 195));
+        m_card->setGraphicsEffect(shadow);
+
+        auto *cardLayout = new QVBoxLayout(m_card);
+        cardLayout->setContentsMargins(24, 24, 24, 18);
+        cardLayout->setSpacing(10);
+
+        auto *badgeRow = new QHBoxLayout();
+        badgeRow->addStretch(1);
+        badgeRow->addWidget(new ModalSessionBadge(m_card));
+        badgeRow->addStretch(1);
+        cardLayout->addLayout(badgeRow);
+
+        m_titleLabel = new QLabel(QStringLiteral("Update Available"), m_card);
+        m_titleLabel->setObjectName(QStringLiteral("updatePromptTitle"));
+        m_titleLabel->setAlignment(Qt::AlignHCenter);
+        cardLayout->addWidget(m_titleLabel);
+
+        auto *pillWrap = new QHBoxLayout();
+        pillWrap->addStretch(1);
+        auto *summaryPill = new QFrame(m_card);
+        summaryPill->setObjectName(QStringLiteral("updatePromptSummaryPill"));
+        auto *pillLayout = new QHBoxLayout(summaryPill);
+        pillLayout->setContentsMargins(10, 5, 10, 5);
+        pillLayout->setSpacing(7);
+
+        auto *summaryDot = new QLabel(QStringLiteral("●"), summaryPill);
+        summaryDot->setObjectName(QStringLiteral("updatePromptSummaryDot"));
+        pillLayout->addWidget(summaryDot);
+
+        m_summaryLabel = new QLabel(summaryPill);
+        m_summaryLabel->setObjectName(QStringLiteral("updatePromptSummaryText"));
+        pillLayout->addWidget(m_summaryLabel);
+
+        pillWrap->addWidget(summaryPill);
+        pillWrap->addStretch(1);
+        cardLayout->addLayout(pillWrap);
+
+        m_bodyLabel = new QLabel(m_card);
+        m_bodyLabel->setObjectName(QStringLiteral("updatePromptBody"));
+        m_bodyLabel->setAlignment(Qt::AlignHCenter);
+        m_bodyLabel->setWordWrap(true);
+        cardLayout->addWidget(m_bodyLabel);
+
+        m_logOutput = new QPlainTextEdit(m_card);
+        m_logOutput->setObjectName(QStringLiteral("updateLogOutput"));
+        m_logOutput->setReadOnly(true);
+        m_logOutput->setMaximumHeight(160);
+        m_logOutput->hide();
+        cardLayout->addWidget(m_logOutput);
+
+        cardLayout->addSpacing(8);
+
+        auto *btnRow = new QHBoxLayout();
+        btnRow->setSpacing(10);
+
+        m_laterBtn = new QPushButton(QStringLiteral("Later"), m_card);
+        m_laterBtn->setObjectName(QStringLiteral("updateLaterButton"));
+        m_laterBtn->setAutoDefault(false);
+        m_laterBtn->setDefault(false);
+        m_laterBtn->setCursor(Qt::PointingHandCursor);
+
+        m_skipBtn = new QPushButton(QStringLiteral("Skip Version"), m_card);
+        m_skipBtn->setObjectName(QStringLiteral("updateSkipButton"));
+        m_skipBtn->setAutoDefault(false);
+        m_skipBtn->setDefault(false);
+        m_skipBtn->setCursor(Qt::PointingHandCursor);
+
+        m_confirmBtn = new QPushButton(QStringLiteral("Update Now"), m_card);
+        m_confirmBtn->setObjectName(QStringLiteral("updateConfirmButton"));
+        m_confirmBtn->setAutoDefault(false);
+        m_confirmBtn->setDefault(false);
+        m_confirmBtn->setCursor(Qt::PointingHandCursor);
+
+        connect(m_laterBtn, &QPushButton::clicked, this, [this]() { triggerLater(); });
+        connect(m_skipBtn, &QPushButton::clicked, this, [this]() { triggerSkip(); });
+        connect(m_confirmBtn, &QPushButton::clicked, this, [this]() { triggerConfirm(); });
+
+        btnRow->addWidget(m_laterBtn, 1);
+        btnRow->addWidget(m_skipBtn, 1);
+        btnRow->addWidget(m_confirmBtn, 1);
+        cardLayout->addLayout(btnRow);
+
+        cardLayout->addSpacing(2);
+        auto *hintLabel = new QLabel(QStringLiteral("Esc  Later   ·   ← →  Switch   ·   Enter  Confirm"), m_card);
+        hintLabel->setObjectName(QStringLiteral("updatePromptKeyHint"));
+        hintLabel->setAlignment(Qt::AlignHCenter);
+        cardLayout->addWidget(hintLabel);
+
+        centerRow->addWidget(m_card);
+        centerRow->addStretch(1);
+        outerLayout->addLayout(centerRow);
+        outerLayout->addStretch(1);
+
+        m_revealAnim = new QVariantAnimation(this);
+        m_revealAnim->setDuration(140);
+        m_revealAnim->setEasingCurve(QEasingCurve::OutCubic);
+        connect(m_revealAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+            m_revealProgress = v.toReal();
+            if (m_card) {
+                m_card->setRevealProgress(m_revealProgress);
+            }
+            update();
+        });
+    }
+
+    ~UpdatePromptModalOverlay() override {
+        if (m_proc) {
+            static_cast<void>(m_proc->disconnect(this));
+            m_proc->kill();
+            m_proc->waitForFinished(500);
+            m_proc.clear();
+        }
+    }
+
+    void present(const GhosttyUnionUpdate::ReleaseInfo &info, MainWindow *owner) {
+        if (m_proc && m_proc->state() != QProcess::NotRunning) {
+            return;
+        }
+        m_info = info;
+        m_owner = owner;
+        m_mode = ActionMode::PromptUpdate;
+        m_copyCommand.clear();
+
+        m_titleLabel->setText(QStringLiteral("Update Available"));
+        m_summaryLabel->setText(
+            QStringLiteral("v%1 -> %2").arg(GhosttyUnionUpdate::currentVersion(), info.tagName));
+        if (!info.releaseName.isEmpty() && info.releaseName != info.tagName) {
+            m_bodyLabel->setText(QStringLiteral("%1 is available to pull and install (installed: v%2).")
+                                     .arg(info.releaseName, GhosttyUnionUpdate::currentVersion()));
+        } else {
+            m_bodyLabel->setText(QStringLiteral("Ghostty Union %1 is available to pull and install (installed: v%2).")
+                                     .arg(info.tagName, GhosttyUnionUpdate::currentVersion()));
+        }
+
+        m_logOutput->clear();
+        m_logOutput->hide();
+        m_laterBtn->setText(QStringLiteral("Later"));
+        m_laterBtn->setEnabled(true);
+        m_laterBtn->show();
+        m_skipBtn->setText(QStringLiteral("Skip Version"));
+        m_skipBtn->setEnabled(true);
+        m_skipBtn->show();
+        m_confirmBtn->setText(QStringLiteral("Update Now"));
+        m_confirmBtn->setEnabled(true);
+        m_confirmBtn->show();
+
+        m_frostedBackdrop = {};
+        if (QWidget *pw = parentWidget()) {
+            setGeometry(pw->rect());
+            m_frostedBackdrop = createFrostedBackdrop(pw->grab());
+        }
+
+        m_revealProgress = 0.0;
+        if (m_card) {
+            m_card->setRevealProgress(0.0);
+        }
+        raise();
+        show();
+        m_confirmBtn->setFocus(Qt::PopupFocusReason);
+
+        m_revealAnim->stop();
+        m_revealAnim->setStartValue(0.0);
+        m_revealAnim->setEndValue(1.0);
+        m_revealAnim->start();
+        update();
+    }
+
+    void dismiss() {
+        m_revealAnim->stop();
+        m_frostedBackdrop = {};
+        hide();
+    }
+
+protected:
+    void paintEvent(QPaintEvent * /*event*/) override {
+        QPainter p(this);
+        const qreal t = std::clamp(m_revealProgress, 0.25, 1.0);
+
+        if (!m_frostedBackdrop.isNull()) {
+            p.save();
+            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            p.setOpacity(0.92 * t);
+            p.drawPixmap(rect(), m_frostedBackdrop);
+            p.restore();
+        }
+
+        const QPointF center(width() * 0.5, height() * 0.5);
+        const qreal rad = std::max(width(), height()) * 0.72;
+        QRadialGradient scrim(center, std::max(1.0, rad));
+        scrim.setColorAt(0.0, QColor(0x11, 0x10, 0x16, static_cast<int>(155.0 * t)));
+        scrim.setColorAt(1.0, QColor(0x09, 0x08, 0x0C, static_cast<int>(222.0 * t)));
+        p.fillRect(rect(), scrim);
+    }
+
+    void mousePressEvent(QMouseEvent *event) override {
+        if (m_mode != ActionMode::Installing && m_card &&
+            !m_card->geometry().contains(event->position().toPoint())) {
+            triggerLater();
+        }
+        event->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override { event->accept(); }
+    void mouseMoveEvent(QMouseEvent *event) override { event->accept(); }
+    void wheelEvent(QWheelEvent *event) override { event->accept(); }
+
+    bool focusNextPrevChild(bool next) override {
+        return stepFocus(next ? 1 : -1);
+    }
+
+    void keyPressEvent(QKeyEvent *event) override {
+        if (event->key() == Qt::Key_Escape) {
+            if (m_mode != ActionMode::Installing) {
+                triggerLater();
+            }
+            event->accept();
+            return;
+        }
+        if (event->key() == Qt::Key_Left) {
+            stepFocus(-1);
+            event->accept();
+            return;
+        }
+        if (event->key() == Qt::Key_Right) {
+            stepFocus(1);
+            event->accept();
+            return;
+        }
+        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+            if (m_laterBtn && m_laterBtn->isEnabled() && m_laterBtn->hasFocus()) {
+                triggerLater();
+            } else if (m_skipBtn && m_skipBtn->isVisible() && m_skipBtn->isEnabled() && m_skipBtn->hasFocus()) {
+                triggerSkip();
+            } else if (m_confirmBtn && m_confirmBtn->isEnabled()) {
+                triggerConfirm();
+            }
+            event->accept();
+            return;
+        }
+        event->accept();
+    }
+
+private:
+    enum class ActionMode {
+        PromptUpdate,
+        Installing,
+        CopyCommand,
+        RestartReady,
+    };
+
+    bool stepFocus(int delta) {
+        QList<QPushButton *> ring;
+        for (QPushButton *btn : {m_laterBtn, m_skipBtn, m_confirmBtn}) {
+            if (btn && btn->isVisible() && btn->isEnabled()) {
+                ring.append(btn);
+            }
+        }
+        if (ring.isEmpty()) {
+            return false;
+        }
+        int cur = -1;
+        for (int i = 0; i < ring.size(); ++i) {
+            if (ring[i]->hasFocus()) {
+                cur = i;
+                break;
+            }
+        }
+        const int target = (cur < 0) ? 0 : (cur + delta + ring.size()) % ring.size();
+        ring[target]->setFocus(Qt::TabFocusReason);
+        return true;
+    }
+
+    void appendLogChunk(const QByteArray &raw) {
+        if (raw.isEmpty() || !m_logOutput) {
+            return;
+        }
+        m_logOutput->moveCursor(QTextCursor::End);
+        m_logOutput->insertPlainText(QString::fromUtf8(raw));
+        if (QScrollBar *sb = m_logOutput->verticalScrollBar()) {
+            sb->setValue(sb->maximum());
+        }
+    }
+
+    void triggerLater() {
+        if (m_mode == ActionMode::Installing) {
+            return;
+        }
+        if (m_owner) {
+            m_owner->dismissUpdateModal(/*restoreFocus=*/true);
+        } else {
+            dismiss();
+        }
+    }
+
+    void triggerSkip() {
+        if (m_mode == ActionMode::Installing) {
+            return;
+        }
+        GhosttyUnionUpdate::UpdateState state = GhosttyUnionUpdate::loadUpdateState();
+        state.skippedVersion = m_info.tagName;
+        static_cast<void>(GhosttyUnionUpdate::saveUpdateState(state));
+        if (m_owner) {
+            m_owner->dismissUpdateModal(/*restoreFocus=*/true);
+        } else {
+            dismiss();
+        }
+    }
+
+    void triggerConfirm() {
+        if (m_mode == ActionMode::CopyCommand) {
+            if (QClipboard *cb = QApplication::clipboard()) {
+                cb->setText(m_copyCommand);
+            }
+            m_bodyLabel->setText(
+                QStringLiteral("Copied command to clipboard:\n%1").arg(m_copyCommand));
+            return;
+        }
+
+        if (m_mode == ActionMode::RestartReady) {
+            const QList<MainWindow *> wins = MainWindow::openWindows();
+            if (m_owner) {
+                static_cast<void>(m_owner->saveSessionLayout(wins.size() > 1));
+            }
+            for (MainWindow *mw : wins) {
+                if (mw) {
+                    mw->m_bypassSavePrompt = true;
+                }
+            }
+            const QString exe = QCoreApplication::applicationFilePath();
+            if (!QProcess::startDetached(exe, {})) {
+                m_bodyLabel->setText(
+                    QStringLiteral("Installed %1, but could not relaunch %2 automatically. Please restart manually.")
+                        .arg(m_info.tagName, exe));
+                return;
+            }
+            QApplication::quit();
+            return;
+        }
+
+        if (m_mode != ActionMode::PromptUpdate) {
+            return;
+        }
+
+        const QString scriptPath = GhosttyUnionUpdate::resolveUpdateScriptPath();
+        if (scriptPath.isEmpty()) {
+            m_bodyLabel->setText(
+                QStringLiteral("Could not locate the update script next to Ghostty Union. Re-run the installer to update to %1.")
+                    .arg(m_info.tagName));
+            return;
+        }
+
+#if defined(Q_OS_WIN)
+        QString psExe = QStandardPaths::findExecutable(QStringLiteral("pwsh.exe"));
+        if (psExe.isEmpty()) {
+            psExe = QStandardPaths::findExecutable(QStringLiteral("powershell.exe"));
+        }
+        if (psExe.isEmpty()) {
+            m_bodyLabel->setText(
+                QStringLiteral("Could not locate pwsh.exe or powershell.exe to run %1.").arg(scriptPath));
+            return;
+        }
+
+        const QList<MainWindow *> wins = MainWindow::openWindows();
+        if (m_owner) {
+            static_cast<void>(m_owner->saveSessionLayout(wins.size() > 1));
+        }
+
+        const QStringList args{
+            QStringLiteral("-NoProfile"),
+            QStringLiteral("-ExecutionPolicy"),
+            QStringLiteral("Bypass"),
+            QStringLiteral("-File"),
+            scriptPath,
+            QStringLiteral("-Yes"),
+            QStringLiteral("-Ref"),
+            m_info.tagName,
+            QStringLiteral("-InstallDir"),
+            QCoreApplication::applicationDirPath(),
+            QStringLiteral("-WaitPid"),
+            QString::number(QCoreApplication::applicationPid()),
+            QStringLiteral("-Relaunch"),
+        };
+        if (!QProcess::startDetached(psExe, args)) {
+            m_bodyLabel->setText(
+                QStringLiteral("Failed to launch Windows updater (%1).").arg(scriptPath));
+            return;
+        }
+        for (MainWindow *mw : wins) {
+            if (mw) {
+                mw->m_bypassSavePrompt = true;
+            }
+        }
+        QApplication::quit();
+#else
+        const QString prefix = GhosttyUnionUpdate::inferInstallPrefix();
+        if (!GhosttyUnionUpdate::isDirectoryWritableForInstall(prefix)) {
+            m_mode = ActionMode::CopyCommand;
+            m_copyCommand = QStringLiteral("ghostty-union-update --ref %1").arg(m_info.tagName);
+            m_bodyLabel->setText(QStringLiteral(
+                "Install prefix %1 requires elevated permissions. Run this command in a terminal:\n%2")
+                                     .arg(prefix, m_copyCommand));
+            m_confirmBtn->setText(QStringLiteral("Copy Command"));
+            return;
+        }
+
+        m_mode = ActionMode::Installing;
+        m_titleLabel->setText(QStringLiteral("Installing Update..."));
+        m_bodyLabel->setText(
+            QStringLiteral("Pulling and installing Ghostty Union %1 into %2...")
+                .arg(m_info.tagName, prefix));
+        m_laterBtn->setEnabled(false);
+        m_skipBtn->setEnabled(false);
+        m_skipBtn->hide();
+        m_confirmBtn->setEnabled(false);
+        m_logOutput->clear();
+        m_logOutput->show();
+
+        auto *proc = new QProcess(this);
+        m_proc = proc;
+        proc->setProcessChannelMode(QProcess::MergedChannels);
+        connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc]() {
+            appendLogChunk(proc->readAllStandardOutput());
+        });
+        connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
+            if (err == QProcess::FailedToStart && m_proc == proc) {
+                m_proc.clear();
+                proc->deleteLater();
+                m_mode = ActionMode::PromptUpdate;
+                m_titleLabel->setText(QStringLiteral("Update Failed"));
+                m_bodyLabel->setText(QStringLiteral("Failed to start updater process."));
+                m_laterBtn->setEnabled(true);
+                m_skipBtn->setEnabled(true);
+                m_skipBtn->show();
+                m_confirmBtn->setText(QStringLiteral("Update Now"));
+                m_confirmBtn->setEnabled(true);
+            }
+        });
+        connect(proc, &QProcess::finished, this,
+                [this, proc](int exitCode, QProcess::ExitStatus exitStatus) {
+                    appendLogChunk(proc->readAllStandardOutput());
+                    if (m_proc == proc) {
+                        m_proc.clear();
+                    }
+                    proc->deleteLater();
+
+                    if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+                        m_mode = ActionMode::RestartReady;
+                        m_titleLabel->setText(QStringLiteral("Update Installed"));
+                        m_bodyLabel->setText(QStringLiteral(
+                            "Ghostty Union %1 is installed. Restart now to switch to the updated version.")
+                                                 .arg(m_info.tagName));
+                        m_laterBtn->setEnabled(true);
+                        m_confirmBtn->setText(QStringLiteral("Restart Now"));
+                        m_confirmBtn->setEnabled(true);
+                        m_confirmBtn->setFocus(Qt::PopupFocusReason);
+                    } else {
+                        m_mode = ActionMode::PromptUpdate;
+                        m_titleLabel->setText(QStringLiteral("Update Failed"));
+                        m_bodyLabel->setText(QStringLiteral(
+                            "Update exited with code %1. Review the log below or run ghostty-union-update in a terminal.")
+                                                 .arg(exitCode));
+                        m_laterBtn->setEnabled(true);
+                        m_skipBtn->setEnabled(true);
+                        m_skipBtn->show();
+                        m_confirmBtn->setText(QStringLiteral("Update Now"));
+                        m_confirmBtn->setEnabled(true);
+                    }
+                });
+        proc->start(scriptPath, {
+            QStringLiteral("--yes"),
+            QStringLiteral("--ref"),
+            m_info.tagName,
+            QStringLiteral("--prefix"),
+            prefix,
+        });
+#endif
+    }
+
+    ModalCardWidget *m_card = nullptr;
+    QLabel *m_titleLabel = nullptr;
+    QLabel *m_summaryLabel = nullptr;
+    QLabel *m_bodyLabel = nullptr;
+    QPlainTextEdit *m_logOutput = nullptr;
+    QPushButton *m_laterBtn = nullptr;
+    QPushButton *m_skipBtn = nullptr;
+    QPushButton *m_confirmBtn = nullptr;
+    QVariantAnimation *m_revealAnim = nullptr;
+    QPixmap m_frostedBackdrop;
+    qreal m_revealProgress = 1.0;
+    QPointer<MainWindow> m_owner;
+    QPointer<QProcess> m_proc;
+    GhosttyUnionUpdate::ReleaseInfo m_info;
+    ActionMode m_mode = ActionMode::PromptUpdate;
+    QString m_copyCommand;
+};
+
 MainWindow::MainWindow(const QString &initialCwd,
                        QWidget *parent,
                        std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride)
@@ -2076,6 +2693,9 @@ void MainWindow::initWindowChrome() {
 
     m_sessionSaveModal = new SessionSaveModalOverlay(this);
     m_sessionSaveModal->setGeometry(rect());
+
+    m_updateModal = new UpdatePromptModalOverlay(this);
+    m_updateModal->setGeometry(rect());
 
     wireShortcuts();
 }
@@ -2236,8 +2856,13 @@ bool MainWindow::isSessionSaveModalVisible() const {
     return m_sessionSaveModal != nullptr && m_sessionSaveModal->isVisible();
 }
 
+bool MainWindow::isUpdateModalVisible() const {
+    return m_updateModal != nullptr && m_updateModal->isVisible();
+}
+
 bool MainWindow::isAnyModalVisible() const {
-    return isTabCloseModalVisible() || isTabRenameModalVisible() || isSessionSaveModalVisible();
+    return isTabCloseModalVisible() || isTabRenameModalVisible() ||
+           isSessionSaveModalVisible() || isUpdateModalVisible();
 }
 
 void MainWindow::recordTabVisit(TerminalTabPane *pane) {
@@ -2584,6 +3209,47 @@ void MainWindow::dismissSessionSaveModal(bool restoreFocus) {
     }
 }
 
+void MainWindow::dismissUpdateModal(bool restoreFocus) {
+    if (m_updateModal && m_updateModal->isVisible()) {
+        m_updateModal->dismiss();
+    }
+    if (restoreFocus) {
+        if (auto *active = currentPane()) {
+            active->focusActive();
+        }
+    }
+}
+
+void MainWindow::showUpdatePrompt(const GhosttyUnionUpdate::ReleaseInfo &info) {
+    if (!m_updateModal || !info.valid) {
+        return;
+    }
+    m_updateModal->present(info, this);
+}
+
+void MainWindow::scheduleStartupUpdateCheck() {
+    if (qEnvironmentVariableIntValue("GHOSTTY_UNION_NO_UPDATE_CHECK") != 0 ||
+        QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        return;
+    }
+    QPointer<MainWindow> self(this);
+    QTimer::singleShot(1500, this, [self]() {
+        if (!self) {
+            return;
+        }
+        if (!self->m_updateChecker) {
+            self->m_updateChecker = new GhosttyUnionUpdate::UpdateCheckClient(self);
+            connect(self->m_updateChecker, &GhosttyUnionUpdate::UpdateCheckClient::updateAvailable,
+                    self, [self](const GhosttyUnionUpdate::ReleaseInfo &info) {
+                        if (self && !self->isAnyModalVisible()) {
+                            self->showUpdatePrompt(info);
+                        }
+                    });
+        }
+        self->m_updateChecker->checkForUpdate(false);
+    });
+}
+
 void MainWindow::finishCloseAfterPrompt(bool saveLayout, bool includeAllWindows) {
     if (saveLayout) {
         saveSessionLayout(includeAllWindows);
@@ -2856,5 +3522,8 @@ void MainWindow::resizeEvent(QResizeEvent *event) {
     }
     if (m_sessionSaveModal) {
         m_sessionSaveModal->setGeometry(rect());
+    }
+    if (m_updateModal) {
+        m_updateModal->setGeometry(rect());
     }
 }

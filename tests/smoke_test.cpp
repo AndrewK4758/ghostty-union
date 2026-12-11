@@ -5,6 +5,7 @@
 #include "TerminalLink.h"
 #include "TerminalTabPane.h"
 #include "TerminalWidget.h"
+#include "UpdateChecker.h"
 
 #include <QAbstractButton>
 #include <QApplication> // IWYU pragma: keep
@@ -25,6 +26,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPointer>
+#include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSet>
@@ -253,12 +255,20 @@ KSysGuard::SensorDataList FakeKSystemStatsAdaptor::sensorData(const QStringList 
 }
 #endif
 bool g_hadHistoryDirEnv = false;
+bool g_hadNoUpdateCheckEnv = false;
+QByteArray g_prevNoUpdateCheckEnv;
 
 class GhosttyUnionSmokeTest final : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
     [[maybe_unused]] static void initTestCase() {
+        g_hadNoUpdateCheckEnv = qEnvironmentVariableIsSet("GHOSTTY_UNION_NO_UPDATE_CHECK");
+        if (g_hadNoUpdateCheckEnv) {
+            g_prevNoUpdateCheckEnv = qgetenv("GHOSTTY_UNION_NO_UPDATE_CHECK");
+        }
+        qputenv("GHOSTTY_UNION_NO_UPDATE_CHECK", "1");
+
         g_hadHistoryDirEnv = qEnvironmentVariableIsSet("GHOSTTY_UNION_HISTORY_DIR");
         if (g_hadHistoryDirEnv) {
             g_prevHistoryDirEnv = qgetenv("GHOSTTY_UNION_HISTORY_DIR");
@@ -276,6 +286,11 @@ private Q_SLOTS:
     }
 
     [[maybe_unused]] static void cleanupTestCase() {
+        if (!g_hadNoUpdateCheckEnv) {
+            qunsetenv("GHOSTTY_UNION_NO_UPDATE_CHECK");
+        } else {
+            qputenv("GHOSTTY_UNION_NO_UPDATE_CHECK", g_prevNoUpdateCheckEnv);
+        }
         if (!g_hadHistoryDirEnv) {
             qunsetenv("GHOSTTY_UNION_HISTORY_DIR");
             g_testHistoryDir.reset();
@@ -3475,6 +3490,130 @@ private Q_SLOTS:
             QTRY_VERIFY_WITH_TIMEOUT(!winPs.isVisible(), kLiveShellTimeoutMs);
         }
 #endif
+    }
+
+    [[maybe_unused]] static void testUpdateCheckerAndPromptModal() {
+        QCOMPARE(GhosttyUnionUpdate::currentVersion(), QStringLiteral(GHOSTTY_UNION_VERSION));
+
+        QVERIFY(GhosttyUnionUpdate::isSafeReleaseTag(QStringLiteral("v1.1.0")));
+        QVERIFY(GhosttyUnionUpdate::isSafeReleaseTag(QStringLiteral("1.2.3-rc.1")));
+        QVERIFY(!GhosttyUnionUpdate::isSafeReleaseTag(QStringLiteral("v1.0.0;rm -rf /")));
+        QVERIFY(!GhosttyUnionUpdate::isSafeReleaseTag(QStringLiteral("../main")));
+        QVERIFY(!GhosttyUnionUpdate::isSafeReleaseTag(QStringLiteral("-flag")));
+        QVERIFY(!GhosttyUnionUpdate::isSafeReleaseTag(QString()));
+
+        QVERIFY(GhosttyUnionUpdate::isUpdateAvailable(QStringLiteral("1.0.0"), QStringLiteral("v1.1.0")));
+        QVERIFY(!GhosttyUnionUpdate::isUpdateAvailable(QStringLiteral("1.1.0"), QStringLiteral("v1.1.0")));
+        QVERIFY(!GhosttyUnionUpdate::isUpdateAvailable(QStringLiteral("1.2.0"), QStringLiteral("v1.1.0")));
+        QVERIFY(GhosttyUnionUpdate::isUpdateAvailable(QStringLiteral("1.1.0-rc1"), QStringLiteral("v1.1.0")));
+        QVERIFY(!GhosttyUnionUpdate::isUpdateAvailable(QStringLiteral("1.1.0"), QStringLiteral("v1.1.0-rc1")));
+
+        const auto validInfo = GhosttyUnionUpdate::parseGitHubLatestReleaseJson(QByteArray(
+            "{\"tag_name\":\"v1.2.0\",\"name\":\"Ghostty Union v1.2.0\","
+            "\"html_url\":\"https://github.com/AndrewK4758/ghostty-union/releases/tag/v1.2.0\","
+            "\"draft\":false,\"prerelease\":false}"));
+        QVERIFY(validInfo.valid);
+        QCOMPARE(validInfo.tagName, QStringLiteral("v1.2.0"));
+        QCOMPARE(validInfo.normalizedVersion, QStringLiteral("1.2.0"));
+        QCOMPARE(validInfo.releaseName, QStringLiteral("Ghostty Union v1.2.0"));
+        QCOMPARE(validInfo.htmlUrl, QStringLiteral("https://github.com/AndrewK4758/ghostty-union/releases/tag/v1.2.0"));
+
+        QVERIFY(!GhosttyUnionUpdate::parseGitHubLatestReleaseJson(
+                     QByteArray("{\"tag_name\":\"v1.2.0\",\"draft\":true,\"prerelease\":false}"))
+                     .valid);
+        QVERIFY(!GhosttyUnionUpdate::parseGitHubLatestReleaseJson(
+                     QByteArray("{\"tag_name\":\"v1.2.0\",\"draft\":false,\"prerelease\":true}"))
+                     .valid);
+        QVERIFY(!GhosttyUnionUpdate::parseGitHubLatestReleaseJson(
+                     QByteArray("{\"tag_name\":\"../bad\",\"draft\":false,\"prerelease\":false}"))
+                     .valid);
+        QVERIFY(!GhosttyUnionUpdate::parseGitHubLatestReleaseJson(
+                     QByteArray("{\"tag_name\":\"v1.2.0\",\"html_url\":\"http://example.com/release\"}"))
+                     .valid);
+        QVERIFY(!GhosttyUnionUpdate::parseGitHubLatestReleaseJson(QByteArray("{not-json")).valid);
+
+        QTemporaryDir stateDir;
+        QVERIFY(stateDir.isValid());
+        const bool hadStateEnv = qEnvironmentVariableIsSet("GHOSTTY_UNION_UPDATE_STATE_PATH");
+        const QByteArray prevStateEnv = qgetenv("GHOSTTY_UNION_UPDATE_STATE_PATH");
+        const auto restoreStateEnv = qScopeGuard([&]() {
+            if (hadStateEnv) {
+                qputenv("GHOSTTY_UNION_UPDATE_STATE_PATH", prevStateEnv);
+            } else {
+                qunsetenv("GHOSTTY_UNION_UPDATE_STATE_PATH");
+            }
+        });
+        const QString statePath = stateDir.filePath(QStringLiteral("update-state.json"));
+        qputenv("GHOSTTY_UNION_UPDATE_STATE_PATH", statePath.toUtf8());
+
+        const qint64 nowSec = 1797000000;
+        QVERIFY(GhosttyUnionUpdate::shouldAutoCheck(GhosttyUnionUpdate::UpdateState{}, nowSec));
+        QVERIFY(!GhosttyUnionUpdate::shouldAutoCheck(
+            GhosttyUnionUpdate::UpdateState{nowSec - 3600, QString()}, nowSec));
+        QVERIFY(GhosttyUnionUpdate::shouldAutoCheck(
+            GhosttyUnionUpdate::UpdateState{nowSec - 90000, QString()}, nowSec));
+
+        GhosttyUnionUpdate::UpdateState st;
+        st.lastCheckEpochSec = nowSec;
+        st.skippedVersion = QStringLiteral("v1.0.5");
+        QVERIFY(GhosttyUnionUpdate::saveUpdateState(st));
+        const auto loadedSt = GhosttyUnionUpdate::loadUpdateState();
+        QCOMPARE(loadedSt.lastCheckEpochSec, nowSec);
+        QCOMPARE(loadedSt.skippedVersion, QStringLiteral("v1.0.5"));
+
+#if defined(Q_OS_WIN)
+        QCOMPARE(GhosttyUnionUpdate::inferInstallPrefix(QStringLiteral("C:/Apps/ghostty-union")),
+                 QStringLiteral("C:/Apps/ghostty-union"));
+#else
+        QCOMPARE(GhosttyUnionUpdate::inferInstallPrefix(QStringLiteral("/home/ak/.local/bin")),
+                 QStringLiteral("/home/ak/.local"));
+#endif
+
+        MainWindow win;
+        win.resize(1000, 640);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+
+        GhosttyUnionUpdate::ReleaseInfo promptInfo;
+        promptInfo.tagName = QStringLiteral("v9.9.9");
+        promptInfo.normalizedVersion = QStringLiteral("9.9.9");
+        promptInfo.releaseName = QStringLiteral("Ghostty Union v9.9.9");
+        promptInfo.htmlUrl = QStringLiteral("https://github.com/AndrewK4758/ghostty-union/releases/tag/v9.9.9");
+        promptInfo.valid = true;
+
+        win.showUpdatePrompt(promptInfo);
+        QVERIFY(win.isUpdateModalVisible());
+        auto *skipBtn = win.findChild<QPushButton *>(QStringLiteral("updateSkipButton"));
+        QVERIFY(skipBtn != nullptr);
+        QTest::mouseClick(skipBtn, Qt::LeftButton);
+        QVERIFY(!win.isUpdateModalVisible());
+        QCOMPARE(GhosttyUnionUpdate::loadUpdateState().skippedVersion, QStringLiteral("v9.9.9"));
+
+        win.showUpdatePrompt(promptInfo);
+        QVERIFY(win.isUpdateModalVisible());
+        auto *laterBtn = win.findChild<QPushButton *>(QStringLiteral("updateLaterButton"));
+        QVERIFY(laterBtn != nullptr);
+        QTest::mouseClick(laterBtn, Qt::LeftButton);
+        QVERIFY(!win.isUpdateModalVisible());
+        QCOMPARE(GhosttyUnionUpdate::loadUpdateState().skippedVersion, QStringLiteral("v9.9.9"));
+    }
+
+    [[maybe_unused]] static void testCliVersionFlag() {
+#if defined(Q_OS_WIN)
+        const QString exeName = QStringLiteral("ghostty-union.exe");
+#else
+        const QString exeName = QStringLiteral("ghostty-union");
+#endif
+        const QString binPath = QDir(QCoreApplication::applicationDirPath()).filePath(exeName);
+        QVERIFY2(QFileInfo::exists(binPath), qPrintable(binPath));
+
+        QProcess proc;
+        proc.start(binPath, {QStringLiteral("--version")});
+        QVERIFY(proc.waitForFinished(5000));
+        QCOMPARE(proc.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(proc.exitCode(), 0);
+        QCOMPARE(QString::fromUtf8(proc.readAllStandardOutput()).trimmed(),
+                 QStringLiteral("ghostty-union " GHOSTTY_UNION_VERSION));
     }
 };
 

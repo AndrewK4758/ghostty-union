@@ -117,6 +117,14 @@ Or from a local checkout (supports `--prefix <dir>`, `--system` for `/usr/local`
 ./scripts/install.sh             # Install dependencies + ghostty-union into ~/.local
 ```
 
+### Updating Existing Installations
+
+Ghostty Union checks GitHub Releases once every 24 hours on startup (disable with `--no-update-check` or `GHOSTTY_UNION_NO_UPDATE_CHECK=1`) and displays a Solar Forge **Update Available** prompt whenever a newer stable release is published, allowing you to pull and install it directly or skip that version.
+
+You can also check or apply updates anytime from the command line:
+- **Linux & macOS:** Run `ghostty-union-update` (installed into `<prefix>/bin/ghostty-union-update` from `scripts/update.sh`). Supports `--check-only`, `--yes`, `--ref <tag>`, `--prefix <dir>`, `--skip-tests`, `--dry-run`, and `--relaunch`.
+- **Windows:** Run `& "$env:LOCALAPPDATA\Programs\ghostty-union\update.ps1"` (installed alongside `ghostty-union.exe` from `scripts/update.ps1`). Supports `-CheckOnly`, `-Yes`, `-Ref <tag>`, `-InstallDir <dir>`, `-SkipTests`, `-DryRun`, and `-Relaunch`, and safely waits for running `ghostty-union.exe` windows to exit before replacing files.
+
 ### Windows 10/11 (PowerShell 5.1 & PowerShell 7+)
 
 Run directly in PowerShell:
@@ -269,10 +277,12 @@ sudo cmake --install build --prefix /usr/local
 ```bash
 ghostty-union                         # Launch and restore saved session layout (or open in current dir)
 ghostty-union --no-restore            # Launch a fresh window without restoring saved session layout
+ghostty-union --no-update-check       # Skip the startup check for newer releases
 ghostty-union -d /path/to/dir         # Launch fresh in a specific working directory
 ghostty-union --working-directory ~   # Long flag equivalent
 ghostty-union -t solar-forge          # Override terminal theme for this window (solar-forge | ollie)
 ghostty-union --theme ollie           # Long flag equivalent
+ghostty-union --version               # Print installed version and exit
 ghostty-union --help                  # Show CLI options
 ```
 
@@ -286,14 +296,17 @@ ghostty-union --help                  # Show CLI options
 ├── ghostty-union.desktop.in # FreeDesktop launcher template (configured with absolute Exec= path)
 ├── scripts/
 │   ├── install.sh           # Automated Linux (Arch/Fedora/Debian/Ubuntu/openSUSE/WSL2) & macOS installer
-│   └── install.ps1          # Automated Windows 10/11 PowerShell installer (winget + aqtinstall + Zig + windeployqt + icons)
+│   ├── update.sh            # Linux & macOS auto-updater (installed as ghostty-union-update)
+│   ├── install.ps1          # Automated Windows 10/11 PowerShell installer (winget + aqtinstall + Zig + windeployqt + icons)
+│   └── update.ps1           # Windows 10/11 PowerShell auto-updater (waits for file unlock + calls install.ps1)
 ├── assets/
 │   ├── ghostty-union.svg    # Solar Forge scalable vector application icon
 │   ├── ghostty-union.ico    # Multi-resolution Windows icon (16..256px generated from SVG)
 │   └── ghostty-union.rc     # Win32 icon resource embedding ghostty-union.ico into ghostty-union.exe
 ├── src/
-│   ├── main.cpp             # Application entry point & CLI parser
-│   ├── MainWindow.{h,cpp}   # Window shell, tabs, shortcuts, Solar Forge modals
+│   ├── main.cpp             # Application entry point, --version, & CLI parser
+│   ├── MainWindow.{h,cpp}   # Window shell, tabs, shortcuts, Solar Forge & update modals
+│   ├── UpdateChecker.{h,cpp} # SemVer release checker, throttle state, & script path resolution
 │   ├── StatsBarWidget.{h,cpp} # 74px live telemetry cockpit bar (ksystemstats + NET/VPN/clock)
 │   ├── TerminalTabPane.{h,cpp} # Dynamic split tree, drag-and-drop swap/dock/detach, zoom
 │   ├── TerminalWidget.{h,cpp}  # libghostty-vt surface, PTY, renderer, OSC 133;D sanitization
