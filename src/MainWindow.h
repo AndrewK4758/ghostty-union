@@ -38,6 +38,7 @@ public:
     bool saveSessionLayout(bool includeAllWindows, const QString &filePath = {}) const;
     void requestCloseWithSessionPrompt();
     void scheduleStartupUpdateCheck();
+    void checkForUpdatesNow();
     void showUpdatePrompt(const GhosttyUnionUpdate::ReleaseInfo &info);
     [[nodiscard]] bool isUpdateModalVisible() const;
     [[nodiscard]] static QList<MainWindow *> openWindows();
@@ -79,6 +80,7 @@ private:
     void finishCloseAfterPrompt(bool saveLayout, bool includeAllWindows);
     void closeTabAt(int index);
     void wireShortcuts();
+    void ensureUpdateChecker();
     void updateWindowTitle();
     [[nodiscard]] QSet<QString> livePaneIds() const;
     void setPreserveHistoryOnDestroy(bool preserve);
@@ -95,4 +97,5 @@ private:
     QPointer<TerminalTabPane> m_pendingRenamePane;
     GhosttyUnionTheme::TerminalThemeId m_themeId = GhosttyUnionTheme::TerminalThemeId::SolarForge;
     bool m_bypassSavePrompt = false;
+    bool m_manualUpdateCheckPending = false;
 };

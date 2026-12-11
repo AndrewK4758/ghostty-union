@@ -56,11 +56,12 @@ public:
     explicit UpdateCheckClient(QObject *parent = nullptr);
     ~UpdateCheckClient() override;
 
-    void checkForUpdate(bool ignoreThrottle = false);
+    void checkForUpdate(bool ignoreThrottle = false, bool ignoreSkipped = false);
+    void cancel();
 
 Q_SIGNALS:
     void updateAvailable(const GhosttyUnionUpdate::ReleaseInfo &info);
-    void upToDate();
+    void upToDate(const QString &latestTag);
     void checkFailed(const QString &reason);
 
 private:

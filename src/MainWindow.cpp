@@ -2188,25 +2188,90 @@ public:
         m_confirmBtn->setEnabled(true);
         m_confirmBtn->show();
 
-        m_frostedBackdrop = {};
-        if (QWidget *pw = parentWidget()) {
-            setGeometry(pw->rect());
-            m_frostedBackdrop = createFrostedBackdrop(pw->grab());
-        }
+        showModalCard(m_confirmBtn);
+    }
 
-        m_revealProgress = 0.0;
-        if (m_card) {
-            m_card->setRevealProgress(0.0);
+    void presentChecking(MainWindow *owner) {
+        if (m_proc && m_proc->state() != QProcess::NotRunning) {
+            return;
         }
-        raise();
-        show();
-        m_confirmBtn->setFocus(Qt::PopupFocusReason);
+        m_owner = owner;
+        m_mode = ActionMode::Checking;
+        m_copyCommand.clear();
 
-        m_revealAnim->stop();
-        m_revealAnim->setStartValue(0.0);
-        m_revealAnim->setEndValue(1.0);
-        m_revealAnim->start();
-        update();
+        m_titleLabel->setText(QStringLiteral("Checking for Updates..."));
+        m_summaryLabel->setText(
+            QStringLiteral("v%1").arg(GhosttyUnionUpdate::currentVersion()));
+        m_bodyLabel->setText(QStringLiteral(
+            "Querying GitHub Releases for a newer version of Ghostty Union..."));
+
+        m_logOutput->clear();
+        m_logOutput->hide();
+        m_laterBtn->setText(QStringLiteral("Close"));
+        m_laterBtn->setEnabled(true);
+        m_laterBtn->show();
+        m_skipBtn->hide();
+        m_confirmBtn->hide();
+
+        showModalCard(m_laterBtn);
+    }
+
+    void presentUpToDate(const QString &latestTag, MainWindow *owner) {
+        if (m_proc && m_proc->state() != QProcess::NotRunning) {
+            return;
+        }
+        m_owner = owner;
+        m_mode = ActionMode::UpToDate;
+        m_copyCommand.clear();
+
+        const QString cur = GhosttyUnionUpdate::currentVersion();
+        m_titleLabel->setText(QStringLiteral("Up to Date"));
+        m_summaryLabel->setText(latestTag.isEmpty()
+                                    ? QStringLiteral("v%1").arg(cur)
+                                    : QStringLiteral("v%1 (%2)").arg(cur, latestTag));
+        m_bodyLabel->setText(QStringLiteral(
+            "You are already running the latest release of Ghostty Union."));
+
+        m_logOutput->clear();
+        m_logOutput->hide();
+        m_laterBtn->hide();
+        m_skipBtn->hide();
+        m_confirmBtn->setText(QStringLiteral("OK"));
+        m_confirmBtn->setEnabled(true);
+        m_confirmBtn->show();
+
+        showModalCard(m_confirmBtn);
+    }
+
+    void presentCheckFailed(const QString &reason, MainWindow *owner) {
+        if (m_proc && m_proc->state() != QProcess::NotRunning) {
+            return;
+        }
+        m_owner = owner;
+        m_mode = ActionMode::CheckFailed;
+        m_copyCommand.clear();
+
+        m_titleLabel->setText(QStringLiteral("Update Check Failed"));
+        m_summaryLabel->setText(
+            QStringLiteral("v%1").arg(GhosttyUnionUpdate::currentVersion()));
+        m_bodyLabel->setText(
+            QStringLiteral("Could not check GitHub Releases (%1).").arg(reason));
+
+        m_logOutput->clear();
+        m_logOutput->hide();
+        m_laterBtn->setText(QStringLiteral("Close"));
+        m_laterBtn->setEnabled(true);
+        m_laterBtn->show();
+        m_skipBtn->hide();
+        m_confirmBtn->setText(QStringLiteral("Retry"));
+        m_confirmBtn->setEnabled(true);
+        m_confirmBtn->show();
+
+        showModalCard(m_confirmBtn);
+    }
+
+    [[nodiscard]] bool isInstalling() const {
+        return m_mode == ActionMode::Installing || (m_proc && m_proc->state() != QProcess::NotRunning);
     }
 
     void dismiss() {
@@ -2271,11 +2336,11 @@ protected:
             return;
         }
         if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
-            if (m_laterBtn && m_laterBtn->isEnabled() && m_laterBtn->hasFocus()) {
+            if (m_laterBtn && m_laterBtn->isVisible() && m_laterBtn->isEnabled() && m_laterBtn->hasFocus()) {
                 triggerLater();
             } else if (m_skipBtn && m_skipBtn->isVisible() && m_skipBtn->isEnabled() && m_skipBtn->hasFocus()) {
                 triggerSkip();
-            } else if (m_confirmBtn && m_confirmBtn->isEnabled()) {
+            } else if (m_confirmBtn && m_confirmBtn->isVisible() && m_confirmBtn->isEnabled()) {
                 triggerConfirm();
             }
             event->accept();
@@ -2286,11 +2351,44 @@ protected:
 
 private:
     enum class ActionMode {
+        Checking,
+        UpToDate,
+        CheckFailed,
         PromptUpdate,
         Installing,
         CopyCommand,
         RestartReady,
     };
+
+    void showModalCard(QWidget *focusTarget) {
+        if (!isVisible()) {
+            m_frostedBackdrop = {};
+            if (QWidget *pw = parentWidget()) {
+                setGeometry(pw->rect());
+                m_frostedBackdrop = createFrostedBackdrop(pw->grab());
+            }
+            m_revealProgress = 0.0;
+            if (m_card) {
+                m_card->setRevealProgress(0.0);
+            }
+            raise();
+            show();
+            m_revealAnim->stop();
+            m_revealAnim->setStartValue(0.0);
+            m_revealAnim->setEndValue(1.0);
+            m_revealAnim->start();
+        } else {
+            m_revealProgress = 1.0;
+            if (m_card) {
+                m_card->setRevealProgress(1.0);
+            }
+            raise();
+        }
+        if (focusTarget) {
+            focusTarget->setFocus(Qt::PopupFocusReason);
+        }
+        update();
+    }
 
     bool stepFocus(int delta) {
         QList<QPushButton *> ring;
@@ -2351,6 +2449,16 @@ private:
     }
 
     void triggerConfirm() {
+        if (m_mode == ActionMode::UpToDate) {
+            triggerLater();
+            return;
+        }
+        if (m_mode == ActionMode::CheckFailed) {
+            if (m_owner) {
+                m_owner->checkForUpdatesNow();
+            }
+            return;
+        }
         if (m_mode == ActionMode::CopyCommand) {
             if (QClipboard *cb = QApplication::clipboard()) {
                 cb->setText(m_copyCommand);
@@ -2901,6 +3009,7 @@ void MainWindow::wirePaneSignals(TerminalTabPane *pane) {
     connect(pane, &TerminalTabPane::terminalThemeRequested, this, [this](GhosttyUnionTheme::TerminalThemeId id) {
         setTerminalTheme(id, /*persist=*/true);
     });
+    connect(pane, &TerminalTabPane::checkForUpdatesRequested, this, &MainWindow::checkForUpdatesNow);
 }
 
 void MainWindow::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool persist) {
@@ -3038,6 +3147,13 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
         }
         GhosttyUnionHistory::removeSpecificPaneHistories(prevSavedIds, liveIds);
     });
+
+    menu->addSeparator();
+
+    QAction *checkUpdatesAct = menu->addAction(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Update, cyanCol),
+        QStringLiteral("Check for Updates…"));
+    connect(checkUpdatesAct, &QAction::triggered, this, &MainWindow::checkForUpdatesNow);
 
     menu->addSeparator();
 
@@ -3210,6 +3326,10 @@ void MainWindow::dismissSessionSaveModal(bool restoreFocus) {
 }
 
 void MainWindow::dismissUpdateModal(bool restoreFocus) {
+    m_manualUpdateCheckPending = false;
+    if (m_updateChecker) {
+        m_updateChecker->cancel();
+    }
     if (m_updateModal && m_updateModal->isVisible()) {
         m_updateModal->dismiss();
     }
@@ -3227,6 +3347,51 @@ void MainWindow::showUpdatePrompt(const GhosttyUnionUpdate::ReleaseInfo &info) {
     m_updateModal->present(info, this);
 }
 
+void MainWindow::ensureUpdateChecker() {
+    if (m_updateChecker) {
+        return;
+    }
+    m_updateChecker = new GhosttyUnionUpdate::UpdateCheckClient(this);
+    connect(m_updateChecker, &GhosttyUnionUpdate::UpdateCheckClient::updateAvailable,
+            this, [this](const GhosttyUnionUpdate::ReleaseInfo &info) {
+                m_manualUpdateCheckPending = false;
+                if (!isAnyModalVisible() || isUpdateModalVisible()) {
+                    showUpdatePrompt(info);
+                }
+            });
+    connect(m_updateChecker, &GhosttyUnionUpdate::UpdateCheckClient::upToDate,
+            this, [this](const QString &latestTag) {
+                if (!m_manualUpdateCheckPending) {
+                    return;
+                }
+                m_manualUpdateCheckPending = false;
+                if (m_updateModal && (!isAnyModalVisible() || isUpdateModalVisible())) {
+                    m_updateModal->presentUpToDate(latestTag, this);
+                }
+            });
+    connect(m_updateChecker, &GhosttyUnionUpdate::UpdateCheckClient::checkFailed,
+            this, [this](const QString &reason) {
+                if (!m_manualUpdateCheckPending) {
+                    return;
+                }
+                m_manualUpdateCheckPending = false;
+                if (m_updateModal && (!isAnyModalVisible() || isUpdateModalVisible())) {
+                    m_updateModal->presentCheckFailed(reason, this);
+                }
+            });
+}
+
+void MainWindow::checkForUpdatesNow() {
+    if ((isAnyModalVisible() && !isUpdateModalVisible()) || !m_updateModal ||
+        m_updateModal->isInstalling()) {
+        return;
+    }
+    ensureUpdateChecker();
+    m_manualUpdateCheckPending = true;
+    m_updateModal->presentChecking(this);
+    m_updateChecker->checkForUpdate(/*ignoreThrottle=*/true, /*ignoreSkipped=*/true);
+}
+
 void MainWindow::scheduleStartupUpdateCheck() {
     if (qEnvironmentVariableIntValue("GHOSTTY_UNION_NO_UPDATE_CHECK") != 0 ||
         QGuiApplication::platformName() == QLatin1String("offscreen")) {
@@ -3234,19 +3399,11 @@ void MainWindow::scheduleStartupUpdateCheck() {
     }
     QPointer<MainWindow> self(this);
     QTimer::singleShot(1500, this, [self]() {
-        if (!self) {
+        if (!self || self->isUpdateModalVisible()) {
             return;
         }
-        if (!self->m_updateChecker) {
-            self->m_updateChecker = new GhosttyUnionUpdate::UpdateCheckClient(self);
-            connect(self->m_updateChecker, &GhosttyUnionUpdate::UpdateCheckClient::updateAvailable,
-                    self, [self](const GhosttyUnionUpdate::ReleaseInfo &info) {
-                        if (self && !self->isAnyModalVisible()) {
-                            self->showUpdatePrompt(info);
-                        }
-                    });
-        }
-        self->m_updateChecker->checkForUpdate(false);
+        self->ensureUpdateChecker();
+        self->m_updateChecker->checkForUpdate(/*ignoreThrottle=*/true, /*ignoreSkipped=*/false);
     });
 }
 

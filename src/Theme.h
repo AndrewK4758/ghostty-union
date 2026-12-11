@@ -206,6 +206,7 @@ enum class MenuIcon {
     SplitDown,
     Rearrange,
     Palette,
+    Update,
     ResetTerminal,
     CloseTab,
 };
@@ -325,6 +326,14 @@ inline QIcon makeSolarForgeMenuIcon(MenuIcon kind, const QColor &accent = QColor
         p.drawEllipse(QPointF(9.8, 5.8), 1.15, 1.15);
         p.drawEllipse(QPointF(5.8, 9.6), 1.15, 1.15);
         p.drawEllipse(QPointF(10.0, 9.8), 1.15, 1.15);
+        break;
+    case MenuIcon::Update:
+        p.drawArc(QRectF(2.6, 2.6, 10.8, 10.8), 40 * 16, 280 * 16);
+        p.drawLine(QPointF(12.0, 2.8), QPointF(12.6, 5.8));
+        p.drawLine(QPointF(9.6, 5.4), QPointF(12.6, 5.8));
+        p.drawLine(QPointF(8.0, 5.4), QPointF(8.0, 10.4));
+        p.drawLine(QPointF(6.2, 8.6), QPointF(8.0, 10.6));
+        p.drawLine(QPointF(9.8, 8.6), QPointF(8.0, 10.6));
         break;
     case MenuIcon::ResetTerminal:
         p.drawArc(QRectF(2.8, 2.8, 10.4, 10.4), 60 * 16, 260 * 16);

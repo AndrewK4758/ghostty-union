@@ -79,6 +79,7 @@ Q_SIGNALS:
     void detachToNewTabRequested(TerminalWidget *term);
     void renameTabRequested(TerminalTabPane *self);
     void terminalThemeRequested(GhosttyUnionTheme::TerminalThemeId id);
+    void checkForUpdatesRequested();
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
