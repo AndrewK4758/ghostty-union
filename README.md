@@ -39,43 +39,91 @@ A native Qt6 Widgets cross-platform terminal emulator (**Linux**, **WSL2**, **ma
 
 ## Keyboard Shortcuts
 
-### Window & Tabs
-| Shortcut | Action |
-|---|---|
-| `Ctrl+Shift+N` | New window (inherits active working directory) |
-| `Ctrl+Shift+S` | Save current window(s), tabs, splits, and working directories to session layout |
-| `Ctrl+Shift+T` | New tab |
-| `Ctrl+Shift+A` | Rename current tab |
-| `Ctrl+Shift+W` | Close active split (or prompt to close tab if last split) |
-| `Ctrl+Tab` / `Ctrl+PageDown` | Next tab |
-| `Ctrl+Shift+Tab` / `Ctrl+PageUp` | Previous tab |
-| `Alt+1` .. `Alt+8` | Switch to tab 1..8 |
-| `Alt+9` | Switch to last tab |
+Shortcuts are fully customizable in `config.toml` and automatically select a conflict-free OS/DE preset (`auto` detects Ubuntu/Fedora GNOME, KDE Plasma, tiling WMs/WSLg, Windows 10/11, and macOS). Context menus and tooltips dynamically reflect your active bindings.
 
-### Splits
-| Shortcut | Action |
-|---|---|
-| `Ctrl+Shift+O` / `Ctrl+Shift+}` / `Ctrl+Shift+]` | Split right (horizontal) |
-| `Ctrl+Shift+E` / `Ctrl+Shift+{` / `Ctrl+Shift+[` | Split down (vertical) |
-| `Ctrl+Alt+Arrow` | Focus neighbor split |
-| `Alt+Shift+Arrow` | Resize active split |
-| `Ctrl+Alt+Shift+Arrow` | Move / swap split directionally |
-| `Ctrl+Shift+R` | Rotate split orientation |
-| `Ctrl+Alt+Shift+E` | Equalize split sizes |
-| `Ctrl+Shift+Enter` | Toggle split zoom |
+### Window, Config & Tabs
+| `default` / `kde` (Linux / WSLg) | `macos` | Action |
+|---|---|---|
+| `Ctrl+Shift+N` | `Cmd+N` | New window (inherits active working directory) |
+| `Ctrl+Shift+S` | `Cmd+S` | Save current window(s), tabs, splits, and working directories to session layout |
+| `Ctrl+,` | `Cmd+,` | Open `config.toml` (creates commented starter file if absent) |
+| `Ctrl+Shift+,` | `Cmd+Shift+,` | Reload `config.toml` live across all open windows |
+| `Ctrl+Shift+B` | `Cmd+Shift+B` | Toggle telemetry bar visibility |
+| `Ctrl+Shift+T` | `Cmd+T` | New tab |
+| `Ctrl+Shift+A` | `Cmd+Shift+A` | Rename current tab |
+| `Ctrl+Shift+W` | `Cmd+W` | Close active split (or prompt to close tab if last split) |
+| `Ctrl+Tab` / `Ctrl+PageDown` | `Ctrl+Tab` / `Cmd+Shift+]` | Next tab |
+| `Ctrl+Shift+Tab` / `Ctrl+PageUp` | `Ctrl+Shift+Tab` / `Cmd+Shift+[` | Previous tab |
+| `Alt+1` .. `Alt+8` | `Cmd+1` .. `Cmd+8` | Switch to tab 1..8 |
+| `Alt+9` | `Cmd+9` | Switch to last tab |
+
+### Splits (Conflict-Free Across OS/DE Presets)
+| Action | `default` / `kde` | `gnome` (Ubuntu/Fedora) | `windows` (Win 10/11) | `macos` |
+|---|---|---|---|---|
+| Split right | `Ctrl+Shift+}` / `Ctrl+Shift+O` | `Ctrl+Shift+}` / `Ctrl+Shift+O` | `Ctrl+Shift+}` / `Ctrl+Shift+O` | `Cmd+D` |
+| Split down | `Ctrl+Shift+{` / `Ctrl+Shift+E` | `Ctrl+Shift+{` | `Ctrl+Shift+{` / `Ctrl+Shift+E` | `Cmd+Shift+D` |
+| Focus neighbor split | `Ctrl+Alt+Arrow` | `Alt+Arrow` | `Alt+Arrow` | `Cmd+Alt+Arrow` |
+| Resize active split | `Alt+Shift+Arrow` | `Alt+Shift+Arrow` | `Ctrl+Shift+Arrow` | `Cmd+Ctrl+Arrow` |
+| Move / swap split | `Ctrl+Alt+Shift+Arrow` | `Ctrl+Alt+Shift+H/J/K/L` | `Ctrl+Alt+Shift+Arrow` | `Cmd+Alt+Shift+Arrow` |
+| Rotate split orientation | `Ctrl+Shift+R` | `Ctrl+Shift+R` | `Ctrl+Shift+R` | `Cmd+Shift+R` |
+| Equalize split sizes | `Ctrl+Alt+Shift+E` | `Ctrl+Alt+Shift+E` | `Ctrl+Alt+Shift+E` | `Cmd+Alt+Shift+E` |
+| Toggle split zoom | `Ctrl+Shift+Return` | `Ctrl+Shift+Return` | `Ctrl+Shift+Return` | `Cmd+Shift+Return` |
 
 ### Terminal
-| Shortcut | Action |
-|---|---|
-| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy selection / Paste clipboard |
-| `Ctrl+Click` (on link or image) | Open hyperlink/`file:line:col`, or open Solar Forge Image Inspector |
-| `Ctrl+Shift+K` | Soft reset terminal input & display modes (keeps scrollback) |
-| `Ctrl+Shift+Up` / `Ctrl+Shift+Down` | Jump to previous / next semantic prompt (`OSC 133`) |
-| `Shift+PageUp` / `Shift+PageDown` | Scroll half-page up / down |
-| `Ctrl++` / `Ctrl+=` / `Ctrl+Shift++` | Zoom font in |
-| `Ctrl+-` | Zoom font out |
-| `Ctrl+0` | Reset font size |
-| `Ctrl+Backspace` | Erase previous word (`0x17`) |
+| `default` / `kde` / `gnome` | `windows` | `macos` | Action |
+|---|---|---|---|
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` | `Cmd+C` / `Cmd+V` | Copy selection / Paste clipboard |
+| `Ctrl+Click` | `Ctrl+Click` | `Cmd+Click` | Open hyperlink/`file:line:col`, or Solar Forge Image Inspector |
+| `Ctrl+Shift+K` | `Ctrl+Shift+K` | `Cmd+Shift+K` | Soft reset terminal input & display modes (keeps scrollback) |
+| `Ctrl+Shift+Up` / `Down` | `Ctrl+Shift+PageUp` / `PageDown` | `Cmd+Up` / `Cmd+Down` | Jump to previous / next semantic prompt (`OSC 133`) |
+| `Shift+PageUp` / `PageDown` | `Shift+PageUp` / `PageDown` | `Shift+PageUp` / `PageDown` | Scroll half-page up / down |
+| `Ctrl++` / `Ctrl+=` / `Ctrl+Shift++` | `Ctrl++` / `Ctrl+=` / `Ctrl+Shift++` | `Cmd++` / `Cmd+=` / `Cmd+Shift++` | Zoom font in |
+| `Ctrl+-` | `Ctrl+-` | `Cmd+-` | Zoom font out |
+| `Ctrl+0` | `Ctrl+0` | `Cmd+0` | Reset font size |
+| `Ctrl+Backspace` | `Ctrl+Backspace` | *(unbound)* | Erase previous word (`0x17`) |
+
+> **macOS note:** Physical `Ctrl` keys (`Ctrl+C`, `Ctrl+D`, `Ctrl+Z`, etc.) always encode directly to the PTY as control sequences, while physical `Cmd` drives native application shortcuts and Cocoa modal text editing.
+
+---
+
+## Configuration (`config.toml`)
+
+Ghostty Union supports an optional human-editable TOML configuration file. If absent, built-in defaults and saved UI preferences work seamlessly with zero files created on disk. Clicking **Open Config…** (or pressing `Ctrl+,` / `Cmd+,`) atomically creates a commented starter `config.toml` only when one does not already exist (never overwriting user dotfiles or symlinks).
+
+### Config Locations & Precedence
+- **Linux:** `~/.config/ghostty-union/config.toml`
+- **macOS:** `~/Library/Application Support/ghostty-union/config.toml`
+- **Windows:** `%APPDATA%\ghostty-union\config.toml`
+- **Path override:** `--config <path>` > `GHOSTTY_UNION_CONFIG_PATH` > default location above
+- **Setting precedence (highest to lowest):** `CLI flags` > `GHOSTTY_UNION_* env vars` > `config.toml` > saved UI settings (`QSettings`) > `profiles.json` > built-in defaults
+
+### Live Reload & Error Recovery
+- Press `Ctrl+Shift+,` (`Cmd+Shift+,` on macOS) or choose **Reload Config** from the tab/terminal context menu to reload changes live across every open window without terminating running shells or losing scrollback.
+- Enable opt-in automatic reload on save with `[config] auto_reload = true` (debounced at `200ms` with SHA-256 content-hash deduplication).
+- Syntax errors or oversized (`> 1 MiB`) files fail safely: open windows retain their last-known-good configuration and display a non-blocking dismissible Solar Forge banner showing exact line/column diagnostics until fixed and reloaded.
+
+### Sections Overview
+- `[config]` — `auto_reload` (`false` by default)
+- `[font]` — `family`, `size`, `zoom_step`, `zoom_min`, `zoom_max`, `cell_height_adjust`
+- `[theme]` — `name` (`"solar-forge"` or `"ollie"`)
+- `[colors]` — `#RRGGBB` overrides for `background`, `foreground`, `cursor`, `cursor_text`, `selection_bg`, `selection_fg`, and 16-color `palette` array or `[colors.palette]` slots `"0"`..`"15"`
+- `[terminal]` — `scrollback_max_bytes`, `scrollback_max_lines`, `cursor_style` (`block|bar|underline|block_hollow`), `cursor_blink`, `cursor_blink_interval_ms`, `bell` (`beep|none`), `clipboard_write` (`allow|deny`), `clipboard_read` (`deny|allow`, fail-closed by default), `clipboard_write_max_bytes`, `kitty_image_storage_limit_mb`, `kitty_image_mediums` (`["file", "temp", "shm"]`), `desktop_notifications`, `terminfo` (`"auto"` or explicit name), `confirm_unsafe_paste`, `unfocused_split_opacity`, `padding_x`, `padding_y`
+- `[links]` — `editor`, `args`, `args_with_line`, `args_with_line_column` (direct argv launch with `{file}`, `{line}`, `{column}` — zero shell interpolation; falls back to built-in `kate` / system opener)
+- `[window]` — `width`, `height` (fresh non-restored windows), `confirm_tab_close`, `confirm_window_close_session`
+- `[session]` — `auto_restore`, `pane_history_retention_hours`
+- `[telemetry]` — `visible`, `public_ip`, `public_ip_interval_sec`, `vpn_interface` (`GHOSTTY_UNION_VPN_INTERFACE` takes precedence)
+- `[shells]` — `default_profile`, `profiles_path` (`GHOSTTY_UNION_PROFILES_PATH` takes precedence)
+- `[updates]` — `check_on_startup`, `min_interval_hours` (`0` = every launch, or `1..720`)
+- `[keybinds]` + layered platform overrides `[keybinds.linux]`, `[keybinds.gnome]`, `[keybinds.kde]`, `[keybinds.windows]`, `[keybinds.macos]` — supports `"preset"`, single chords, chord arrays, additive `"default"` sentinel (e.g. `new_tab = ["default", "Ctrl+Alt+T"]`), and `[]` / `"unbind"` to pass keys directly to terminal apps (`vim`, `tmux`, etc.)
+
+### Optional Host OS Shortcut Reclaim Commands
+Ghostty Union **never modifies host OS or desktop environment shortcut settings**. Its `gnome`, `windows`, and `macos` presets avoid known system hotkeys out of the box. If you prefer Linux `Ctrl+Alt+Arrows` split navigation under Ubuntu/Fedora GNOME, you can manually unbind GNOME workspace switching yourself:
+
+```bash
+# Optional user-run GNOME commands to reclaim Ctrl+Alt+Left/Right:
+gsettings set org.gnome.desktop.wm.keybindings switch-to-workspace-left "[]"
+gsettings set org.gnome.desktop.wm.keybindings switch-to-workspace-right "[]"
+```
 
 ---
 
@@ -280,6 +328,7 @@ sudo cmake --install build --prefix /usr/local
 
 ```bash
 ghostty-union                         # Launch and restore saved session layout (or open in current dir)
+ghostty-union --config /path/to/config.toml # Load an explicit TOML configuration file
 ghostty-union --no-restore            # Launch a fresh window without restoring saved session layout
 ghostty-union --no-update-check       # Skip the startup check for newer releases
 ghostty-union -d /path/to/dir         # Launch fresh in a specific working directory
@@ -310,8 +359,16 @@ ghostty-union --help                  # Show CLI options
 │   ├── ghostty-union.ico    # Multi-resolution Windows icon (16..256px generated from SVG)
 │   └── ghostty-union.rc     # Win32 icon resource embedding ghostty-union.ico into ghostty-union.exe
 ├── src/
-│   ├── main.cpp             # Application entry point, --version, & CLI parser
-│   ├── MainWindow.{h,cpp}   # Window shell, tabs, +/▾ shell picker, shortcuts, Solar Forge & update modals
+│   ├── main.cpp             # Application entry point, --config / --version, & CLI parser
+│   ├── AppConfig.{h,cpp}    # Immutable TOML AppConfig model, precedence merge, & palette resolver
+│   ├── AppConfigParser.cpp  # Vendored toml++ parser and per-field schema validation
+│   ├── AppConfigTemplate.cpp # Commented starter config.toml generator & atomic create-exclusive scaffold
+│   ├── AppConfigWatcher.{h,cpp} # Opt-in 200ms debounced parent-dir watcher with SHA-256 dedup
+│   ├── ConfigBannerWidget.{h,cpp} # Non-blocking dismissible Solar Forge config diagnostics banner
+│   ├── KeybindRegistry.{h,cpp} # 47-action cross-platform keybind resolver, matcher, & conflict detector
+│   ├── KeybindChord.cpp     # Key chord tokenizer, shifted-key/Backtab normalization, & formatters
+│   ├── KeybindPresets.cpp   # Auto-detected conflict-free OS/DE presets (default/kde/gnome/windows/macos)
+│   ├── MainWindow.{h,cpp}   # Window shell, tabs, +/▾ shell picker, unified event-filter dispatch, & modals
 │   ├── ShellProfile.{h,cpp} # Cross-platform shell profile catalog, WSL/Lxss parsers, & CLI resolver
 │   ├── ShellProfileDiscovery.cpp # Native OS shell & Windows Lxss Registry auto-discovery
 │   ├── ShellProfileConfig.cpp # profiles.json merge/validation & QSettings default profile persistence
@@ -321,9 +378,16 @@ ghostty-union --help                  # Show CLI options
 │   ├── StatsBarWidget.{h,cpp} # 74px live telemetry cockpit bar (ksystemstats + NET/VPN/clock)
 │   ├── TerminalTabPane.{h,cpp} # Dynamic split tree, drag-and-drop swap/dock/detach, zoom
 │   ├── TerminalWidget.{h,cpp}  # libghostty-vt surface, PTY, renderer, OSC 133;D sanitization
-│   ├── TerminalLink.{h,cpp} # OSC 8 & regex URL/file:line:col resolver and opener
-│   ├── KeyMap.{h,cpp}       # Qt QKeyEvent -> GhosttyKeyEvent mapping
+│   ├── TerminalVtConfig.{h,cpp} # libghostty-vt options, bounded OSC 52/5522 clipboard, & terminfo probe
+│   ├── TerminalLink.{h,cpp} # OSC 8 & regex URL/file:line:col resolver
+│   ├── TerminalLinkLauncher.{h,cpp} # Configurable direct-argv editor launcher & system fallback
+│   ├── KeyMap.{h,cpp}       # Qt QKeyEvent -> GhosttyKeyEvent mapping (with macOS Ctrl/Cmd inversion)
 │   └── Theme.h              # Solar Forge chrome & terminal palettes (Solar Forge, Ollie)
+├── third_party/
+│   └── tomlplusplus/        # Vendored MIT-licensed toml++ v3.4.0 single-header parser
 └── tests/
-    └── smoke_test.cpp       # QtTest suite (offscreen QPA)
+    ├── config_test.cpp      # TOML parsing, precedence, starter scaffolding, & watcher tests
+    ├── keybinds_test.cpp    # OS/DE presets, layered overrides, macOS swap, & conflict tests
+    ├── config_ui_test.cpp   # End-to-end UI dispatch, live reload, VT clipboard/cursor, & telemetry tests
+    └── smoke_test.cpp       # Core QtTest suite (isolated offscreen QPA)
 ```
