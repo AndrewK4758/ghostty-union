@@ -1467,6 +1467,199 @@ QStringList StatsBarWidget::readConnectedNvidiaModelsFromProc(const QString &pro
     return models;
 }
 
+bool StatsBarWidget::parseLinuxProcStat(const QByteArray &content, quint64 &idleTicks, quint64 &totalTicks) {
+    const QList<QByteArray> lines = content.split('\n');
+    for (const QByteArray &rawLine : lines) {
+        const QString line = QString::fromLatin1(rawLine).trimmed();
+        if (!line.startsWith(QLatin1String("cpu ")) && !line.startsWith(QLatin1String("cpu\t"))) {
+            continue;
+        }
+        const QStringList parts = line.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        if (parts.size() < 5) {
+            return false;
+        }
+        // Linux /proc/stat columns: user nice system idle [iowait irq softirq steal]
+        // (guest/guest_nice at indices 9..10 are already included in user/nice per proc_stat(5))
+        const int maxFields = std::min<int>(static_cast<int>(parts.size()), 9);
+        quint64 sum = 0;
+        quint64 idle = 0;
+        for (int i = 1; i < maxFields; ++i) {
+            bool ok = false;
+            const quint64 v = parts[i].toULongLong(&ok);
+            if (!ok) {
+                return false;
+            }
+            sum += v;
+            if (i == 4 || i == 5) {
+                idle += v;
+            }
+        }
+        if (sum == 0) {
+            return false;
+        }
+        idleTicks = idle;
+        totalTicks = sum;
+        return true;
+    }
+    return false;
+}
+
+bool StatsBarWidget::parseLinuxMeminfo(const QByteArray &content, quint64 &usedBytes, quint64 &totalBytes) {
+    bool hasTotal = false;
+    bool hasAvail = false;
+    bool hasFree = false;
+    quint64 memTotalKiB = 0;
+    quint64 memAvailKiB = 0;
+    quint64 memFreeKiB = 0;
+    quint64 buffersKiB = 0;
+    quint64 cachedKiB = 0;
+
+    const QList<QByteArray> lines = content.split('\n');
+    for (const QByteArray &rawLine : lines) {
+        const QString line = QString::fromLatin1(rawLine).trimmed();
+        const int colon = line.indexOf(QLatin1Char(':'));
+        if (colon <= 0) {
+            continue;
+        }
+        const QString key = line.left(colon).trimmed();
+        const QStringList parts = line.mid(colon + 1).split(
+            QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        if (parts.isEmpty()) {
+            continue;
+        }
+        bool ok = false;
+        const quint64 val = parts[0].toULongLong(&ok);
+        if (!ok) {
+            continue;
+        }
+        if (key == QLatin1String("MemTotal")) {
+            memTotalKiB = val;
+            hasTotal = true;
+        } else if (key == QLatin1String("MemAvailable")) {
+            memAvailKiB = val;
+            hasAvail = true;
+        } else if (key == QLatin1String("MemFree")) {
+            memFreeKiB = val;
+            hasFree = true;
+        } else if (key == QLatin1String("Buffers")) {
+            buffersKiB = val;
+        } else if (key == QLatin1String("Cached")) {
+            cachedKiB = val;
+        }
+    }
+
+    if (!hasTotal || memTotalKiB == 0 || (!hasAvail && !hasFree)) {
+        return false;
+    }
+    const quint64 availKiB = hasAvail ? memAvailKiB : (memFreeKiB + buffersKiB + cachedKiB);
+    const quint64 usedKiB = (memTotalKiB >= availKiB) ? (memTotalKiB - availKiB) : 0;
+    totalBytes = memTotalKiB * 1024ULL;
+    usedBytes = usedKiB * 1024ULL;
+    return true;
+}
+
+bool StatsBarWidget::parseLinuxProcNetDev(const QByteArray &content, quint64 &rxBytes, quint64 &txBytes) {
+    quint64 rxSum = 0;
+    quint64 txSum = 0;
+    bool found = false;
+
+    const QList<QByteArray> lines = content.split('\n');
+    for (const QByteArray &rawLine : lines) {
+        const QString line = QString::fromLatin1(rawLine);
+        const int colon = line.indexOf(QLatin1Char(':'));
+        if (colon <= 0) {
+            continue;
+        }
+        const QString ifName = line.left(colon).trimmed();
+        if (ifName.isEmpty() || isVirtualOrTunnelInterface(ifName)) {
+            continue;
+        }
+        const QStringList cols = line.mid(colon + 1).split(
+            QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        if (cols.size() < 9) {
+            continue;
+        }
+        bool rxOk = false;
+        bool txOk = false;
+        const quint64 rx = cols[0].toULongLong(&rxOk);
+        const quint64 tx = cols[8].toULongLong(&txOk);
+        if (!rxOk || !txOk) {
+            continue;
+        }
+        rxSum += rx;
+        txSum += tx;
+        found = true;
+    }
+
+    if (!found) {
+        return false;
+    }
+    rxBytes = rxSum;
+    txBytes = txSum;
+    return true;
+}
+
+bool StatsBarWidget::readLinuxCpuTempCelsius(double &tempCelsius, const QString &thermalRoot) {
+    QDir dir(thermalRoot);
+    if (!dir.exists()) {
+        return false;
+    }
+    const QStringList zones = dir.entryList({QStringLiteral("thermal_zone*")},
+                                            QDir::Dirs | QDir::NoDotAndDotDot,
+                                            QDir::Name);
+    bool hasCpuTemp = false;
+    double bestCpuTemp = 0.0;
+    bool hasAnyTemp = false;
+    double bestAnyTemp = 0.0;
+
+    for (const QString &zone : zones) {
+        QFile tempFile(dir.filePath(zone + QStringLiteral("/temp")));
+        if (!tempFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            continue;
+        }
+        bool ok = false;
+        const double milliC = QString::fromLatin1(tempFile.readAll()).trimmed().toDouble(&ok);
+        if (!ok) {
+            continue;
+        }
+        const double celsius = milliC / 1000.0;
+        if (!std::isfinite(celsius) || celsius <= 0.0 || celsius >= 150.0) {
+            continue;
+        }
+
+        QString zoneType;
+        QFile typeFile(dir.filePath(zone + QStringLiteral("/type")));
+        if (typeFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            zoneType = QString::fromLatin1(typeFile.readAll()).trimmed().toLower();
+        }
+        const bool isCpuZone = zoneType.contains(QLatin1String("x86_pkg_temp")) ||
+                               zoneType.contains(QLatin1String("k10temp")) ||
+                               zoneType.contains(QLatin1String("coretemp")) ||
+                               zoneType.contains(QLatin1String("tctl")) ||
+                               zoneType.contains(QLatin1String("cpu"));
+        if (isCpuZone) {
+            if (!hasCpuTemp || celsius > bestCpuTemp) {
+                bestCpuTemp = celsius;
+                hasCpuTemp = true;
+            }
+        }
+        if (!hasAnyTemp || celsius > bestAnyTemp) {
+            bestAnyTemp = celsius;
+            hasAnyTemp = true;
+        }
+    }
+
+    if (hasCpuTemp) {
+        tempCelsius = bestCpuTemp;
+        return true;
+    }
+    if (hasAnyTemp) {
+        tempCelsius = bestAnyTemp;
+        return true;
+    }
+    return false;
+}
+
 QList<StatsBarWidget::GpuDescriptor> StatsBarWidget::selectActiveGpus(
     const QList<GpuDescriptor> &candidates,
     const QStringList &connectedNvidiaModels,
@@ -2017,6 +2210,26 @@ void StatsBarWidget::syncSensorSubscriptions() {
 
 void StatsBarWidget::discoverGpusFromDbus() {
 #if !GHOSTTY_UNION_USE_KSYSGUARD
+#if defined(Q_OS_LINUX)
+    if (m_testingGpusOverride) {
+        return;
+    }
+    const QStringList procNvidia = readConnectedNvidiaModelsFromProc();
+    m_lastProcNvidiaModels = procNvidia;
+    if (!procNvidia.isEmpty()) {
+        QList<GpuDescriptor> gpus;
+        gpus.reserve(procNvidia.size());
+        for (int i = 0; i < procNvidia.size(); ++i) {
+            GpuDescriptor d;
+            d.prefix = QStringLiteral("gpu/gpu%1").arg(i);
+            d.name = procNvidia[i];
+            d.tag = formatGpuShortTag(procNvidia[i], i);
+            d.hasPower = true;
+            gpus.append(d);
+        }
+        applyGpuDescriptors(gpus);
+    }
+#endif
     return;
 #else
     if (!m_dbus || !m_dbusServiceAvailable || !m_dbus->isValid() || m_testingGpusOverride) {
@@ -2412,6 +2625,85 @@ void StatsBarWidget::pollNativeSensors() {
         m_prevNetTxBytes = txBytes;
         m_prevNetSampleMs = nowMs;
         m_hasPrevNet = true;
+    }
+#elif defined(Q_OS_LINUX)
+    // CPU utilization via /proc/stat delta
+    {
+        QFile statFile(QStringLiteral("/proc/stat"));
+        if (statFile.open(QIODevice::ReadOnly)) {
+            quint64 idle = 0;
+            quint64 total = 0;
+            if (parseLinuxProcStat(statFile.readAll(), idle, total)) {
+                if (m_hasPrevCpu && total > m_prevCpuTotal) {
+                    const quint64 dTotal = total - m_prevCpuTotal;
+                    const quint64 dIdle = (idle >= m_prevCpuIdle) ? (idle - m_prevCpuIdle) : 0;
+                    const quint64 dBusy = (dTotal >= dIdle) ? (dTotal - dIdle) : 0;
+                    const double busyPct = std::clamp(
+                        100.0 * static_cast<double>(dBusy) / static_cast<double>(dTotal),
+                        0.0, 100.0);
+                    m_values.insert(kCpuUsageId, busyPct);
+                    touched = true;
+                }
+                m_prevCpuIdle = idle;
+                m_prevCpuTotal = total;
+                m_hasPrevCpu = true;
+            }
+        }
+    }
+
+    // Best-effort CPU temperature via /sys/class/thermal
+    {
+        double tempC = 0.0;
+        if (readLinuxCpuTempCelsius(tempC)) {
+            m_values.insert(kCpuTempId, tempC);
+            touched = true;
+        }
+    }
+
+    // RAM via /proc/meminfo
+    {
+        QFile memFile(QStringLiteral("/proc/meminfo"));
+        if (memFile.open(QIODevice::ReadOnly)) {
+            quint64 usedBytes = 0;
+            quint64 totalBytes = 0;
+            if (parseLinuxMeminfo(memFile.readAll(), usedBytes, totalBytes) && totalBytes > 0) {
+                const double pct = std::clamp(
+                    100.0 * static_cast<double>(usedBytes) / static_cast<double>(totalBytes),
+                    0.0, 100.0);
+                m_values.insert(kMemTotalId, static_cast<double>(totalBytes));
+                m_values.insert(kMemUsedId, static_cast<double>(usedBytes));
+                m_values.insert(kMemPercentId, pct);
+                touched = true;
+            }
+        }
+    }
+
+    // Network throughput via /proc/net/dev delta
+    {
+        QFile netFile(QStringLiteral("/proc/net/dev"));
+        if (netFile.open(QIODevice::ReadOnly)) {
+            quint64 rxBytes = 0;
+            quint64 txBytes = 0;
+            if (parseLinuxProcNetDev(netFile.readAll(), rxBytes, txBytes)) {
+                const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+                if (m_hasPrevNet && nowMs > m_prevNetSampleMs) {
+                    const double dtSec = static_cast<double>(nowMs - m_prevNetSampleMs) / 1000.0;
+                    const double downBps = (rxBytes >= m_prevNetRxBytes)
+                                               ? static_cast<double>(rxBytes - m_prevNetRxBytes) / dtSec
+                                               : 0.0;
+                    const double upBps = (txBytes >= m_prevNetTxBytes)
+                                             ? static_cast<double>(txBytes - m_prevNetTxBytes) / dtSec
+                                             : 0.0;
+                    m_values.insert(kNetDownId, downBps);
+                    m_values.insert(kNetUpId, upBps);
+                    touched = true;
+                }
+                m_prevNetRxBytes = rxBytes;
+                m_prevNetTxBytes = txBytes;
+                m_prevNetSampleMs = nowMs;
+                m_hasPrevNet = true;
+            }
+        }
     }
 #endif
 
@@ -3015,6 +3307,14 @@ void StatsBarWidget::refreshVpnAndClock() {
     }
 #else
     if (m_sensorsEnabled) {
+#if defined(Q_OS_LINUX)
+        if (!m_testingGpusOverride && QDir(QStringLiteral("/proc/driver/nvidia/gpus")).exists()) {
+            const QStringList curNvidia = readConnectedNvidiaModelsFromProc();
+            if (curNvidia != m_lastProcNvidiaModels) {
+                discoverGpusFromDbus();
+            }
+        }
+#endif
         pollNativeSensors();
     }
 

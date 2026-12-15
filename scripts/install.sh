@@ -7,12 +7,14 @@ set -euo pipefail
 DEFAULT_REPO="https://github.com/AndrewK4758/ghostty-union.git"
 DEFAULT_REF="main"
 DEFAULT_PREFIX="$HOME/.local"
+DEFAULT_QT_VERSION="6.8.3"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ghostty-union-installer"
 
 PREFIX="$DEFAULT_PREFIX"
 SYSTEM_INSTALL=0
 REPO_URL="$DEFAULT_REPO"
 REF="$DEFAULT_REF"
+QT_VERSION="$DEFAULT_QT_VERSION"
 QT_PREFIX_ARG=""
 GHOSTTY_VT_PREFIX_ARG=""
 SKIP_DEPS=0
@@ -25,20 +27,26 @@ usage() {
 Usage: $(basename "${0:-install.sh}") [OPTIONS]
 
 Checks, downloads, and installs all dependencies (CMake, C++20 compiler, Qt 6.8+,
-libksysguard/libsensors on Linux, Zig, libghostty-vt), then builds, tests, and
+optional Qt6 KSysGuard on Linux, Zig, libghostty-vt), then builds, tests, and
 installs Ghostty Union.
+
+On Debian/Ubuntu releases whose apt repos ship Qt older than 6.8 (e.g., Ubuntu
+24.04 LTS or Debian 12), automatically installs Qt 6.8+ via aqtinstall into
+<prefix>/share/ghostty-union/qt and builds with the native Linux /proc telemetry
+backend.
 
 Options:
   --prefix <dir>             Install prefix (default: \$HOME/.local)
   --system                   Install system-wide to /usr/local (uses sudo if needed)
   --repo <url>               Git repo URL when run standalone (default: $DEFAULT_REPO)
   --ref <branch-or-tag>      Git branch/tag to install when run standalone (default: $DEFAULT_REF)
+  --qt-version <ver>         Qt 6.8+ version to install via aqtinstall if system Qt < 6.8 (default: $DEFAULT_QT_VERSION)
   --qt-prefix <dir>          Explicit Qt 6.8+ installation prefix
   --ghostty-vt-prefix <dir>  Explicit existing libghostty-vt prefix
   --skip-deps                Skip OS package manager dependency installation
   --skip-tests               Skip ctest suite before installing
   --dry-run                  Print actions without modifying the system
-  -y, --yes                  Non-interactive mode for package managers
+  -y, --yes                  Non-interactive mode for package managers (auto-enabled when stdin is not a TTY)
   -h, --help                 Show this help message
 EOF
 }
@@ -63,6 +71,11 @@ while [[ $# -gt 0 ]]; do
         --ref)
             [[ $# -ge 2 ]] || { echo "Error: --ref requires a ref argument" >&2; exit 2; }
             REF="$2"
+            shift 2
+            ;;
+        --qt-version)
+            [[ $# -ge 2 ]] || { echo "Error: --qt-version requires a version argument" >&2; exit 2; }
+            QT_VERSION="$2"
             shift 2
             ;;
         --qt-prefix)
@@ -106,6 +119,13 @@ done
 log_info() { printf '[ghostty-union] %s\n' "$*"; }
 log_warn() { printf '[ghostty-union] WARNING: %s\n' "$*" >&2; }
 log_err()  { printf '[ghostty-union] ERROR: %s\n' "$*" >&2; }
+
+# When piped via `curl ... | bash`, stdin is not a TTY; enable non-interactive
+# package manager mode automatically so apt/pacman/dnf/zypper do not abort on EOF.
+if [[ "$ASSUME_YES" -eq 0 && ! -t 0 ]]; then
+    ASSUME_YES=1
+    log_info "Non-interactive stdin detected; enabling non-interactive package manager mode (--yes)."
+fi
 
 run_cmd() {
     if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -328,11 +348,72 @@ install_fedora_deps() {
     fi
 }
 
+apt_pkg_candidate_version() {
+    local cand
+    cand="$(apt-cache policy "$1" 2>/dev/null | awk '/^[[:space:]]*Candidate:/ {print $2; exit}')"
+    [[ -n "$cand" && "$cand" != "(none)" ]] || return 1
+    cand="${cand#*:}"
+    printf '%s\n' "$cand" | sed -nE 's/^([0-9]+(\.[0-9]+){1,2}).*/\1/p'
+}
+
+apt_pkg_available() {
+    local cand
+    cand="$(apt-cache policy "$1" 2>/dev/null | awk '/^[[:space:]]*Candidate:/ {print $2; exit}')"
+    [[ -n "$cand" && "$cand" != "(none)" ]]
+}
+
 install_debian_deps() {
+    # Refresh apt metadata first so apt-cache policy reflects accurate package versions
+    # on fresh Debian/Ubuntu installs and containers.
+    run_priv apt-get update
+
     local -a req_pkgs=(
         cmake build-essential git curl tar xz-utils pkg-config
-        qt6-base-dev libksysguard-dev libsensors-dev ksystemstats
+        libgl-dev libxkbcommon-dev libdbus-1-dev
     )
+
+    local qt_cand=""
+    qt_cand="$(apt_pkg_candidate_version qt6-base-dev || true)"
+
+    if [[ -z "$QT_PREFIX_ARG" && -n "$qt_cand" ]] && version_ge "$qt_cand" "6.8.0"; then
+        log_info "Debian/Ubuntu apt provides Qt $qt_cand (>= 6.8.0); using distro Qt6 packages."
+        req_pkgs+=(qt6-base-dev)
+        if apt_pkg_available qt6-wayland; then
+            req_pkgs+=(qt6-wayland)
+        fi
+
+        local ksys_cand=""
+        ksys_cand="$(apt_pkg_candidate_version libksysguard-dev || true)"
+        if [[ -n "$ksys_cand" ]] && version_ge "$ksys_cand" "6.0.0"; then
+            req_pkgs+=(libksysguard-dev libsensors-dev ksystemstats)
+        else
+            log_info "Qt6 libksysguard-dev 6.0+ not available in apt (candidate: ${ksys_cand:-none}); will build with native Linux /proc telemetry."
+        fi
+    else
+        if [[ -z "$QT_PREFIX_ARG" ]]; then
+            log_info "Distro qt6-base-dev (${qt_cand:-unavailable}) is below Qt 6.8; will install Qt $QT_VERSION via aqtinstall and build with native Linux /proc telemetry."
+            req_pkgs+=(python3 python3-venv)
+        fi
+        local -a qt_runtime_pkgs=(
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0
+            libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 libxcb-glx0
+            libx11-xcb1 libegl1 libfontconfig1 libfreetype6
+            libdbus-1-3 libwayland-client0 libwayland-cursor0 libwayland-egl1
+        )
+        if apt_pkg_available libglib2.0-0t64; then
+            qt_runtime_pkgs+=(libglib2.0-0t64)
+        elif apt_pkg_available libglib2.0-0; then
+            qt_runtime_pkgs+=(libglib2.0-0)
+        fi
+        local rpkg
+        for rpkg in "${qt_runtime_pkgs[@]}"; do
+            if apt_pkg_available "$rpkg"; then
+                req_pkgs+=("$rpkg")
+            fi
+        done
+    fi
+
     local -a missing=()
     local pkg
     for pkg in "${req_pkgs[@]}"; do
@@ -343,12 +424,11 @@ install_debian_deps() {
 
     if [[ ${#missing[@]} -gt 0 ]]; then
         log_info "Installing missing Debian/Ubuntu packages: ${missing[*]}"
-        local -a flags=()
         if [[ "$ASSUME_YES" -eq 1 ]]; then
-            flags+=(-y)
+            run_priv env DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}"
+        else
+            run_priv apt-get install "${missing[@]}"
         fi
-        run_priv apt-get update
-        run_priv apt-get install "${flags[@]}" "${missing[@]}"
     else
         log_info "All required Debian/Ubuntu packages are already installed."
     fi
@@ -468,41 +548,52 @@ if [[ -z "$QT_PREFIX" && "$DISTRO_FAMILY" == "macos" ]] && command -v brew >/dev
     QT_PREFIX="$(brew --prefix qt@6 2>/dev/null || true)"
 fi
 
-detect_qt_version() {
+detect_qt_version_in_prefix() {
+    local p="$1"
+    [[ -n "$p" && -r "$p/lib/cmake/Qt6/Qt6Config.cmake" ]] || return 1
     local ver=""
     local candidate
-    if [[ -n "$QT_PREFIX" ]]; then
-        for candidate in "$QT_PREFIX/bin/qmake6" "$QT_PREFIX/bin/qmake" "$QT_PREFIX/bin/qtpaths6" "$QT_PREFIX/bin/qtpaths"; do
-            if [[ -x "$candidate" ]]; then
-                if [[ "$candidate" == *qtpaths* ]]; then
-                    ver="$("$candidate" --qt-version 2>/dev/null || true)"
-                else
-                    ver="$("$candidate" -query QT_VERSION 2>/dev/null || true)"
-                fi
-                if [[ -n "$ver" ]]; then
-                    echo "$ver"
-                    return 0
-                fi
+    for candidate in "$p/lib/cmake/Qt6/Qt6ConfigVersionImpl.cmake" "$p/lib/cmake/Qt6/Qt6ConfigVersion.cmake"; do
+        if [[ -r "$candidate" ]]; then
+            ver="$(sed -n 's/^set(PACKAGE_VERSION "\([^"]*\)")/\1/p' "$candidate" | head -n 1)"
+            if [[ -n "$ver" ]]; then
+                echo "$ver"
+                return 0
             fi
-        done
-        for candidate in "$QT_PREFIX/lib/cmake/Qt6/Qt6ConfigVersionImpl.cmake" "$QT_PREFIX/lib/cmake/Qt6/Qt6ConfigVersion.cmake"; do
-            if [[ -r "$candidate" ]]; then
-                ver="$(sed -n 's/^set(PACKAGE_VERSION "\([^"]*\)")/\1/p' "$candidate" | head -n 1)"
-                if [[ -n "$ver" ]]; then
-                    echo "$ver"
-                    return 0
-                fi
-            fi
-        done
-    fi
-
-    for candidate in qmake6 qtpaths6 qmake-qt6; do
-        if command -v "$candidate" >/dev/null 2>&1; then
-            if [[ "$candidate" == qtpaths6 ]]; then
+        fi
+    done
+    for candidate in "$p/bin/qmake6" "$p/bin/qmake" "$p/bin/qtpaths6" "$p/bin/qtpaths"; do
+        if [[ -x "$candidate" ]]; then
+            if [[ "$candidate" == *qtpaths* ]]; then
                 ver="$("$candidate" --qt-version 2>/dev/null || true)"
             else
                 ver="$("$candidate" -query QT_VERSION 2>/dev/null || true)"
             fi
+            if [[ -n "$ver" ]]; then
+                echo "$ver"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+detect_system_qt_version() {
+    local ver=""
+    local candidate
+    for candidate in \
+        /usr/lib/cmake/Qt6/Qt6ConfigVersionImpl.cmake \
+        /usr/lib/cmake/Qt6/Qt6ConfigVersion.cmake \
+        /usr/lib64/cmake/Qt6/Qt6ConfigVersionImpl.cmake \
+        /usr/lib64/cmake/Qt6/Qt6ConfigVersion.cmake \
+        /usr/lib/x86_64-linux-gnu/cmake/Qt6/Qt6ConfigVersionImpl.cmake \
+        /usr/lib/x86_64-linux-gnu/cmake/Qt6/Qt6ConfigVersion.cmake \
+        /usr/lib/aarch64-linux-gnu/cmake/Qt6/Qt6ConfigVersionImpl.cmake \
+        /usr/lib/aarch64-linux-gnu/cmake/Qt6/Qt6ConfigVersion.cmake; do
+        local cfg_dir
+        cfg_dir="$(dirname "$candidate")"
+        if [[ -r "$candidate" && -r "$cfg_dir/Qt6Config.cmake" ]]; then
+            ver="$(sed -n 's/^set(PACKAGE_VERSION "\([^"]*\)")/\1/p' "$candidate" | head -n 1)"
             if [[ -n "$ver" ]]; then
                 echo "$ver"
                 return 0
@@ -518,17 +609,13 @@ detect_qt_version() {
         fi
     fi
 
-    for candidate in \
-        /usr/lib/cmake/Qt6/Qt6ConfigVersionImpl.cmake \
-        /usr/lib/cmake/Qt6/Qt6ConfigVersion.cmake \
-        /usr/lib64/cmake/Qt6/Qt6ConfigVersionImpl.cmake \
-        /usr/lib64/cmake/Qt6/Qt6ConfigVersion.cmake \
-        /usr/lib/x86_64-linux-gnu/cmake/Qt6/Qt6ConfigVersionImpl.cmake \
-        /usr/lib/x86_64-linux-gnu/cmake/Qt6/Qt6ConfigVersion.cmake \
-        /usr/lib/aarch64-linux-gnu/cmake/Qt6/Qt6ConfigVersionImpl.cmake \
-        /usr/lib/aarch64-linux-gnu/cmake/Qt6/Qt6ConfigVersion.cmake; do
-        if [[ -r "$candidate" ]]; then
-            ver="$(sed -n 's/^set(PACKAGE_VERSION "\([^"]*\)")/\1/p' "$candidate" | head -n 1)"
+    for candidate in qmake6 qtpaths6 qmake-qt6; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            if [[ "$candidate" == qtpaths6 ]]; then
+                ver="$("$candidate" --qt-version 2>/dev/null || true)"
+            else
+                ver="$("$candidate" -query QT_VERSION 2>/dev/null || true)"
+            fi
             if [[ -n "$ver" ]]; then
                 echo "$ver"
                 return 0
@@ -538,19 +625,136 @@ detect_qt_version() {
     return 1
 }
 
-QT_VER="$(detect_qt_version || true)"
-if [[ -n "$QT_VER" ]]; then
-    if ! version_ge "$QT_VER" "6.8.0"; then
-        log_err "Qt 6.8+ is required, but found Qt $QT_VER."
-        log_err "On Ubuntu 24.04 LTS (which ships Qt 6.4), upgrade to Ubuntu 25.04+ / Debian 13+ or install Qt 6.8+ and re-run with --qt-prefix <dir>."
+find_managed_qt_prefix() {
+    local qt_root="$PREFIX/share/ghostty-union/qt"
+    local candidate_dir ver
+    local preferred_sub="gcc_64"
+    if [[ "$ZIG_ARCH" == "aarch64" ]]; then
+        preferred_sub="gcc_arm64"
+    fi
+
+    for candidate_dir in \
+        "$qt_root/$QT_VERSION/$preferred_sub" \
+        "$qt_root"/*/*; do
+        if [[ -d "$candidate_dir" ]]; then
+            ver="$(detect_qt_version_in_prefix "$candidate_dir" || true)"
+            if [[ -n "$ver" ]] && version_ge "$ver" "6.8.0"; then
+                echo "$candidate_dir"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+install_qt_via_aqt_linux() {
+    local aqt_host="linux"
+    local aqt_arch="linux_gcc_64"
+    local expected_sub="gcc_64"
+    if [[ "$ZIG_ARCH" == "aarch64" ]]; then
+        aqt_host="linux_arm64"
+        aqt_arch="linux_gcc_arm64"
+        expected_sub="gcc_arm64"
+    fi
+
+    local qt_root="$PREFIX/share/ghostty-union/qt"
+    local venv_dir="$CACHE_DIR/aqt-venv"
+    local aqt_bin="$venv_dir/bin/aqt"
+
+    if ! version_ge "$QT_VERSION" "6.8.0"; then
+        log_err "--qt-version must be >= 6.8.0 (got $QT_VERSION)."
         exit 1
     fi
-    log_info "Found Qt $QT_VER${QT_PREFIX:+ ($QT_PREFIX)}"
-elif [[ "$DRY_RUN" -eq 1 ]]; then
-    log_info "[dry-run] Qt 6.8+ would be verified after dependency install"
+
+    log_info "Installing Qt $QT_VERSION ($aqt_host / $aqt_arch) into $qt_root via aqtinstall..."
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        echo "[dry-run] python3 -m venv $venv_dir"
+        echo "[dry-run] $venv_dir/bin/pip install --upgrade aqtinstall"
+        if dir_needs_priv "$qt_root"; then
+            echo "[dry-run] sudo mkdir -p $qt_root"
+            echo "[dry-run] sudo $aqt_bin install-qt $aqt_host desktop $QT_VERSION $aqt_arch -O $qt_root"
+        else
+            echo "[dry-run] mkdir -p $qt_root"
+            echo "[dry-run] $aqt_bin install-qt $aqt_host desktop $QT_VERSION $aqt_arch -O $qt_root"
+        fi
+        QT_PREFIX="$qt_root/$QT_VERSION/$expected_sub"
+        return 0
+    fi
+
+    if ! command -v python3 >/dev/null 2>&1; then
+        log_err "python3 is required to install Qt $QT_VERSION via aqtinstall. Install python3 + python3-venv or pass --qt-prefix <dir>."
+        exit 1
+    fi
+
+    mkdir -p "$CACHE_DIR"
+    if [[ ! -x "$aqt_bin" ]]; then
+        if ! python3 -m venv "$venv_dir"; then
+            log_err "Failed to create Python venv at $venv_dir. Install python3-venv (e.g. 'sudo apt install python3-venv') or pass --qt-prefix <dir>."
+            exit 1
+        fi
+        "$venv_dir/bin/pip" install --quiet --upgrade pip aqtinstall
+    fi
+
+    # Install directly into the final persistent path so aqtinstall patches libQt6Core's
+    # embedded qt_prfxpath to the permanent location (allowing Qt plugins to load cleanly).
+    if dir_needs_priv "$qt_root"; then
+        run_priv mkdir -p "$qt_root"
+        run_priv "$aqt_bin" install-qt "$aqt_host" desktop "$QT_VERSION" "$aqt_arch" -O "$qt_root"
+    else
+        mkdir -p "$qt_root"
+        "$aqt_bin" install-qt "$aqt_host" desktop "$QT_VERSION" "$aqt_arch" -O "$qt_root"
+    fi
+
+    local installed_prefix=""
+    installed_prefix="$(find_managed_qt_prefix || true)"
+    if [[ -z "$installed_prefix" ]]; then
+        log_err "aqtinstall completed, but Qt 6.8+ CMake config was not found under $qt_root."
+        exit 1
+    fi
+    QT_PREFIX="$installed_prefix"
+}
+
+QT_VER=""
+if [[ -n "$QT_PREFIX" ]]; then
+    QT_VER="$(detect_qt_version_in_prefix "$QT_PREFIX" || true)"
+    if [[ -z "$QT_VER" ]]; then
+        log_err "Could not detect Qt6 CMake config in specified --qt-prefix: $QT_PREFIX"
+        exit 1
+    fi
+    if ! version_ge "$QT_VER" "6.8.0"; then
+        log_err "Qt 6.8+ is required, but --qt-prefix ($QT_PREFIX) contains Qt $QT_VER."
+        exit 1
+    fi
+    log_info "Found Qt $QT_VER ($QT_PREFIX)"
 else
-    log_err "Could not detect Qt 6.8+ installation. Ensure qt6 development packages are installed or pass --qt-prefix <dir>."
-    exit 1
+    SYS_QT_VER="$(detect_system_qt_version || true)"
+    if [[ -n "$SYS_QT_VER" ]] && version_ge "$SYS_QT_VER" "6.8.0"; then
+        QT_VER="$SYS_QT_VER"
+        log_info "Found Qt $QT_VER"
+    elif [[ "$OS_KERNEL" == "Linux" ]]; then
+        MANAGED_QT="$(find_managed_qt_prefix || true)"
+        if [[ -n "$MANAGED_QT" ]]; then
+            QT_PREFIX="$MANAGED_QT"
+            QT_VER="$(detect_qt_version_in_prefix "$QT_PREFIX")"
+            log_info "Found managed Qt $QT_VER ($QT_PREFIX)"
+        else
+            if [[ -n "$SYS_QT_VER" ]]; then
+                log_info "System Qt $SYS_QT_VER is below required 6.8.0; provisioning Qt $QT_VERSION automatically..."
+            fi
+            install_qt_via_aqt_linux
+            if [[ "$DRY_RUN" -eq 1 ]]; then
+                log_info "[dry-run] Qt $QT_VERSION would be installed at $QT_PREFIX"
+            else
+                QT_VER="$(detect_qt_version_in_prefix "$QT_PREFIX")"
+                log_info "Found Qt $QT_VER ($QT_PREFIX)"
+            fi
+        fi
+    elif [[ "$DRY_RUN" -eq 1 ]]; then
+        log_info "[dry-run] Qt 6.8+ would be verified after dependency install"
+    else
+        log_err "Could not detect Qt 6.8+ installation${SYS_QT_VER:+ (found Qt $SYS_QT_VER)}. Install Qt 6.8+ or pass --qt-prefix <dir>."
+        exit 1
+    fi
 fi
 
 # Step 3: Check or build/install libghostty-vt
@@ -749,16 +953,25 @@ else
     if [[ -n "$FOUND_GHOSTTY_VT_PREFIX" && "$FOUND_GHOSTTY_VT_PREFIX" != "$PREFIX" && "$FOUND_GHOSTTY_VT_PREFIX" != "/usr" ]]; then
         RPATH_DIRS="$RPATH_DIRS;$FOUND_GHOSTTY_VT_PREFIX/lib"
     fi
+    if [[ -n "$QT_PREFIX" && "$QT_PREFIX" != "/usr" ]]; then
+        RPATH_DIRS="$RPATH_DIRS;$QT_PREFIX/lib"
+    fi
 fi
 
 export GHOSTTY_VT_PREFIX="${FOUND_GHOSTTY_VT_PREFIX:-${GHOSTTY_VT_PREFIX:-}}"
+
+CMAKE_EXTRA_ARGS=()
+if [[ -n "$QT_PREFIX" && -d "$QT_PREFIX/lib/cmake/Qt6" ]]; then
+    CMAKE_EXTRA_ARGS+=(-DQt6_DIR="$QT_PREFIX/lib/cmake/Qt6")
+fi
 
 log_info "Configuring ghostty-union (CMake Release)..."
 run_cmd cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATHS" \
     -DCMAKE_INSTALL_RPATH="$RPATH_DIRS" \
-    -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON
+    -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON \
+    ${CMAKE_EXTRA_ARGS[@]+"${CMAKE_EXTRA_ARGS[@]}"}
 
 log_info "Building ghostty-union ($NPROC parallel jobs)..."
 run_cmd cmake --build "$BUILD_DIR" -j"$NPROC"
@@ -777,6 +990,13 @@ if [[ "$SKIP_TESTS" -eq 0 ]]; then
                     export DYLD_LIBRARY_PATH="$FOUND_GHOSTTY_VT_PREFIX/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
                 else
                     export LD_LIBRARY_PATH="$FOUND_GHOSTTY_VT_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+                fi
+            fi
+            if [[ -n "$QT_PREFIX" && "$QT_PREFIX" != "/usr" ]]; then
+                if [[ "$OS_KERNEL" == "Darwin" ]]; then
+                    export DYLD_LIBRARY_PATH="$QT_PREFIX/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+                else
+                    export LD_LIBRARY_PATH="$QT_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
                 fi
             fi
             ctest --test-dir "$BUILD_DIR" --output-on-failure
