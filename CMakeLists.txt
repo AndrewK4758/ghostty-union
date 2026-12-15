@@ -87,6 +87,9 @@ add_library(ghostty-union-core STATIC
 target_include_directories(ghostty-union-core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+target_include_directories(ghostty-union-core SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus
+)
 
 target_link_libraries(ghostty-union-core PUBLIC
     Qt6::Core
