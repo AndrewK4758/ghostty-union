@@ -79,6 +79,10 @@ add_library(ghostty-union-core STATIC
     src/TerminalLink.h
     src/KeyMap.cpp
     src/KeyMap.h
+    src/KeybindChord.cpp
+    src/KeybindPresets.cpp
+    src/KeybindRegistry.cpp
+    src/KeybindRegistry.h
     src/Theme.h
     src/UpdateChecker.cpp
     src/UpdateChecker.h
@@ -166,7 +170,19 @@ add_executable(ghostty-union-tests
 target_link_libraries(ghostty-union-tests PRIVATE ghostty-union-core Qt6::Test)
 target_compile_options(ghostty-union-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
+add_executable(ghostty-union-keybinds-tests
+    tests/keybinds_test.cpp
+)
+target_link_libraries(ghostty-union-keybinds-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-keybinds-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
 include(GNUInstallDirs)
+
+add_test(NAME ghostty_union_keybinds_tests COMMAND ghostty-union-keybinds-tests)
+set_tests_properties(ghostty_union_keybinds_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
 
 add_test(NAME ghostty_union_smoke COMMAND ghostty-union-tests)
 if(GHOSTTY_UNION_LINUX)
