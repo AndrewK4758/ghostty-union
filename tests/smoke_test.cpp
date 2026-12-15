@@ -21,6 +21,7 @@
 #include <QHostAddress>
 #include <QImage>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent> // IWYU pragma: keep
 #include <QLabel>
@@ -593,6 +594,86 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(bar.summaryTexts()[0], QStringLiteral("CPU 44% · 61°C"), 3000);
     }
 #endif
+
+    [[maybe_unused]] static void testStatsBarLinuxProcParsers() {
+        // 1. /proc/stat (excludes guest/guest_nice already counted in user/nice)
+        quint64 idle = 0;
+        quint64 total = 0;
+        const QByteArray procStatSample =
+            "cpu  100 20 30 800 50 10 5 5 999 888\n"
+            "cpu0 50 10 15 400 25 5 2 2 0 0\n";
+        QVERIFY(StatsBarWidget::parseLinuxProcStat(procStatSample, idle, total));
+        QCOMPARE(idle, quint64{850});   // idle(800) + iowait(50)
+        QCOMPARE(total, quint64{1020}); // 100+20+30+800+50+10+5+5
+
+        QVERIFY(!StatsBarWidget::parseLinuxProcStat(QByteArray("cpu0 1 2 3 4\n"), idle, total));
+        QVERIFY(!StatsBarWidget::parseLinuxProcStat(QByteArray("cpu 1 2 3\n"), idle, total));
+        QVERIFY(!StatsBarWidget::parseLinuxProcStat(QByteArray("cpu 0 0 0 0\n"), idle, total));
+
+        // 2. /proc/meminfo (MemAvailable preferred, fallback to MemFree+Buffers+Cached)
+        quint64 usedBytes = 0;
+        quint64 totalBytes = 0;
+        const QByteArray meminfoSample =
+            "MemTotal:       16384000 kB\n"
+            "MemFree:         2000000 kB\n"
+            "MemAvailable:    6144000 kB\n"
+            "Buffers:          500000 kB\n"
+            "Cached:          3000000 kB\n";
+        QVERIFY(StatsBarWidget::parseLinuxMeminfo(meminfoSample, usedBytes, totalBytes));
+        QCOMPARE(totalBytes, quint64{16384000} * 1024ULL);
+        QCOMPARE(usedBytes, quint64{10240000} * 1024ULL);
+
+        const QByteArray meminfoFallback =
+            "MemTotal:       8000000 kB\n"
+            "MemFree:        1000000 kB\n"
+            "Buffers:         500000 kB\n"
+            "Cached:         1500000 kB\n";
+        QVERIFY(StatsBarWidget::parseLinuxMeminfo(meminfoFallback, usedBytes, totalBytes));
+        QCOMPARE(totalBytes, quint64{8000000} * 1024ULL);
+        QCOMPARE(usedBytes, quint64{5000000} * 1024ULL);
+
+        QVERIFY(!StatsBarWidget::parseLinuxMeminfo(QByteArray("MemFree: 100 kB\n"), usedBytes, totalBytes));
+
+        // 3. /proc/net/dev (sums physical interfaces, skips loopback/virtual/VPN, handles no space after colon)
+        quint64 rxBytes = 0;
+        quint64 txBytes = 0;
+        const QByteArray netDevSample =
+            "Inter-|   Receive                                                |  Transmit\n"
+            " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+            "    lo: 9999999 100 0 0 0 0 0 0 9999999 100 0 0 0 0 0 0\n"
+            "docker0: 555555 10 0 0 0 0 0 0 555555 10 0 0 0 0 0 0\n"
+            "   wg0: 777777 10 0 0 0 0 0 0 777777 10 0 0 0 0 0 0\n"
+            "enp3s0:123456789012 500 0 0 0 0 0 0 98765432109 400 0 0 0 0 0 0\n"
+            " wlan0: 1000 5 0 0 0 0 0 0 2000 6 0 0 0 0 0 0\n";
+        QVERIFY(StatsBarWidget::parseLinuxProcNetDev(netDevSample, rxBytes, txBytes));
+        QCOMPARE(rxBytes, quint64{123456789012ULL + 1000ULL});
+        QCOMPARE(txBytes, quint64{98765432109ULL + 2000ULL});
+        QVERIFY(!StatsBarWidget::parseLinuxProcNetDev(QByteArray("lo: 1 0 0 0 0 0 0 0 2 0 0 0 0 0 0 0\n"),
+                                                      rxBytes, txBytes));
+
+        // 4. /sys/class/thermal CPU temperature preference + bounds filtering
+        QTemporaryDir tmpThermal;
+        QVERIFY(tmpThermal.isValid());
+        auto writeZone = [&](const QString &name, const QByteArray &type, const QByteArray &temp) {
+            QDir(tmpThermal.path()).mkpath(name);
+            QFile tf(tmpThermal.filePath(name + QStringLiteral("/type")));
+            QVERIFY(tf.open(QIODevice::WriteOnly));
+            tf.write(type);
+            QFile vf(tmpThermal.filePath(name + QStringLiteral("/temp")));
+            QVERIFY(vf.open(QIODevice::WriteOnly));
+            vf.write(temp);
+        };
+        writeZone(QStringLiteral("thermal_zone0"), "acpitz\n", "71000\n");
+        writeZone(QStringLiteral("thermal_zone1"), "x86_pkg_temp\n", "54250\n");
+        writeZone(QStringLiteral("thermal_zone2"), "cpu-bad\n", "999000\n");
+        double tempC = 0.0;
+        QVERIFY(StatsBarWidget::readLinuxCpuTempCelsius(tempC, tmpThermal.path()));
+        QCOMPARE(tempC, 54.25);
+
+        QTemporaryDir emptyThermal;
+        QVERIFY(emptyThermal.isValid());
+        QVERIFY(!StatsBarWidget::readLinuxCpuTempCelsius(tempC, emptyThermal.path()));
+    }
 
     [[maybe_unused]] static void testStatsBarPrivateAndPublicIps() {
         QCOMPARE(StatsBarWidget::parsePublicIpv4Response(QByteArray("203.0.113.42\n")),
@@ -1626,7 +1707,7 @@ private Q_SLOTS:
                  QStringLiteral("'/tmp/a b/c'\\''d.txt'"));
 
 #ifndef Q_OS_WIN
-        // Live shell integration check: cd updates m_pwd via kitty-shell-cwd / OSC 7
+        // Live shell integration check: cd updates liveWorkingDirectory() via OSC 7 or /proc/<pid>/cwd
         QTemporaryDir cdTarget;
         QVERIFY(cdTarget.isValid());
         const QString canonicalTarget = QFileInfo(cdTarget.path()).canonicalFilePath();
@@ -1649,7 +1730,7 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(
             liveTerm->plainTextSnapshot().contains(QLatin1String("__ZSH_CD_DONE__")),
             kLiveShellTimeoutMs);
-        QTRY_COMPARE_WITH_TIMEOUT(liveTerm->currentWorkingDirectory(), canonicalTarget, kLiveShellTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(liveTerm->liveWorkingDirectory(), canonicalTarget, kLiveShellTimeoutMs);
 #endif
     }
 
@@ -2308,6 +2389,15 @@ private Q_SLOTS:
             !term0->title().isEmpty() && term0->plainTextSnapshot().contains(QLatin1Char('>')),
             kLiveShellTimeoutMs);
         QTest::qWait(80);
+#else
+        // Wait for the POSIX shell's initial rc/prompt (e.g. Debian/Ubuntu default .bashrc
+        // PS1 OSC 0 title) to settle before injecting synthetic OSC 2 title changes below.
+        QTest::keyClicks(term0, QStringLiteral("printf '%s%s\\n' __RENAME_ READY__"));
+        QTest::keyClick(term0, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            term0->plainTextSnapshot().contains(QLatin1String("__RENAME_READY__")),
+            kLiveShellTimeoutMs);
+        QTest::qWait(100);
 #endif
 
         auto *renameModal = win.findChild<QWidget *>(QStringLiteral("tabRenameModal"));
