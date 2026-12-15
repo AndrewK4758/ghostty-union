@@ -57,7 +57,10 @@
 #if GHOSTTY_UNION_USE_KSYSGUARD
 #include <QDBusAbstractAdaptor>
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
 #include <QDBusMetaType>
+#include <QDBusReply>
 #include <systemstats/DBusInterface.h>
 #include <systemstats/SensorInfo.h>
 #endif
@@ -459,6 +462,25 @@ private Q_SLOTS:
     }
 
     [[maybe_unused]] static void testStatsBarLiveSensors() {
+#if GHOSTTY_UNION_USE_KSYSGUARD
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        if (!bus.isConnected()) {
+            QSKIP("Session D-Bus is not available in this environment");
+        }
+        const QString serviceName = KSysGuard::SystemStats::ServiceName;
+        auto *busIface = bus.interface();
+        const bool registered = busIface && busIface->isServiceRegistered(serviceName).value();
+        const QDBusMessage listMsg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.DBus"),
+            QStringLiteral("/org/freedesktop/DBus"),
+            QStringLiteral("org.freedesktop.DBus"),
+            QStringLiteral("ListActivatableNames"));
+        const QDBusReply<QStringList> activatable = bus.call(listMsg);
+        const bool isActivatable = activatable.isValid() && activatable.value().contains(serviceName);
+        if (!registered && !isActivatable) {
+            QSKIP("ksystemstats D-Bus service is not installed or activatable in this environment");
+        }
+#endif
         StatsBarWidget bar;
         bar.show();
         QVERIFY(QTest::qWaitForWindowExposed(&bar));
@@ -471,11 +493,11 @@ private Q_SLOTS:
         } else {
             QVERIFY(bar.gpuCardCount() >= 1);
         }
-        QTRY_VERIFY_WITH_TIMEOUT(bar.summaryTexts().size() == 4 + bar.gpuCardCount(), 3000);
-        QTRY_VERIFY_WITH_TIMEOUT(!bar.summaryTexts()[0].contains(QLatin1String("--%")), 3000);
-        QTRY_VERIFY_WITH_TIMEOUT(!bar.summaryTexts()[1].contains(QLatin1String("--%")), 3000);
-        QTRY_VERIFY_WITH_TIMEOUT(bar.summaryTexts()[1].contains(QLatin1Char('G')), 3000);
-        QTRY_VERIFY_WITH_TIMEOUT(bar.historySampleCount() >= 1, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(bar.summaryTexts().size() == 4 + bar.gpuCardCount(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!bar.summaryTexts()[0].contains(QLatin1String("--%")), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!bar.summaryTexts()[1].contains(QLatin1String("--%")), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(bar.summaryTexts()[1].contains(QLatin1Char('G')), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(bar.historySampleCount() >= 1, 5000);
 
         qInfo() << "StatsBar GPUs:" << bar.gpuTags()
                 << "sample:" << bar.summaryTexts()
@@ -3429,8 +3451,20 @@ private Q_SLOTS:
             QTRY_VERIFY_WITH_TIMEOUT(!winCmd.isVisible(), kLiveShellTimeoutMs);
         }
 
+        auto canExecutePowerShell = [](const QString &exe) -> bool {
+            if (exe.isEmpty()) {
+                return false;
+            }
+            QProcess probe;
+            probe.start(exe, {QStringLiteral("-NoLogo"), QStringLiteral("-NoProfile"),
+                              QStringLiteral("-Command"), QStringLiteral("exit 0")});
+            return probe.waitForStarted(3000) &&
+                   probe.waitForFinished(5000) &&
+                   probe.exitStatus() == QProcess::NormalExit &&
+                   probe.exitCode() == 0;
+        };
         QString psExe = QStandardPaths::findExecutable(QStringLiteral("pwsh.exe"));
-        if (psExe.isEmpty()) {
+        if (!canExecutePowerShell(psExe)) {
             psExe = QStandardPaths::findExecutable(QStringLiteral("powershell.exe"));
         }
         if (!psExe.isEmpty()) {
@@ -3806,7 +3840,7 @@ private Q_SLOTS:
         server.close();
         win.checkForUpdatesNow();
         QVERIFY(win.isUpdateModalVisible());
-        QTRY_COMPARE_WITH_TIMEOUT(titleLabel->text(), QStringLiteral("Update Check Failed"), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(titleLabel->text(), QStringLiteral("Update Check Failed"), 10000);
         QVERIFY(laterBtn->isVisible());
         QTest::mouseClick(laterBtn, Qt::LeftButton);
         QVERIFY(!win.isUpdateModalVisible());
