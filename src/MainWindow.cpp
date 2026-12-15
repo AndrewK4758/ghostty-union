@@ -2754,14 +2754,15 @@ void MainWindow::initWindowChrome() {
         "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #272530, stop:1 #1C1B22);"
         "  color: %6;"
         "  border: 1px solid #3F3C37;"
+        "  border-right: none;"
         "  border-top-left-radius: 7px;"
         "  border-bottom-left-radius: 7px;"
         "  border-top-right-radius: 0px;"
         "  border-bottom-right-radius: 0px;"
         "  font-size: 15px;"
         "  font-weight: 700;"
-        "  margin: 3px 0px 3px 4px;"
-        "  padding: 0px 8px;"
+        "  margin: 0px;"
+        "  padding: 0px;"
         "}"
         "QToolButton#newTabButton:hover {"
         "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #35323F, stop:1 #26242E);"
@@ -2775,15 +2776,14 @@ void MainWindow::initWindowChrome() {
         "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #272530, stop:1 #1C1B22);"
         "  color: %6;"
         "  border: 1px solid #3F3C37;"
-        "  border-left: none;"
         "  border-top-left-radius: 0px;"
         "  border-bottom-left-radius: 0px;"
         "  border-top-right-radius: 7px;"
         "  border-bottom-right-radius: 7px;"
-        "  font-size: 11px;"
+        "  font-size: 13px;"
         "  font-weight: 700;"
-        "  margin: 3px 6px 3px 0px;"
-        "  padding: 0px 6px;"
+        "  margin: 0px;"
+        "  padding: 0px;"
         "}"
         "QToolButton#shellProfileMenuButton:hover {"
         "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #35323F, stop:1 #26242E);"
@@ -2803,13 +2803,17 @@ void MainWindow::initWindowChrome() {
 
     auto *cornerWrap = new QWidget(m_tabs);
     cornerWrap->setObjectName(QStringLiteral("tabBarCornerWidget"));
+    cornerWrap->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
     auto *cornerLayout = new QHBoxLayout(cornerWrap);
-    cornerLayout->setContentsMargins(0, 0, 0, 0);
+    cornerLayout->setContentsMargins(4, 3, 6, 3);
     cornerLayout->setSpacing(0);
 
     m_newTabButton = new QToolButton(cornerWrap);
     m_newTabButton->setObjectName(QStringLiteral("newTabButton"));
     m_newTabButton->setText(QStringLiteral("+"));
+    m_newTabButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    m_newTabButton->setFixedWidth(28);
+    m_newTabButton->setMinimumHeight(27);
     m_newTabButton->setAutoRaise(false);
     m_newTabButton->setCursor(Qt::PointingHandCursor);
     m_newTabButton->setFocusPolicy(Qt::NoFocus);
@@ -2822,7 +2826,10 @@ void MainWindow::initWindowChrome() {
     m_shellProfileButton = new QToolButton(cornerWrap);
     m_shellProfileButton->setObjectName(QStringLiteral("shellProfileMenuButton"));
     m_shellProfileButton->setText(QStringLiteral("\u25BE"));
-    m_shellProfileButton->setToolTip(QStringLiteral("New Tab With Shell Profile…"));
+    m_shellProfileButton->setToolTip(QStringLiteral("Shell Profiles (New Tab / Switch Pane Shell)…"));
+    m_shellProfileButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    m_shellProfileButton->setFixedWidth(28);
+    m_shellProfileButton->setMinimumHeight(27);
     m_shellProfileButton->setAutoRaise(false);
     m_shellProfileButton->setCursor(Qt::PointingHandCursor);
     m_shellProfileButton->setFocusPolicy(Qt::NoFocus);
@@ -3124,6 +3131,39 @@ void MainWindow::showShellProfileMenu() {
 
     if (!catalog.visibleProfiles.isEmpty()) {
         menu->addSeparator();
+        if (QPointer<TerminalTabPane> activePane = currentPane()) {
+            const auto activeProf = activePane->activeShellProfile();
+            const QColor cyanCol(QStringLiteral("#38BDF8"));
+            QMenu *switchPaneMenu = menu->addMenu(
+                GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Palette, cyanCol),
+                QStringLiteral("Switch Current Pane Shell"));
+            switchPaneMenu->setObjectName(QStringLiteral("dropdownSwitchPaneShellMenu"));
+            GhosttyUnionTheme::styleSolarForgeMenu(switchPaneMenu);
+            auto *switchGroup = new QActionGroup(switchPaneMenu);
+            switchGroup->setExclusive(true);
+            for (const GhosttyUnionShell::ShellProfile &prof : catalog.visibleProfiles) {
+                QAction *swAct = switchPaneMenu->addAction(prof.displayName);
+                swAct->setCheckable(true);
+                swAct->setChecked(activeProf.has_value() &&
+                                  prof.id.compare(activeProf->id, Qt::CaseInsensitive) == 0);
+                swAct->setData(prof.id);
+                switchGroup->addAction(swAct);
+                connect(swAct, &QAction::triggered, this, [activePane, prof]() {
+                    if (!activePane) {
+                        return;
+                    }
+                    if (const auto cur = activePane->activeShellProfile();
+                        cur.has_value() &&
+                        cur->id.compare(prof.id, Qt::CaseInsensitive) == 0 &&
+                        cur->program == prof.program &&
+                        cur->args == prof.args) {
+                        return;
+                    }
+                    activePane->switchActiveShellProfile(prof);
+                    activePane->focusActive();
+                });
+            }
+        }
         QMenu *defaultMenu = menu->addMenu(
             GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Palette, goldCol),
             QStringLiteral("Set Default Profile"));
@@ -3259,6 +3299,37 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
             act->setData(prof.id);
             connect(act, &QAction::triggered, this, [this, prof]() {
                 addNewTab(QString(), prof);
+            });
+        }
+
+        const auto activeProf = targetPane->activeShellProfile();
+        QMenu *switchTabShellMenu = menu->addMenu(
+            GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Palette, cyanCol),
+            QStringLiteral("Switch Active Pane Shell"));
+        switchTabShellMenu->setObjectName(QStringLiteral("switchTabShellMenu"));
+        GhosttyUnionTheme::styleSolarForgeMenu(switchTabShellMenu);
+        auto *switchGroup = new QActionGroup(switchTabShellMenu);
+        switchGroup->setExclusive(true);
+        for (const GhosttyUnionShell::ShellProfile &prof : shellCatalog.visibleProfiles) {
+            QAction *act = switchTabShellMenu->addAction(prof.displayName);
+            act->setCheckable(true);
+            act->setChecked(activeProf.has_value() &&
+                            prof.id.compare(activeProf->id, Qt::CaseInsensitive) == 0);
+            act->setData(prof.id);
+            switchGroup->addAction(act);
+            connect(act, &QAction::triggered, this, [targetPane, prof]() {
+                if (!targetPane) {
+                    return;
+                }
+                if (const auto cur = targetPane->activeShellProfile();
+                    cur.has_value() &&
+                    cur->id.compare(prof.id, Qt::CaseInsensitive) == 0 &&
+                    cur->program == prof.program &&
+                    cur->args == prof.args) {
+                    return;
+                }
+                targetPane->switchActiveShellProfile(prof);
+                targetPane->focusActive();
             });
         }
     }

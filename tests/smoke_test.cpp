@@ -4310,10 +4310,16 @@ private Q_SLOTS:
         auto *dropA = winA.findChild<QToolButton *>(QStringLiteral("shellProfileMenuButton"));
         auto *plusB = winB.findChild<QToolButton *>(QStringLiteral("newTabButton"));
         QVERIFY(plusA && dropA && plusB);
+        // Dropdown button matches "+" new tab button dimensions and vertical alignment with the tab bar
+        QCOMPARE(dropA->size(), plusA->size());
+        QCOMPARE(dropA->geometry().top(), plusA->geometry().top());
+        QVERIFY(dropA->height() >= 27);
 
         // Initial tab fallback title reflects shProf rather than hardcoded "zsh"
         auto *tabsA = winA.findChild<QTabWidget *>();
         QVERIFY(tabsA != nullptr);
+        QVERIFY(std::abs(plusA->mapTo(&winA, QPoint(0, 0)).y() -
+                         tabsA->tabBar()->mapTo(&winA, QPoint(0, 3)).y()) <= 1);
         auto *pane0 = qobject_cast<TerminalTabPane *>(tabsA->widget(0));
         QVERIFY(pane0 && pane0->activeTerminal());
         QCOMPARE(pane0->activeTerminal()->shellProfile().id, shProf.id);
@@ -4351,18 +4357,116 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(secondTerm->plainTextSnapshot().contains(QLatin1String("__MIXED_SECOND_OK__")),
                                  kLiveShellTimeoutMs);
 
-        // Terminal context menu exposes Split Right With Shell and Split Down With Shell submenus
+        // Pick a discovered profile distinct from secondProf (or register an isolated custom sh profile
+        // in the temp profiles.json on minimal hosts where /bin/sh is symlinked to bash and no other shell exists).
+        ShellProfile switchTargetProf;
+        for (const ShellProfile &cand : discoverProfiles().visibleProfiles) {
+            if (cand.id.compare(secondProf.id, Qt::CaseInsensitive) != 0) {
+                switchTargetProf = cand;
+                break;
+            }
+        }
+        if (!switchTargetProf.isValid()) {
+            QFile pf(profilesPath);
+            QVERIFY(pf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            pf.write(QJsonDocument(QJsonObject{
+                         {QStringLiteral("profiles"),
+                          QJsonArray{QJsonObject{
+                              {QStringLiteral("id"), QStringLiteral("custom-alt-sh")},
+                              {QStringLiteral("name"), QStringLiteral("Alt POSIX Shell")},
+                              {QStringLiteral("program"), shExe},
+                          }}},
+                     })
+                         .toJson(QJsonDocument::Compact));
+            pf.close();
+            for (const ShellProfile &cand : discoverProfiles().visibleProfiles) {
+                if (cand.id == QLatin1String("custom-alt-sh")) {
+                    switchTargetProf = cand;
+                    break;
+                }
+            }
+        }
+        QVERIFY(switchTargetProf.isValid());
+        QVERIFY(switchTargetProf.id.compare(secondProf.id, Qt::CaseInsensitive) != 0);
+
+        // Terminal context menu exposes Switch Pane Shell, Split Right With Shell, and Split Down With Shell
         QTest::mouseClick(secondTerm, Qt::RightButton, Qt::NoModifier, QPoint(24, 24));
         QMenu *termCtxMenu = nullptr;
         QTRY_VERIFY_WITH_TIMEOUT(
             (termCtxMenu = secondTerm->findChild<QMenu *>(QStringLiteral("terminalContextMenu"))) != nullptr &&
                 termCtxMenu->isVisible(),
             2000);
+        auto *switchPaneMenu = termCtxMenu->findChild<QMenu *>(QStringLiteral("switchShellMenu"));
+        QVERIFY(switchPaneMenu != nullptr);
         QVERIFY(termCtxMenu->findChild<QMenu *>(QStringLiteral("splitRightWithShellMenu")) != nullptr);
         QVERIFY(termCtxMenu->findChild<QMenu *>(QStringLiteral("splitDownWithShellMenu")) != nullptr);
-        termCtxMenu->close();
 
-        // Tab context menu exposes New Tab With Shell and Duplicate Tab preserves active shell profile
+        // Switch ONLY secondTerm in place from secondProf -> switchTargetProf without disturbing sibling shTerm0
+        const QString prevPaneId = secondTerm->paneId();
+        QAction *switchTargetAct = nullptr;
+        for (QAction *a : switchPaneMenu->actions()) {
+            if (a->data().toString().compare(switchTargetProf.id, Qt::CaseInsensitive) == 0) {
+                switchTargetAct = a;
+                break;
+            }
+        }
+        QVERIFY(switchTargetAct != nullptr);
+        switchTargetAct->trigger();
+        termCtxMenu->close();
+        QCOMPARE(secondTerm->shellProfile().id, switchTargetProf.id);
+        QVERIFY(secondTerm->paneId() != prevPaneId);
+        QCOMPARE(pane0->terminalCount(), 3);
+        QCOMPARE(shTerm0->shellProfile().id, shProf.id);
+
+        // Verify switched pane executes live commands in the new shell while sibling remains alive
+        winA.activateWindow();
+        QApplication::processEvents();
+        QTest::mouseClick(secondTerm, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
+        secondTerm->setFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(secondTerm->hasFocus(), 2000);
+        QTest::keyClicks(secondTerm, QStringLiteral("echo __SWITCHED_PANE_OK__"));
+        QTest::keyClick(secondTerm, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(secondTerm->plainTextSnapshot().contains(QLatin1String("__SWITCHED_PANE_OK__")),
+                                 kLiveShellTimeoutMs);
+
+        winA.activateWindow();
+        QApplication::processEvents();
+        QTest::mouseClick(shTerm0, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
+        shTerm0->setFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(shTerm0->hasFocus(), 2000);
+        QTest::keyClicks(shTerm0, QStringLiteral("echo __SIBLING_ALIVE_OK__"));
+        QTest::keyClick(shTerm0, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(shTerm0->plainTextSnapshot().contains(QLatin1String("__SIBLING_ALIVE_OK__")),
+                                 kLiveShellTimeoutMs);
+
+        // Focus secondTerm again and switch it back to secondProf via the tab-bar dropdown's Switch Current Pane Shell menu
+        QTest::mouseClick(secondTerm, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
+        secondTerm->setFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(pane0->activeTerminal() == secondTerm, 2000);
+        QTest::mouseClick(dropA, Qt::LeftButton);
+        QMenu *switchDropdown = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (switchDropdown = winA.findChild<QMenu *>(QStringLiteral("shellProfileMenu"))) != nullptr &&
+                switchDropdown->isVisible(),
+            2000);
+        auto *dropSwitchSub = switchDropdown->findChild<QMenu *>(QStringLiteral("dropdownSwitchPaneShellMenu"));
+        QVERIFY(dropSwitchSub != nullptr);
+        QAction *switchBackAct = nullptr;
+        for (QAction *a : dropSwitchSub->actions()) {
+            if (a->data().toString().compare(secondProf.id, Qt::CaseInsensitive) == 0) {
+                switchBackAct = a;
+                break;
+            }
+        }
+        QVERIFY(switchBackAct != nullptr);
+        switchBackAct->trigger();
+        switchDropdown->close();
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(secondTerm->shellProfile().id, secondProf.id);
+        QCOMPARE(shTerm0->shellProfile().id, shProf.id);
+
+        // Tab context menu exposes New Tab With Shell, Switch Active Pane Shell, and Duplicate Tab
         QTabBar *tabBarA = tabsA->tabBar();
         QVERIFY(tabBarA != nullptr);
         const QPoint tab0Center = tabBarA->tabRect(0).center();
@@ -4374,6 +4478,7 @@ private Q_SLOTS:
                 tabCtxMenu->isVisible(),
             2000);
         QVERIFY(tabCtxMenu->findChild<QMenu *>(QStringLiteral("newTabWithShellMenu")) != nullptr);
+        QVERIFY(tabCtxMenu->findChild<QMenu *>(QStringLiteral("switchTabShellMenu")) != nullptr);
         QAction *dupAct = nullptr;
         for (QAction *a : tabCtxMenu->actions()) {
             if (a->text() == QLatin1String("Duplicate Tab")) {
@@ -4384,6 +4489,8 @@ private Q_SLOTS:
         QVERIFY(dupAct != nullptr);
         dupAct->trigger();
         tabCtxMenu->close();
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCOMPARE(tabsA->count(), 2);
         auto *dupPane = qobject_cast<TerminalTabPane *>(tabsA->widget(1));
         QVERIFY(dupPane && dupPane->activeTerminal());

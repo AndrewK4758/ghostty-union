@@ -53,6 +53,7 @@ public:
 
     [[nodiscard]] TerminalWidget *activeTerminal() const { return m_active; }
     [[nodiscard]] std::optional<GhosttyUnionShell::ShellProfile> activeShellProfile() const;
+    bool switchActiveShellProfile(const GhosttyUnionShell::ShellProfile &profile);
     [[nodiscard]] int terminalCount() const;
     [[nodiscard]] QSet<QString> livePaneIds() const;
     void setPreserveHistoryOnDestroy(bool preserve);

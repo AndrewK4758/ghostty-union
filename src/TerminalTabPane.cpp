@@ -580,6 +580,15 @@ std::optional<GhosttyUnionShell::ShellProfile> TerminalTabPane::activeShellProfi
     return m_active->shellProfile();
 }
 
+bool TerminalTabPane::switchActiveShellProfile(const GhosttyUnionShell::ShellProfile &profile) {
+    if (!m_active) {
+        return false;
+    }
+    const bool ok = m_active->switchShellProfile(profile);
+    Q_EMIT titleChanged(title());
+    return ok;
+}
+
 void TerminalTabPane::setCustomTitle(const QString &name) {
     const QString cleaned = name.trimmed();
     if (m_customTitle == cleaned) {

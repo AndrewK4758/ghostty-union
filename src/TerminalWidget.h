@@ -56,6 +56,7 @@ public:
 
     [[nodiscard]] const GhosttyUnionShell::ShellProfile &shellProfile() const { return m_shellProfile; }
     [[nodiscard]] GhosttyUnionShell::CwdPolicy cwdPolicy() const { return m_cwdPolicy; }
+    bool switchShellProfile(const GhosttyUnionShell::ShellProfile &profile);
     [[nodiscard]] QString paneId() const { return m_paneId; }
     [[nodiscard]] QString historyFilePath() const;
     void setPreserveHistoryOnDestroy(bool preserve) { m_preserveHistoryOnDestroy = preserve; }
@@ -108,6 +109,7 @@ public:
 Q_SIGNALS:
     void titleChanged(const QString &title);
     void pwdChanged(const QString &pwd);
+    void shellProfileChanged(const GhosttyUnionShell::ShellProfile &profile);
     void focused(TerminalWidget *self);
     void exited(TerminalWidget *self, int exitCode);
     void splitRequested(Qt::Orientation orientation);
@@ -220,11 +222,12 @@ private:
     bool initGhostty();
     void destroyGhostty();
     [[nodiscard]] bool hasActivePty() const;
+    void stopPty();
     bool spawnShell(const QString &workingDirectory);
     void ensureShellSpawned();
 #ifdef Q_OS_WIN
-    void onWindowsPtyData(const QByteArray &data);
-    void onWindowsPtyExited(int exitCode);
+    void onWindowsPtyData(uint64_t generation, const QByteArray &data);
+    void onWindowsPtyExited(uint64_t generation, int exitCode);
 #endif
     void updateFontMetrics();
     void resizeTerminalToWidget();
@@ -325,6 +328,7 @@ private:
     pid_t m_childPid = -1;
     QSocketNotifier *m_ptyNotifier = nullptr;
 #endif
+    uint64_t m_ptyGeneration = 0;
     bool m_exitedEmitted = false;
     bool m_startShellPending = false;
     QString m_paneId;

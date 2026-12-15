@@ -1275,7 +1275,8 @@ TerminalWidget::TerminalWidget(const QString &workingDirectory,
     refreshMouseCursor();
 }
 
-TerminalWidget::~TerminalWidget() {
+void TerminalWidget::stopPty() {
+    ++m_ptyGeneration;
 #ifdef Q_OS_WIN
     m_ptyStopRequested.store(true, std::memory_order_release);
     if (m_ptyStopEvent) {
@@ -1331,19 +1332,86 @@ TerminalWidget::~TerminalWidget() {
         m_ptyMasterFd = -1;
     }
     if (m_childPid > 0) {
+        ::kill(-m_childPid, SIGHUP);
         ::kill(m_childPid, SIGHUP);
         int status = 0;
-        for (int i = 0; i < 100 && ::waitpid(m_childPid, &status, WNOHANG) == 0; ++i) {
+        bool reaped = false;
+        for (int i = 0; i < 100; ++i) {
+            const pid_t w = ::waitpid(m_childPid, &status, WNOHANG);
+            if (w > 0 || (w < 0 && errno != EINTR)) {
+                reaped = true;
+                break;
+            }
             ::usleep(1500);
+        }
+        if (!reaped) {
+            ::kill(-m_childPid, SIGKILL);
+            ::kill(m_childPid, SIGKILL);
+            while (::waitpid(m_childPid, &status, 0) < 0 && errno == EINTR) {
+            }
         }
         m_childPid = -1;
     }
 #endif
+}
+
+TerminalWidget::~TerminalWidget() {
+    stopPty();
     if (m_historyFileCreated && !m_preserveHistoryOnDestroy && !m_paneId.isEmpty() &&
         !GhosttyUnionSession::savedSessionPaneIds().contains(m_paneId)) {
         GhosttyUnionHistory::removePaneHistory(m_paneId);
     }
     destroyGhostty();
+}
+
+bool TerminalWidget::switchShellProfile(const GhosttyUnionShell::ShellProfile &profile) {
+    if (!profile.isValid() || !m_terminal) {
+        return false;
+    }
+
+    const QString prevLiveCwd = liveWorkingDirectory();
+    const GhosttyUnionShell::ShellKind prevKind = m_shellProfile.kind;
+    const QString newCwd = GhosttyUnionShell::resolveInitialCwd(
+        profile, QString(), prevLiveCwd, prevKind);
+
+    stopPty();
+
+    if (m_historyFileCreated && !m_preserveHistoryOnDestroy && !m_paneId.isEmpty() &&
+        !GhosttyUnionSession::savedSessionPaneIds().contains(m_paneId)) {
+        GhosttyUnionHistory::removePaneHistory(m_paneId);
+    }
+    m_paneId = GhosttyUnionHistory::generatePaneId();
+    m_historyFileCreated = false;
+
+    m_shellProfile = profile;
+    m_cwdPolicy = GhosttyUnionShell::cwdPolicyForProfile(m_shellProfile);
+    m_pwd = newCwd;
+    m_hasOsc7Pwd = false;
+    m_exitedEmitted = false;
+    m_startShellPending = false;
+
+    resetTerminal();
+    m_title = m_shellProfile.fallbackTitle();
+    Q_EMIT titleChanged(m_title);
+    Q_EMIT shellProfileChanged(m_shellProfile);
+
+    resizeTerminalToWidget();
+    if (!spawnShell(m_pwd)) {
+        QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION "
+                               "event_name=shell.spawn.failed id="
+                            << m_shellProfile.id << " program=" << m_shellProfile.program << "\n";
+        if (!m_exitedEmitted) {
+            m_exitedEmitted = true;
+            const QPointer<TerminalWidget> guard(this);
+            QTimer::singleShot(0, this, [guard]() {
+                if (guard) {
+                    Q_EMIT guard->exited(guard.data(), 127);
+                }
+            });
+        }
+        return false;
+    }
+    return true;
 }
 
 QString TerminalWidget::historyFilePath() const {
@@ -1747,9 +1815,10 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
     m_ptyDrainStop.store(false);
 
     const QPointer<TerminalWidget> guard(this);
+    const uint64_t ptyGen = m_ptyGeneration;
     HANDLE outReadHandle = ptyOutRead;
     HANDLE childProcHandle = pi.hProcess;
-    m_ptyReadThread = std::thread([this, guard, outReadHandle, childProcHandle]() {
+    m_ptyReadThread = std::thread([this, guard, ptyGen, outReadHandle, childProcHandle]() {
         char buf[32768];
         DWORD bytesRead = 0;
         while (!m_ptyDrainStop.load(std::memory_order_acquire)) {
@@ -1762,9 +1831,9 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
             QByteArray chunk(buf, static_cast<qsizetype>(bytesRead));
             QMetaObject::invokeMethod(
                 this,
-                [guard, chunk = std::move(chunk)]() {
+                [guard, ptyGen, chunk = std::move(chunk)]() {
                     if (guard) {
-                        guard->onWindowsPtyData(chunk);
+                        guard->onWindowsPtyData(ptyGen, chunk);
                     }
                 },
                 Qt::QueuedConnection);
@@ -1775,16 +1844,16 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
             ::GetExitCodeProcess(childProcHandle, &exitCode);
             QMetaObject::invokeMethod(
                 this,
-                [guard, code = static_cast<int>(exitCode)]() {
+                [guard, ptyGen, code = static_cast<int>(exitCode)]() {
                     if (guard) {
-                        guard->onWindowsPtyExited(code);
+                        guard->onWindowsPtyExited(ptyGen, code);
                     }
                 },
                 Qt::QueuedConnection);
         }
     });
     // ConPTY keeps ptyOutWrite open until ClosePseudoConsole, so watch hProcess directly for shell exit.
-    m_ptyWaitThread = std::thread([this, guard, childProcHandle, stopEvent]() {
+    m_ptyWaitThread = std::thread([this, guard, ptyGen, childProcHandle, stopEvent]() {
         HANDLE waitHandles[2] = {childProcHandle, stopEvent};
         const DWORD waitRes = ::WaitForMultipleObjects(2, waitHandles, FALSE, INFINITE);
         if (waitRes == WAIT_OBJECT_0 && !m_ptyStopRequested.load(std::memory_order_acquire)) {
@@ -1792,9 +1861,9 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
             ::GetExitCodeProcess(childProcHandle, &exitCode);
             QMetaObject::invokeMethod(
                 this,
-                [guard, code = static_cast<int>(exitCode)]() {
+                [guard, ptyGen, code = static_cast<int>(exitCode)]() {
                     if (guard) {
-                        guard->onWindowsPtyExited(code);
+                        guard->onWindowsPtyExited(ptyGen, code);
                     }
                 },
                 Qt::QueuedConnection);
@@ -1950,8 +2019,8 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
 }
 
 #ifdef Q_OS_WIN
-void TerminalWidget::onWindowsPtyData(const QByteArray &data) {
-    if (!m_terminal || data.isEmpty()) {
+void TerminalWidget::onWindowsPtyData(uint64_t generation, const QByteArray &data) {
+    if (generation != m_ptyGeneration || !m_terminal || data.isEmpty()) {
         return;
     }
     feedVtStream(reinterpret_cast<const uint8_t *>(data.constData()), static_cast<size_t>(data.size()));
@@ -1962,7 +2031,10 @@ void TerminalWidget::onWindowsPtyData(const QByteArray &data) {
     update();
 }
 
-void TerminalWidget::onWindowsPtyExited(int exitCode) {
+void TerminalWidget::onWindowsPtyExited(uint64_t generation, int exitCode) {
+    if (generation != m_ptyGeneration) {
+        return;
+    }
     if (!m_exitedEmitted) {
         m_exitedEmitted = true;
         Q_EMIT exited(this, exitCode);
@@ -3649,6 +3721,30 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
 
     const auto shellCatalog = GhosttyUnionShell::discoverProfiles();
     if (!shellCatalog.visibleProfiles.isEmpty()) {
+        QMenu *switchShellMenu = menu->addMenu(
+            GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::NewTab, goldCol),
+            QStringLiteral("Switch Pane Shell"));
+        switchShellMenu->setObjectName(QStringLiteral("switchShellMenu"));
+        GhosttyUnionTheme::styleSolarForgeMenu(switchShellMenu);
+        auto *switchGroup = new QActionGroup(switchShellMenu);
+        switchGroup->setExclusive(true);
+        for (const GhosttyUnionShell::ShellProfile &prof : shellCatalog.visibleProfiles) {
+            QAction *act = switchShellMenu->addAction(prof.displayName);
+            act->setCheckable(true);
+            act->setChecked(prof.id.compare(m_shellProfile.id, Qt::CaseInsensitive) == 0);
+            act->setData(prof.id);
+            switchGroup->addAction(act);
+            connect(act, &QAction::triggered, this, [this, prof]() {
+                if (m_shellProfile.id.compare(prof.id, Qt::CaseInsensitive) == 0 &&
+                    m_shellProfile.program == prof.program &&
+                    m_shellProfile.args == prof.args) {
+                    return;
+                }
+                switchShellProfile(prof);
+                setFocus();
+            });
+        }
+
         auto addSplitShellMenu = [&](const QString &title,
                                      const QString &objName,
                                      GhosttyUnionTheme::MenuIcon icon,
