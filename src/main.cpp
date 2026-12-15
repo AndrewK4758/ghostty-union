@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 #include "PaneHistory.h"
 #include "SessionState.h"
+#include "ShellProfile.h"
 #include "Theme.h"
 
 #include <QApplication>
@@ -122,12 +123,20 @@ int main(int argc, char *argv[]) {
     const QCommandLineOption themeOpt(QStringList{QStringLiteral("theme"), QStringLiteral("t")},
                               QStringLiteral("Terminal color theme (solar-forge, ollie)"),
                               QStringLiteral("name"));
+    const QCommandLineOption profileOpt(QStringLiteral("profile"),
+                              QStringLiteral("Shell profile ID or name to launch (e.g. zsh, pwsh, wsl:Ubuntu)"),
+                              QStringLiteral("profile"));
+    const QCommandLineOption shellOpt(QStringLiteral("shell"),
+                              QStringLiteral("Explicit shell executable or command to launch"),
+                              QStringLiteral("command"));
     const QCommandLineOption noRestoreOpt(QStringLiteral("no-restore"),
                               QStringLiteral("Start fresh without restoring the saved session layout"));
     const QCommandLineOption noUpdateCheckOpt(QStringLiteral("no-update-check"),
                               QStringLiteral("Skip the startup check for newer Ghostty Union releases"));
     parser.addOption(cwdOpt);
     parser.addOption(themeOpt);
+    parser.addOption(profileOpt);
+    parser.addOption(shellOpt);
     parser.addOption(noRestoreOpt);
     parser.addOption(noUpdateCheckOpt);
     parser.process(app);
@@ -150,7 +159,16 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    if (!parser.isSet(cwdOpt) && !parser.isSet(noRestoreOpt)) {
+    const GhosttyUnionShell::CliProfileResult cliProfile =
+        GhosttyUnionShell::resolveCliProfile(
+            parser.value(profileOpt),
+            parser.value(shellOpt),
+            GhosttyUnionShell::discoverProfiles());
+    for (const QString &warn : cliProfile.warnings) {
+        QTextStream(stderr) << warn << "\n";
+    }
+
+    if (!parser.isSet(cwdOpt) && !parser.isSet(noRestoreOpt) && !cliProfile.bypassSessionRestore) {
         if (const auto savedSession = GhosttyUnionSession::loadFromFile(); savedSession && savedSession->isValid()) {
             MainWindow *primaryWin = nullptr;
             for (const GhosttyUnionSession::SessionWindowState &winState : savedSession->windows) {
@@ -173,7 +191,7 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    MainWindow win(parser.value(cwdOpt), nullptr, themeOverride);
+    MainWindow win(parser.value(cwdOpt), nullptr, themeOverride, cliProfile.profile);
     win.setWindowIcon(appIcon);
     win.show();
     if (!parser.isSet(noUpdateCheckOpt)) {

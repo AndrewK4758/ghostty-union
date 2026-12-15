@@ -446,10 +446,20 @@ bool ResolvedLink::sameDestination(const ResolvedLink &other) const {
            isLocalFile == other.isLocalFile;
 }
 
-QString parseOsc7Pwd(const QString &raw, const QString &localHostName) {
+QString parseOsc7Pwd(const QString &raw, const QString &localHostName, bool allowAnyHost) {
     if (raw.isEmpty() || hasControlChars(raw)) {
         return {};
     }
+    auto hostAllowed = [&](const QString &host) -> bool {
+        if (hasControlChars(host)) {
+            return false;
+        }
+        if (allowAnyHost) {
+            return !host.contains(QLatin1Char(' ')) && !host.contains(QLatin1Char('/')) &&
+                   !host.contains(QLatin1Char('\\'));
+        }
+        return isLocalHost(host, localHostName);
+    };
     if (raw.startsWith(QStringLiteral("kitty-shell-cwd://"))) {
         const QString rest = raw.mid(18);
         const qsizetype slashIdx = rest.indexOf(QLatin1Char('/'));
@@ -458,7 +468,10 @@ QString parseOsc7Pwd(const QString &raw, const QString &localHostName) {
         }
         const QString host = rest.left(slashIdx);
         const QString path = normalizeFileUriPath(rest.mid(slashIdx));
-        return isLocalHost(host, localHostName) ? path : QString();
+        if (hasControlChars(path)) {
+            return {};
+        }
+        return hostAllowed(host) ? path : QString();
     }
     if (raw.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
         const QString rest = raw.mid(7);
@@ -468,8 +481,11 @@ QString parseOsc7Pwd(const QString &raw, const QString &localHostName) {
         }
         const QString host = QUrl::fromPercentEncoding(rest.left(slashIdx).toUtf8());
         const QString path = normalizeFileUriPath(QUrl::fromPercentEncoding(rest.mid(slashIdx).toUtf8()));
+        if (hasControlChars(path)) {
+            return {};
+        }
         const bool validPath = path.startsWith(QLatin1Char('/')) || isWindowsDrivePath(path);
-        return (isLocalHost(host, localHostName) && validPath) ? path : QString();
+        return (hostAllowed(host) && validPath) ? path : QString();
     }
     if (raw.startsWith(QLatin1Char('/')) || isWindowsDrivePath(raw)) {
         return raw;

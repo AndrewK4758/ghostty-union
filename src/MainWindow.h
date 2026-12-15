@@ -6,12 +6,14 @@
 #include <optional>
 
 #include "SessionState.h"
+#include "ShellProfile.h"
 #include "TerminalWidget.h"
 #include "Theme.h"
 #include "UpdateChecker.h"
 
 class QCloseEvent;
 class QTabWidget;
+class QToolButton;
 class StatsBarWidget;
 class TerminalTabPane;
 
@@ -23,9 +25,11 @@ class MainWindow final : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit MainWindow(const QString &initialCwd = {},
-                        QWidget *parent = nullptr,
-                        std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride = std::nullopt);
+    explicit MainWindow(
+        const QString &initialCwd = {},
+        QWidget *parent = nullptr,
+        std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride = std::nullopt,
+        const std::optional<GhosttyUnionShell::ShellProfile> &initialProfile = std::nullopt);
     explicit MainWindow(const GhosttyUnionSession::SessionWindowState &sessionState,
                         QWidget *parent = nullptr,
                         std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride = std::nullopt);
@@ -33,6 +37,9 @@ public:
 
     void setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool persist = true);
     [[nodiscard]] GhosttyUnionTheme::TerminalThemeId terminalTheme() const { return m_themeId; }
+    void refreshDefaultProfileUi();
+    void addNewTab(const QString &cwd = {},
+                   const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile = std::nullopt);
 
     [[nodiscard]] GhosttyUnionSession::SessionWindowState captureSessionState() const;
     bool saveSessionLayout(bool includeAllWindows, const QString &filePath = {}) const;
@@ -64,7 +71,7 @@ private:
     [[nodiscard]] bool isTabRenameModalVisible() const;
     [[nodiscard]] bool isSessionSaveModalVisible() const;
     [[nodiscard]] bool isAnyModalVisible() const;
-    void addNewTab(const QString &cwd = {});
+    void showShellProfileMenu();
     void adoptTerminalInNewTab(TerminalWidget *term);
     void wirePaneSignals(TerminalTabPane *pane);
     void recordTabVisit(TerminalTabPane *pane);
@@ -87,6 +94,8 @@ private:
 
     StatsBarWidget *m_statsBar = nullptr;
     QTabWidget *m_tabs = nullptr;
+    QToolButton *m_newTabButton = nullptr;
+    QToolButton *m_shellProfileButton = nullptr;
     QList<QPointer<TerminalTabPane>> m_tabHistory;
     TabCloseModalOverlay *m_closeModal = nullptr;
     TabRenameModalOverlay *m_renameModal = nullptr;

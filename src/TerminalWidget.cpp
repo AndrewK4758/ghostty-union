@@ -38,6 +38,8 @@
 #include <QPushButton>
 #include <QSocketNotifier>
 #include <QStandardPaths>
+#include <QSysInfo>
+#include <QTextStream>
 #include <QTransform>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
@@ -1210,11 +1212,21 @@ Qt::CursorShape mapGhosttyMouseShape(GhosttyMouseShape shape) {
 TerminalWidget::TerminalWidget(const QString &workingDirectory,
                                QWidget *parent,
                                bool startShell,
-                               const QString &paneId)
+                               const QString &paneId,
+                               const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile)
     : QWidget(parent)
     , m_startShellPending(startShell)
     , m_paneId(GhosttyUnionHistory::isValidPaneId(paneId) ? paneId : GhosttyUnionHistory::generatePaneId())
-    , m_pwd(workingDirectory.isEmpty() ? QDir::homePath() : workingDirectory) {
+    , m_shellProfile((shellProfile.has_value() && shellProfile->isValid())
+                         ? *shellProfile
+                         : GhosttyUnionShell::resolveDefaultProfile(GhosttyUnionShell::discoverProfiles()))
+    , m_cwdPolicy(GhosttyUnionShell::cwdPolicyForProfile(m_shellProfile)) {
+    m_title = m_shellProfile.fallbackTitle();
+    if (m_shellProfile.kind == GhosttyUnionShell::ShellKind::WindowsWsl) {
+        m_pwd = workingDirectory.trimmed();
+    } else {
+        m_pwd = workingDirectory.isEmpty() ? QDir::homePath() : workingDirectory;
+    }
     setFocusPolicy(Qt::StrongFocus);
     setAttribute(Qt::WA_OpaquePaintEvent);
     setAttribute(Qt::WA_InputMethodEnabled, false);
@@ -1555,6 +1567,54 @@ bool TerminalWidget::hasActivePty() const {
 }
 
 bool TerminalWidget::spawnShell(const QString &workingDirectory) {
+    GhosttyUnionShell::ShellLaunchRequest launchReq;
+    launchReq.profile = m_shellProfile;
+    launchReq.workingDirectory = workingDirectory;
+    launchReq.targetOs = GhosttyUnionShell::currentTargetOs();
+    launchReq.enablePaneHistory = true;
+    launchReq.paneHistoryPath = GhosttyUnionHistory::historyFilePath(m_paneId);
+
+#ifndef Q_OS_WIN
+    launchReq.hasGhosttyTerminfo = QFileInfo::exists(QStringLiteral("/usr/share/terminfo/x/xterm-ghostty"));
+    launchReq.hasGhosttyResources = QFileInfo(QStringLiteral("/usr/share/ghostty")).isDir();
+    if (m_shellProfile.kind == GhosttyUnionShell::ShellKind::PosixZsh) {
+        launchReq.zshWrapperDir = GhosttyUnionHistory::ensureZshWrapperDir();
+        launchReq.ghosttyZshEnvPath = GhosttyUnionHistory::detectGhosttyZshEnvPath();
+        if (!launchReq.ghosttyZshEnvPath.isEmpty()) {
+            launchReq.ghosttyZshDir = QFileInfo(launchReq.ghosttyZshEnvPath).absolutePath();
+        }
+        const QString existingZdot = qEnvironmentVariable("ZDOTDIR");
+        if (!existingZdot.isEmpty() &&
+            existingZdot != launchReq.zshWrapperDir &&
+            (launchReq.ghosttyZshDir.isEmpty() || existingZdot != launchReq.ghosttyZshDir)) {
+            launchReq.origZdotDir = existingZdot;
+        }
+    } else if (m_shellProfile.kind == GhosttyUnionShell::ShellKind::PosixBash &&
+               !launchReq.paneHistoryPath.isEmpty()) {
+        launchReq.bashRcPath = GhosttyUnionHistory::ensureBashRcFile();
+    }
+#endif
+
+    GhosttyUnionShell::ShellLaunchPlan plan = GhosttyUnionShell::compileLaunchPlan(launchReq);
+    if (!plan.valid) {
+        if (!plan.diagnosticMessage.isEmpty()) {
+            QTextStream(stderr) << "ghostty-union: " << plan.diagnosticMessage << "\n";
+        }
+        return false;
+    }
+
+    if (plan.historyMode != GhosttyUnionShell::HistoryMode::None) {
+        const QString createdPath = GhosttyUnionHistory::ensureHistoryFile(m_paneId);
+        m_historyFileCreated = !createdPath.isEmpty();
+        if (!m_historyFileCreated) {
+            launchReq.enablePaneHistory = false;
+            launchReq.paneHistoryPath.clear();
+            plan = GhosttyUnionShell::compileLaunchPlan(launchReq);
+        }
+    } else {
+        m_historyFileCreated = false;
+    }
+
 #ifdef Q_OS_WIN
     HANDLE ptyInRead = INVALID_HANDLE_VALUE;
     HANDLE ptyInWrite = INVALID_HANDLE_VALUE;
@@ -1583,47 +1643,16 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
         return false;
     }
 
-    const QString paneHistPath = GhosttyUnionHistory::ensureHistoryFile(m_paneId);
-    m_historyFileCreated = !paneHistPath.isEmpty();
-
-    // Allow explicit override (e.g. GHOSTTY_UNION_SHELL=cmd.exe in automated tests);
-    // otherwise resolve PowerShell 7 (`pwsh.exe`), then Windows PowerShell (`powershell.exe`), then `%COMSPEC%` / `cmd.exe`
-    const QString shellOverride = qEnvironmentVariable("GHOSTTY_UNION_SHELL").trimmed();
-    QString resolvedShellExe;
-    if (!shellOverride.isEmpty()) {
-        resolvedShellExe = QStandardPaths::findExecutable(shellOverride);
-        if (resolvedShellExe.isEmpty()) {
-            resolvedShellExe = shellOverride;
-        }
-    } else {
-        resolvedShellExe = QStandardPaths::findExecutable(QStringLiteral("pwsh.exe"));
-        if (resolvedShellExe.isEmpty()) {
-            resolvedShellExe = QStandardPaths::findExecutable(QStringLiteral("powershell.exe"));
-        }
-        if (resolvedShellExe.isEmpty()) {
-            resolvedShellExe = qEnvironmentVariable("COMSPEC");
-        }
-        if (resolvedShellExe.isEmpty()) {
-            resolvedShellExe = QStringLiteral("cmd.exe");
-        }
-    }
-    const QString cmdLineStr = GhosttyUnionHistory::buildWindowsShellCommandLine(
-        shellOverride, resolvedShellExe, m_historyFileCreated);
-    std::wstring cmdLineW = cmdLineStr.toStdWString();
+    std::wstring cmdLineW = plan.win32CommandLine.toStdWString();
     cmdLineW.push_back(L'\0');
 
     // Build child-only UTF-16 environment block (sorted case-insensitively per CreateProcessW contract)
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert(QStringLiteral("TERM"), QStringLiteral("xterm-256color"));
-    env.insert(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
-    env.insert(QStringLiteral("TERM_PROGRAM"), QStringLiteral("ghostty"));
-    env.insert(QStringLiteral("TERM_PROGRAM_VERSION"), QStringLiteral("1.4.0"));
-    env.insert(QStringLiteral("WT_SESSION"), QStringLiteral("ghostty-union"));
-    if (m_historyFileCreated) {
-        env.insert(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"),
-                   QDir::toNativeSeparators(paneHistPath));
-    } else {
-        env.remove(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"));
+    for (const QString &key : plan.envUnset) {
+        env.remove(key);
+    }
+    for (auto it = plan.envSet.constBegin(); it != plan.envSet.constEnd(); ++it) {
+        env.insert(it.key(), it.value());
     }
     QStringList envList = env.toStringList();
     std::sort(envList.begin(), envList.end(), [](const QString &a, const QString &b) {
@@ -1677,8 +1706,8 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
 
     std::wstring cwdW;
     LPCWSTR cwdPtr = nullptr;
-    if (!workingDirectory.isEmpty() && QDir(workingDirectory).exists()) {
-        cwdW = QDir::toNativeSeparators(workingDirectory).toStdWString();
+    if (!plan.win32CurrentDirectory.isEmpty() && QDir(plan.win32CurrentDirectory).exists()) {
+        cwdW = QDir::toNativeSeparators(plan.win32CurrentDirectory).toStdWString();
         cwdPtr = cwdW.c_str();
     }
 
@@ -1773,6 +1802,24 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
     });
     return true;
 #else
+    QString execProgram = plan.program;
+    if (execProgram.contains(QLatin1Char('/'))) {
+        const QFileInfo progInfo(execProgram);
+        if (!progInfo.exists() || progInfo.isDir() || !progInfo.isExecutable()) {
+            return false;
+        }
+    } else {
+        const QString found = QStandardPaths::findExecutable(execProgram);
+        if (found.isEmpty()) {
+            return false;
+        }
+        const QFileInfo progInfo(found);
+        if (progInfo.isDir() || !progInfo.isExecutable()) {
+            return false;
+        }
+        execProgram = found;
+    }
+
     const int devCw = deviceCellWidth();
     const int devCh = deviceCellHeight();
     winsize ws{
@@ -1787,72 +1834,51 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
     if (::openpty(&masterFd, &slaveFd, nullptr, nullptr, &ws) != 0) {
         return false;
     }
-
     ::fcntl(masterFd, F_SETFD, FD_CLOEXEC);
     ::fcntl(slaveFd, F_SETFD, FD_CLOEXEC);
 
+    int execErrPipe[2] = {-1, -1};
+    if (::pipe(execErrPipe) != 0) {
+        ::close(masterFd);
+        ::close(slaveFd);
+        return false;
+    }
+    ::fcntl(execErrPipe[0], F_SETFD, FD_CLOEXEC);
+    ::fcntl(execErrPipe[1], F_SETFD, FD_CLOEXEC);
+
+    // Materialize all argv/env byte arrays strictly BEFORE fork() for POSIX async-signal safety.
     const QByteArray cwdBytes = workingDirectory.toUtf8();
-    QByteArray resolvedShell = qgetenv("GHOSTTY_UNION_SHELL").trimmed();
-    if (resolvedShell.isEmpty()) {
-        resolvedShell = qgetenv("SHELL");
+    const QByteArray execProgBytes = execProgram.toLocal8Bit();
+    std::vector<QByteArray> argvStorage;
+    argvStorage.reserve(static_cast<size_t>(plan.posixArgv.size()));
+    for (int i = 0; i < plan.posixArgv.size(); ++i) {
+        argvStorage.push_back((i == 0) ? execProgBytes : plan.posixArgv[i].toLocal8Bit());
     }
-    if (resolvedShell.isEmpty()) {
-        for (const char *candidate : {"/bin/bash", "/bin/zsh", "/bin/sh"}) {
-            if (QFileInfo::exists(QString::fromLatin1(candidate))) {
-                resolvedShell = candidate;
-                break;
-            }
-        }
-        if (resolvedShell.isEmpty()) {
-            resolvedShell = QByteArrayLiteral("/bin/sh");
-        }
+    if (argvStorage.empty()) {
+        argvStorage.push_back(execProgBytes);
     }
-    const char *shellPath = resolvedShell.constData();
-
-    const QString paneHistPath = GhosttyUnionHistory::ensureHistoryFile(m_paneId);
-    m_historyFileCreated = !paneHistPath.isEmpty();
-    const QByteArray paneHistBytes = paneHistPath.toLocal8Bit();
-
-    const bool hasGhosttyTerminfo = QFileInfo::exists(QStringLiteral("/usr/share/terminfo/x/xterm-ghostty"));
-    const QByteArray termEnv = hasGhosttyTerminfo ? QByteArrayLiteral("xterm-ghostty")
-                                                  : QByteArrayLiteral("xterm-256color");
-    const bool hasGhosttyResources = QFileInfo(QStringLiteral("/usr/share/ghostty")).isDir();
-    const QString shellBase = QFileInfo(QString::fromLocal8Bit(shellPath)).fileName();
-
-    QByteArray zshWrapDirBytes;
-    QByteArray ghosttyZshEnvBytes;
-    QByteArray ghosttyZshDirBytes;
-    QByteArray origZdotDirBytes;
-    const bool isZshShell = (shellBase == QStringLiteral("zsh"));
-    if (isZshShell) {
-        zshWrapDirBytes = GhosttyUnionHistory::ensureZshWrapperDir().toLocal8Bit();
-        const QString ghosttyZshEnv = GhosttyUnionHistory::detectGhosttyZshEnvPath();
-        ghosttyZshEnvBytes = ghosttyZshEnv.toLocal8Bit();
-        if (!ghosttyZshEnv.isEmpty()) {
-            ghosttyZshDirBytes = QFileInfo(ghosttyZshEnv).absolutePath().toLocal8Bit();
-        }
-        const QByteArray existingZshDotDir = qgetenv("ZDOTDIR");
-        if (!existingZshDotDir.isEmpty() &&
-            existingZshDotDir != zshWrapDirBytes &&
-            (ghosttyZshDirBytes.isEmpty() || existingZshDotDir != ghosttyZshDirBytes)) {
-            origZdotDirBytes = existingZshDotDir;
-        }
+    std::vector<char *> argvPtrs;
+    argvPtrs.reserve(argvStorage.size() + 1);
+    for (QByteArray &arg : argvStorage) {
+        argvPtrs.push_back(arg.data());
     }
+    argvPtrs.push_back(nullptr);
 
-    QByteArray bashRcBytes;
-    const bool isBashShell = (shellBase == QStringLiteral("bash"));
-    if (isBashShell && !paneHistBytes.isEmpty()) {
-        bashRcBytes = GhosttyUnionHistory::ensureBashRcFile().toLocal8Bit();
+    std::vector<std::pair<QByteArray, QByteArray>> envSetStorage;
+    envSetStorage.reserve(static_cast<size_t>(plan.envSet.size()));
+    for (auto it = plan.envSet.constBegin(); it != plan.envSet.constEnd(); ++it) {
+        envSetStorage.emplace_back(it.key().toLocal8Bit(), it.value().toLocal8Bit());
     }
-
-    QByteArray pwshInitBytes;
-    const bool isPwshShell = GhosttyUnionHistory::isPowerShellExecutable(shellBase);
-    if (isPwshShell && !paneHistBytes.isEmpty()) {
-        pwshInitBytes = GhosttyUnionHistory::powerShellInitCommand().toUtf8();
+    std::vector<QByteArray> envUnsetStorage;
+    envUnsetStorage.reserve(static_cast<size_t>(plan.envUnset.size()));
+    for (const QString &key : plan.envUnset) {
+        envUnsetStorage.push_back(key.toLocal8Bit());
     }
 
     const pid_t pid = ::fork();
     if (pid < 0) {
+        ::close(execErrPipe[0]);
+        ::close(execErrPipe[1]);
         ::close(masterFd);
         ::close(slaveFd);
         return false;
@@ -1860,6 +1886,7 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
 
     if (pid == 0) {
         ::close(masterFd);
+        ::close(execErrPipe[0]);
         ::signal(SIGINT, SIG_DFL);
         ::signal(SIGQUIT, SIG_DFL);
         ::signal(SIGTERM, SIG_DFL);
@@ -1880,78 +1907,33 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
             ::chdir(cwdBytes.constData());
         }
 
-        ::setenv("TERM", termEnv.constData(), 1);
-        if (hasGhosttyTerminfo) {
-            ::setenv("TERMINFO", "/usr/share/terminfo", 0);
+        for (const QByteArray &key : envUnsetStorage) {
+            ::unsetenv(key.constData());
         }
-        ::setenv("COLORTERM", "truecolor", 1);
-        ::setenv("TERM_PROGRAM", "ghostty", 1);
-        ::setenv("TERM_PROGRAM_VERSION", "1.4.0", 1);
-        if (hasGhosttyResources) {
-            ::setenv("GHOSTTY_RESOURCES_DIR", "/usr/share/ghostty", 1);
-            ::setenv("GHOSTTY_BIN_DIR", "/usr/bin", 1);
-            ::setenv("GHOSTTY_SHELL_FEATURES", "cursor,sudo,title,path", 1);
+        for (const auto &[k, v] : envSetStorage) {
+            const int overwrite = (k == "TERMINFO") ? 0 : 1;
+            ::setenv(k.constData(), v.constData(), overwrite);
         }
-        if (!paneHistBytes.isEmpty()) {
-            ::setenv("GHOSTTY_UNION_PANE_HISTFILE", paneHistBytes.constData(), 1);
-        } else {
-            ::unsetenv("GHOSTTY_UNION_PANE_HISTFILE");
-        }
-        if (isZshShell && !zshWrapDirBytes.isEmpty()) {
-            ::setenv("ZDOTDIR", zshWrapDirBytes.constData(), 1);
-            if (!ghosttyZshEnvBytes.isEmpty()) {
-                ::setenv("GHOSTTY_UNION_GHOSTTY_ZSHENV", ghosttyZshEnvBytes.constData(), 1);
-                if (!origZdotDirBytes.isEmpty()) {
-                    ::setenv("GHOSTTY_ZSH_ZDOTDIR", origZdotDirBytes.constData(), 1);
-                } else {
-                    ::unsetenv("GHOSTTY_ZSH_ZDOTDIR");
-                }
-                ::unsetenv("GHOSTTY_UNION_ORIG_ZDOTDIR");
-            } else {
-                ::unsetenv("GHOSTTY_UNION_GHOSTTY_ZSHENV");
-                ::unsetenv("GHOSTTY_ZSH_ZDOTDIR");
-                if (!origZdotDirBytes.isEmpty()) {
-                    ::setenv("GHOSTTY_UNION_ORIG_ZDOTDIR", origZdotDirBytes.constData(), 1);
-                } else {
-                    ::unsetenv("GHOSTTY_UNION_ORIG_ZDOTDIR");
-                }
-            }
-        } else if (isZshShell && !ghosttyZshDirBytes.isEmpty()) {
-            if (!origZdotDirBytes.isEmpty()) {
-                ::setenv("GHOSTTY_ZSH_ZDOTDIR", origZdotDirBytes.constData(), 1);
-            } else {
-                ::unsetenv("GHOSTTY_ZSH_ZDOTDIR");
-            }
-            ::setenv("ZDOTDIR", ghosttyZshDirBytes.constData(), 1);
-        }
-        ::unsetenv("LINES");
-        ::unsetenv("COLUMNS");
 
-        if (isBashShell && !bashRcBytes.isEmpty()) {
-            char *const argv[] = {
-                const_cast<char *>(shellPath),
-                const_cast<char *>("--rcfile"),
-                const_cast<char *>(bashRcBytes.constData()),
-                nullptr,
-            };
-            ::execvp(shellPath, argv);
-        } else if (isPwshShell && !pwshInitBytes.isEmpty()) {
-            char *const argv[] = {
-                const_cast<char *>(shellPath),
-                const_cast<char *>("-NoExit"),
-                const_cast<char *>("-Command"),
-                const_cast<char *>(pwshInitBytes.constData()),
-                nullptr,
-            };
-            ::execvp(shellPath, argv);
-        } else {
-            char *const argv[] = {const_cast<char *>(shellPath), nullptr};
-            ::execvp(shellPath, argv);
-        }
+        ::execvp(execProgBytes.constData(), argvPtrs.data());
+        const int err = errno;
+        const ssize_t ignored = ::write(execErrPipe[1], &err, sizeof(err));
+        (void)ignored;
+        ::close(execErrPipe[1]);
         ::_exit(127);
     }
 
     ::close(slaveFd);
+    ::close(execErrPipe[1]);
+    int childExecErrno = 0;
+    const ssize_t errRead = ::read(execErrPipe[0], &childExecErrno, sizeof(childExecErrno));
+    ::close(execErrPipe[0]);
+    if (errRead > 0) {
+        ::waitpid(pid, nullptr, 0);
+        ::close(masterFd);
+        return false;
+    }
+
     m_childPid = pid;
     m_ptyMasterFd = masterFd;
     m_appliedPtyCols = m_cols;
@@ -2104,7 +2086,20 @@ void TerminalWidget::ensureShellSpawned() {
     }
     m_startShellPending = false;
     resizeTerminalToWidget();
-    spawnShell(m_pwd);
+    if (!spawnShell(m_pwd)) {
+        QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION "
+                               "event_name=shell.spawn.failed id="
+                            << m_shellProfile.id << " program=" << m_shellProfile.program << "\n";
+        if (!m_exitedEmitted) {
+            m_exitedEmitted = true;
+            const QPointer<TerminalWidget> guard(this);
+            QTimer::singleShot(0, this, [guard]() {
+                if (guard) {
+                    Q_EMIT guard->exited(guard.data(), 127);
+                }
+            });
+        }
+    }
 }
 
 void TerminalWidget::appendOscCaptureBytes(const uint8_t *bytes, size_t count) {
@@ -3652,6 +3647,33 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
         Q_EMIT splitRequested(Qt::Vertical);
     });
 
+    const auto shellCatalog = GhosttyUnionShell::discoverProfiles();
+    if (!shellCatalog.visibleProfiles.isEmpty()) {
+        auto addSplitShellMenu = [&](const QString &title,
+                                     const QString &objName,
+                                     GhosttyUnionTheme::MenuIcon icon,
+                                     Qt::Orientation orient) {
+            QMenu *sub = menu->addMenu(GhosttyUnionTheme::makeSolarForgeMenuIcon(icon, amberCol), title);
+            sub->setObjectName(objName);
+            GhosttyUnionTheme::styleSolarForgeMenu(sub);
+            for (const GhosttyUnionShell::ShellProfile &prof : shellCatalog.visibleProfiles) {
+                QAction *act = sub->addAction(prof.displayName);
+                act->setData(prof.id);
+                connect(act, &QAction::triggered, this, [this, orient, prof]() {
+                    Q_EMIT splitWithProfileRequested(orient, prof);
+                });
+            }
+        };
+        addSplitShellMenu(QStringLiteral("Split Right With Shell"),
+                          QStringLiteral("splitRightWithShellMenu"),
+                          GhosttyUnionTheme::MenuIcon::SplitRight,
+                          Qt::Horizontal);
+        addSplitShellMenu(QStringLiteral("Split Down With Shell"),
+                          QStringLiteral("splitDownWithShellMenu"),
+                          GhosttyUnionTheme::MenuIcon::SplitDown,
+                          Qt::Vertical);
+    }
+
     if (m_splitRearrangeable) {
         QMenu *rearrangeMenu = menu->addMenu(
             GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Rearrange, amberCol),
@@ -4485,7 +4507,7 @@ void TerminalWidget::copySelection() const {
 
 QString TerminalWidget::liveWorkingDirectory() const {
 #ifdef Q_OS_WIN
-    return m_pwd;
+    return GhosttyUnionShell::resolveLiveCwd(m_cwdPolicy, m_pwd, m_hasOsc7Pwd, QString());
 #else
     auto readProcCwd = [](pid_t pid) -> QString {
         if (pid <= 0) {
@@ -4526,19 +4548,7 @@ QString TerminalWidget::liveWorkingDirectory() const {
         procCwd = readProcCwd(m_childPid);
     }
 
-    if (!procCwd.isEmpty()) {
-        if (!m_pwd.isEmpty()) {
-            const QFileInfo pwdInfo(m_pwd);
-            const QFileInfo procInfo(procCwd);
-            if (pwdInfo.exists() && pwdInfo.isDir() &&
-                pwdInfo.canonicalFilePath() == procInfo.canonicalFilePath()) {
-                return m_pwd;
-            }
-        }
-        return procCwd;
-    }
-
-    return m_pwd;
+    return GhosttyUnionShell::resolveLiveCwd(m_cwdPolicy, m_pwd, m_hasOsc7Pwd, procCwd);
 #endif
 }
 
@@ -5358,9 +5368,11 @@ void TerminalWidget::onPwdChanged(GhosttyTerminal terminal, void *userdata) {
     GhosttyString s{};
     if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_PWD, &s) == GHOSTTY_SUCCESS && s.len > 0) {
         const QString raw = QString::fromUtf8(reinterpret_cast<const char *>(s.ptr), static_cast<qsizetype>(s.len));
-        const QString parsed = GhosttyUnionLink::parseOsc7Pwd(raw);
+        const bool allowAnyHost = GhosttyUnionShell::shouldAcceptOsc7Host(self->m_cwdPolicy);
+        const QString parsed = GhosttyUnionLink::parseOsc7Pwd(raw, QSysInfo::machineHostName(), allowAnyHost);
         if (!parsed.isEmpty()) {
             self->m_pwd = parsed;
+            self->m_hasOsc7Pwd = true;
             Q_EMIT self->pwdChanged(self->m_pwd);
         }
     }

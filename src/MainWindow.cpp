@@ -1,11 +1,14 @@
 #include "MainWindow.h"
 #include "PaneHistory.h"
+#include "ShellLauncher.h"
+#include "ShellProfile.h"
 #include "StatsBarWidget.h"
 #include "TerminalTabPane.h"
 #include "TerminalWidget.h"
 #include "Theme.h"
 
 #include <QAbstractButton>
+#include <QActionGroup>
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
@@ -2648,11 +2651,19 @@ private:
 
 MainWindow::MainWindow(const QString &initialCwd,
                        QWidget *parent,
-                       std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride)
+                       std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride,
+                       const std::optional<GhosttyUnionShell::ShellProfile> &initialProfile)
     : QMainWindow(parent),
       m_themeId(themeOverride.value_or(GhosttyUnionTheme::loadSavedTerminalTheme())) {
     initWindowChrome();
-    addNewTab(initialCwd.isEmpty() ? QDir::currentPath() : initialCwd);
+    const GhosttyUnionShell::ShellProfile targetProfile =
+        (initialProfile.has_value() && initialProfile->isValid())
+            ? *initialProfile
+            : GhosttyUnionShell::resolveDefaultProfile(GhosttyUnionShell::discoverProfiles());
+    const QString resolvedCwd = GhosttyUnionShell::resolveInitialCwd(
+        targetProfile, initialCwd, QString(), std::nullopt,
+        GhosttyUnionShell::currentTargetOs(), QDir::currentPath());
+    addNewTab(resolvedCwd, targetProfile);
 }
 
 MainWindow::MainWindow(const GhosttyUnionSession::SessionWindowState &sessionState,
@@ -2743,10 +2754,13 @@ void MainWindow::initWindowChrome() {
         "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #272530, stop:1 #1C1B22);"
         "  color: %6;"
         "  border: 1px solid #3F3C37;"
-        "  border-radius: 7px;"
+        "  border-top-left-radius: 7px;"
+        "  border-bottom-left-radius: 7px;"
+        "  border-top-right-radius: 0px;"
+        "  border-bottom-right-radius: 0px;"
         "  font-size: 15px;"
         "  font-weight: 700;"
-        "  margin: 3px 6px 3px 4px;"
+        "  margin: 3px 0px 3px 4px;"
         "  padding: 0px 8px;"
         "}"
         "QToolButton#newTabButton:hover {"
@@ -2757,6 +2771,28 @@ void MainWindow::initWindowChrome() {
         "QToolButton#newTabButton:pressed {"
         "  background: #1C1B22;"
         "}"
+        "QToolButton#shellProfileMenuButton {"
+        "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #272530, stop:1 #1C1B22);"
+        "  color: %6;"
+        "  border: 1px solid #3F3C37;"
+        "  border-left: none;"
+        "  border-top-left-radius: 0px;"
+        "  border-bottom-left-radius: 0px;"
+        "  border-top-right-radius: 7px;"
+        "  border-bottom-right-radius: 7px;"
+        "  font-size: 11px;"
+        "  font-weight: 700;"
+        "  margin: 3px 6px 3px 0px;"
+        "  padding: 0px 6px;"
+        "}"
+        "QToolButton#shellProfileMenuButton:hover {"
+        "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #35323F, stop:1 #26242E);"
+        "  border: 1px solid %6;"
+        "  color: #FFFFFF;"
+        "}"
+        "QToolButton#shellProfileMenuButton:pressed {"
+        "  background: #1C1B22;"
+        "}"
     )
         .arg(QString::fromLatin1(GhosttyUnionTheme::kDividerHex),
              QString::fromLatin1(GhosttyUnionTheme::kChromeDeepHex),
@@ -2765,19 +2801,41 @@ void MainWindow::initWindowChrome() {
              QString::fromLatin1(GhosttyUnionTheme::kChromeTextHex),
              QString::fromLatin1(GhosttyUnionTheme::kGoldHex)));
 
-    auto *newTabBtn = new QToolButton(m_tabs);
-    newTabBtn->setObjectName(QStringLiteral("newTabButton"));
-    newTabBtn->setText(QStringLiteral("+"));
-    newTabBtn->setToolTip(QStringLiteral("New Tab (Ctrl+Shift+T)"));
-    newTabBtn->setAutoRaise(false);
-    newTabBtn->setCursor(Qt::PointingHandCursor);
-    newTabBtn->setFocusPolicy(Qt::NoFocus);
-    connect(newTabBtn, &QToolButton::clicked, this, [this]() {
+    auto *cornerWrap = new QWidget(m_tabs);
+    cornerWrap->setObjectName(QStringLiteral("tabBarCornerWidget"));
+    auto *cornerLayout = new QHBoxLayout(cornerWrap);
+    cornerLayout->setContentsMargins(0, 0, 0, 0);
+    cornerLayout->setSpacing(0);
+
+    m_newTabButton = new QToolButton(cornerWrap);
+    m_newTabButton->setObjectName(QStringLiteral("newTabButton"));
+    m_newTabButton->setText(QStringLiteral("+"));
+    m_newTabButton->setAutoRaise(false);
+    m_newTabButton->setCursor(Qt::PointingHandCursor);
+    m_newTabButton->setFocusPolicy(Qt::NoFocus);
+    connect(m_newTabButton, &QToolButton::clicked, this, [this]() {
         if (!isAnyModalVisible()) {
             addNewTab();
         }
     });
-    m_tabs->setCornerWidget(newTabBtn, Qt::TopRightCorner);
+
+    m_shellProfileButton = new QToolButton(cornerWrap);
+    m_shellProfileButton->setObjectName(QStringLiteral("shellProfileMenuButton"));
+    m_shellProfileButton->setText(QStringLiteral("\u25BE"));
+    m_shellProfileButton->setToolTip(QStringLiteral("New Tab With Shell Profile…"));
+    m_shellProfileButton->setAutoRaise(false);
+    m_shellProfileButton->setCursor(Qt::PointingHandCursor);
+    m_shellProfileButton->setFocusPolicy(Qt::NoFocus);
+    connect(m_shellProfileButton, &QToolButton::clicked, this, [this]() {
+        if (!isAnyModalVisible()) {
+            showShellProfileMenu();
+        }
+    });
+
+    cornerLayout->addWidget(m_newTabButton);
+    cornerLayout->addWidget(m_shellProfileButton);
+    m_tabs->setCornerWidget(cornerWrap, Qt::TopRightCorner);
+    refreshDefaultProfileUi();
 
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::requestCloseTabAt);
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int) {
@@ -3027,18 +3085,94 @@ void MainWindow::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool pe
     }
 }
 
-void MainWindow::addNewTab(const QString &cwd) {
-    QString dir = cwd;
-    if (dir.isEmpty()) {
-        if (const auto *p = currentPane()) {
-            dir = p->currentWorkingDirectory();
-        }
+void MainWindow::refreshDefaultProfileUi() {
+    if (!m_newTabButton) {
+        return;
     }
-    if (dir.isEmpty()) {
-        dir = QDir::homePath();
+    const GhosttyUnionShell::ShellProfile def =
+        GhosttyUnionShell::resolveDefaultProfile(GhosttyUnionShell::discoverProfiles());
+    m_newTabButton->setToolTip(
+        QStringLiteral("New Tab — %1 (Ctrl+Shift+T)").arg(def.fallbackTitle()));
+}
+
+void MainWindow::showShellProfileMenu() {
+    if (isAnyModalVisible() || !m_shellProfileButton) {
+        return;
+    }
+    const GhosttyUnionShell::ShellCatalog catalog = GhosttyUnionShell::discoverProfiles();
+    auto *menu = new QMenu(this);
+    menu->setObjectName(QStringLiteral("shellProfileMenu"));
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    GhosttyUnionTheme::styleSolarForgeMenu(menu);
+
+    const QColor goldCol(GhosttyUnionTheme::kGoldHex);
+    const QColor amberCol(GhosttyUnionTheme::kAmberHex);
+
+    for (const GhosttyUnionShell::ShellProfile &prof : catalog.visibleProfiles) {
+        const bool isDefault = (prof.id.compare(catalog.defaultProfileId, Qt::CaseInsensitive) == 0);
+        const QString label = isDefault ? QStringLiteral("%1 (Default)").arg(prof.displayName)
+                                        : prof.displayName;
+        QAction *act = menu->addAction(
+            GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::NewTab,
+                                                      isDefault ? goldCol : amberCol),
+            label);
+        act->setData(prof.id);
+        connect(act, &QAction::triggered, this, [this, prof]() {
+            addNewTab(QString(), prof);
+        });
     }
 
-    auto *pane = new TerminalTabPane(dir, m_tabs);
+    if (!catalog.visibleProfiles.isEmpty()) {
+        menu->addSeparator();
+        QMenu *defaultMenu = menu->addMenu(
+            GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Palette, goldCol),
+            QStringLiteral("Set Default Profile"));
+        defaultMenu->setObjectName(QStringLiteral("setDefaultProfileMenu"));
+        GhosttyUnionTheme::styleSolarForgeMenu(defaultMenu);
+        auto *group = new QActionGroup(defaultMenu);
+        group->setExclusive(true);
+        for (const GhosttyUnionShell::ShellProfile &prof : catalog.visibleProfiles) {
+            QAction *defAct = defaultMenu->addAction(prof.displayName);
+            defAct->setCheckable(true);
+            defAct->setChecked(prof.id.compare(catalog.defaultProfileId, Qt::CaseInsensitive) == 0);
+            defAct->setData(prof.id);
+            group->addAction(defAct);
+            const QString targetId = prof.id;
+            connect(defAct, &QAction::triggered, this, [targetId]() {
+                GhosttyUnionShell::saveDefaultProfileId(targetId);
+                for (MainWindow *mw : openWindows()) {
+                    if (mw) {
+                        mw->refreshDefaultProfileUi();
+                    }
+                }
+            });
+        }
+    }
+
+    const QPoint popupPos = m_shellProfileButton->mapToGlobal(QPoint(0, m_shellProfileButton->height()));
+    GhosttyUnionTheme::popupSolarForgeMenuAnimated(menu, popupPos);
+}
+
+void MainWindow::addNewTab(const QString &cwd,
+                           const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile) {
+    const GhosttyUnionShell::ShellProfile targetProfile =
+        (shellProfile.has_value() && shellProfile->isValid())
+            ? *shellProfile
+            : GhosttyUnionShell::resolveDefaultProfile(GhosttyUnionShell::discoverProfiles());
+
+    QString inheritedCwd;
+    std::optional<GhosttyUnionShell::ShellKind> inheritedKind;
+    if (const auto *p = currentPane()) {
+        inheritedCwd = p->liveWorkingDirectory();
+        if (const auto activeProf = p->activeShellProfile()) {
+            inheritedKind = activeProf->kind;
+        }
+    }
+
+    const QString dir = GhosttyUnionShell::resolveInitialCwd(
+        targetProfile, cwd, inheritedCwd, inheritedKind);
+
+    auto *pane = new TerminalTabPane(dir, m_tabs, targetProfile);
     pane->setTerminalTheme(m_themeId);
     wirePaneSignals(pane);
     const int idx = m_tabs->addTab(pane, pane->title());
@@ -3113,12 +3247,28 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
         QStringLiteral("New Tab\tCtrl+Shift+T"));
     connect(newTabAct, &QAction::triggered, this, [this]() { addNewTab(); });
 
+    const GhosttyUnionShell::ShellCatalog shellCatalog = GhosttyUnionShell::discoverProfiles();
+    if (!shellCatalog.visibleProfiles.isEmpty()) {
+        QMenu *newWithShellMenu = menu->addMenu(
+            GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::NewTab, goldCol),
+            QStringLiteral("New Tab With Shell"));
+        newWithShellMenu->setObjectName(QStringLiteral("newTabWithShellMenu"));
+        GhosttyUnionTheme::styleSolarForgeMenu(newWithShellMenu);
+        for (const GhosttyUnionShell::ShellProfile &prof : shellCatalog.visibleProfiles) {
+            QAction *act = newWithShellMenu->addAction(prof.displayName);
+            act->setData(prof.id);
+            connect(act, &QAction::triggered, this, [this, prof]() {
+                addNewTab(QString(), prof);
+            });
+        }
+    }
+
     QAction *dupTabAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Duplicate, amberCol),
         QStringLiteral("Duplicate Tab"));
     connect(dupTabAct, &QAction::triggered, this, [this, targetPane]() {
         if (targetPane) {
-            addNewTab(targetPane->currentWorkingDirectory());
+            addNewTab(targetPane->liveWorkingDirectory(), targetPane->activeShellProfile());
         }
     });
 
@@ -3504,8 +3654,9 @@ void MainWindow::wireShortcuts() {
 
     addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N), [this]() {
         g_multiWindowLayoutSavedThisSession = false;
-        const QString cwd = currentPane() ? currentPane()->currentWorkingDirectory() : QDir::homePath();
-        auto *win = new MainWindow(cwd, nullptr, m_themeId);
+        const QString cwd = currentPane() ? currentPane()->liveWorkingDirectory() : QDir::homePath();
+        const auto prof = currentPane() ? currentPane()->activeShellProfile() : std::nullopt;
+        auto *win = new MainWindow(cwd, nullptr, m_themeId, prof);
         win->setAttribute(Qt::WA_DeleteOnClose);
         win->show();
     });

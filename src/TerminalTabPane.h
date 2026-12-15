@@ -4,8 +4,10 @@
 #include <QSet>
 #include <QSplitter>
 #include <QWidget>
+#include <optional>
 
 #include "SessionState.h"
+#include "ShellProfile.h"
 #include "Theme.h"
 
 class QResizeEvent;
@@ -36,7 +38,10 @@ public:
         DetachTab,
     };
 
-    explicit TerminalTabPane(const QString &workingDirectory = {}, QWidget *parent = nullptr);
+    explicit TerminalTabPane(
+        const QString &workingDirectory = {},
+        QWidget *parent = nullptr,
+        const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile = std::nullopt);
     explicit TerminalTabPane(TerminalWidget *adoptedTerminal, QWidget *parent = nullptr);
     explicit TerminalTabPane(const GhosttyUnionSession::SessionTabState &sessionState,
                              GhosttyUnionTheme::TerminalThemeId themeId,
@@ -47,6 +52,7 @@ public:
     [[nodiscard]] bool isZoomed() const { return m_zoomed; }
 
     [[nodiscard]] TerminalWidget *activeTerminal() const { return m_active; }
+    [[nodiscard]] std::optional<GhosttyUnionShell::ShellProfile> activeShellProfile() const;
     [[nodiscard]] int terminalCount() const;
     [[nodiscard]] QSet<QString> livePaneIds() const;
     void setPreserveHistoryOnDestroy(bool preserve);
@@ -55,8 +61,11 @@ public:
     [[nodiscard]] bool hasCustomTitle() const { return !m_customTitle.isEmpty(); }
     void setCustomTitle(const QString &name);
     [[nodiscard]] QString currentWorkingDirectory() const;
+    [[nodiscard]] QString liveWorkingDirectory() const;
 
-    void splitActive(Qt::Orientation orientation);
+    void splitActive(
+        Qt::Orientation orientation,
+        const std::optional<GhosttyUnionShell::ShellProfile> &profileOverride = std::nullopt);
     bool closeActive();
     void navigateSplit(int dx, int dy);
     void resizeSplit(int dx, int dy, int stepPx = 40) const;
@@ -88,7 +97,10 @@ private:
     class DropOverlayWidget;
 
     void initLayout(TerminalWidget *firstTerminal);
-    TerminalWidget *createTerminal(const QString &cwd, const QString &paneId = {});
+    TerminalWidget *createTerminal(
+        const QString &cwd,
+        const QString &paneId = {},
+        const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile = std::nullopt);
     void wireTerminal(TerminalWidget *term);
     void recordFocusedTerminal(TerminalWidget *term);
     void activateTerminal(TerminalWidget *term);

@@ -28,8 +28,10 @@ struct ResolvedLink {
     [[nodiscard]] bool sameDestination(const ResolvedLink &other) const;
 };
 
-/// Decode OSC 7 `file://host/path` and `kitty-shell-cwd://host/path` strings for local hosts.
-QString parseOsc7Pwd(const QString &raw, const QString &localHostName = QSysInfo::machineHostName());
+/// Decode OSC 7 `file://host/path` and `kitty-shell-cwd://host/path` strings for local hosts (or any host when `allowAnyHost` is true, e.g. WSL guests).
+QString parseOsc7Pwd(const QString &raw,
+                     const QString &localHostName = QSysInfo::machineHostName(),
+                     bool allowAnyHost = false);
 
 /// Resolve a clickable link or local file path under viewport coordinates (hoverCol, hoverRow).
 ResolvedLink resolveAt(GhosttyTerminal terminal,
