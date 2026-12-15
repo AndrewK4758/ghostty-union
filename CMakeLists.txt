@@ -194,35 +194,50 @@ add_executable(ghostty-union-keybinds-tests
 target_link_libraries(ghostty-union-keybinds-tests PRIVATE ghostty-union-core Qt6::Test)
 target_compile_options(ghostty-union-keybinds-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
+add_executable(ghostty-union-config-ui-tests
+    tests/config_ui_test.cpp
+)
+target_link_libraries(ghostty-union-config-ui-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-config-ui-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
 include(GNUInstallDirs)
+
+set(GHOSTTY_UNION_TEST_ISO_ENV
+    "GHOSTTY_UNION_CONFIG_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-isolated/no-config.toml;GHOSTTY_UNION_PROFILES_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-isolated/no-profiles.json;XDG_CURRENT_DESKTOP=;XDG_SESSION_DESKTOP=")
 
 add_test(NAME ghostty_union_config_tests COMMAND ghostty-union-config-tests)
 set_tests_properties(ghostty_union_config_tests PROPERTIES
     TIMEOUT 120
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${GHOSTTY_UNION_TEST_ISO_ENV}"
 )
 
 add_test(NAME ghostty_union_keybinds_tests COMMAND ghostty-union-keybinds-tests)
 set_tests_properties(ghostty_union_keybinds_tests PROPERTIES
     TIMEOUT 120
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${GHOSTTY_UNION_TEST_ISO_ENV}"
+)
+
+add_test(NAME ghostty_union_config_ui_tests COMMAND ghostty-union-config-ui-tests)
+set_tests_properties(ghostty_union_config_ui_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
 )
 
 add_test(NAME ghostty_union_smoke COMMAND ghostty-union-tests)
 if(GHOSTTY_UNION_LINUX)
     set_tests_properties(ghostty_union_smoke PROPERTIES
         TIMEOUT 120
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_BUILD_DESKTOP=${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_BUILD_DESKTOP=${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop;${GHOSTTY_UNION_TEST_ISO_ENV}"
     )
 elseif(WIN32)
     set_tests_properties(ghostty_union_smoke PROPERTIES
         TIMEOUT 120
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_SHELL=cmd.exe"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_SHELL=cmd.exe;${GHOSTTY_UNION_TEST_ISO_ENV}"
     )
 else()
     set_tests_properties(ghostty_union_smoke PROPERTIES
         TIMEOUT 120
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${GHOSTTY_UNION_TEST_ISO_ENV}"
     )
 endif()
 

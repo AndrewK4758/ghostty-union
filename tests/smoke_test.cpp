@@ -269,12 +269,40 @@ KSysGuard::SensorDataList FakeKSystemStatsAdaptor::sensorData(const QStringList 
 bool g_hadHistoryDirEnv = false;
 bool g_hadNoUpdateCheckEnv = false;
 QByteArray g_prevNoUpdateCheckEnv;
+std::unique_ptr<QTemporaryDir> g_testIsoDir;
+bool g_hadConfigPathEnv = false;
+QByteArray g_prevConfigPathEnv;
+bool g_hadProfilesPathEnv = false;
+QByteArray g_prevProfilesPathEnv;
+bool g_hadXdgCurrentEnv = false;
+QByteArray g_prevXdgCurrentEnv;
+bool g_hadXdgSessionEnv = false;
+QByteArray g_prevXdgSessionEnv;
 
 class GhosttyUnionSmokeTest final : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
     [[maybe_unused]] static void initTestCase() {
+        g_testIsoDir = std::make_unique<QTemporaryDir>();
+        QVERIFY(g_testIsoDir->isValid());
+        QStandardPaths::setTestModeEnabled(true);
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, g_testIsoDir->path());
+
+        auto isolateVar = [](const char *name, bool &had, QByteArray &prev, const QByteArray &val) {
+            had = qEnvironmentVariableIsSet(name);
+            if (had) prev = qgetenv(name);
+            if (val.isEmpty()) qunsetenv(name);
+            else qputenv(name, val);
+        };
+        isolateVar("GHOSTTY_UNION_CONFIG_PATH", g_hadConfigPathEnv, g_prevConfigPathEnv,
+                   g_testIsoDir->filePath(QStringLiteral("no-config.toml")).toUtf8());
+        isolateVar("GHOSTTY_UNION_PROFILES_PATH", g_hadProfilesPathEnv, g_prevProfilesPathEnv,
+                   g_testIsoDir->filePath(QStringLiteral("no-profiles.json")).toUtf8());
+        isolateVar("XDG_CURRENT_DESKTOP", g_hadXdgCurrentEnv, g_prevXdgCurrentEnv, {});
+        isolateVar("XDG_SESSION_DESKTOP", g_hadXdgSessionEnv, g_prevXdgSessionEnv, {});
+
         g_hadNoUpdateCheckEnv = qEnvironmentVariableIsSet("GHOSTTY_UNION_NO_UPDATE_CHECK");
         if (g_hadNoUpdateCheckEnv) {
             g_prevNoUpdateCheckEnv = qgetenv("GHOSTTY_UNION_NO_UPDATE_CHECK");
@@ -298,6 +326,16 @@ private Q_SLOTS:
     }
 
     [[maybe_unused]] static void cleanupTestCase() {
+        auto restoreVar = [](const char *name, bool had, const QByteArray &prev) {
+            if (had) qputenv(name, prev);
+            else qunsetenv(name);
+        };
+        restoreVar("GHOSTTY_UNION_CONFIG_PATH", g_hadConfigPathEnv, g_prevConfigPathEnv);
+        restoreVar("GHOSTTY_UNION_PROFILES_PATH", g_hadProfilesPathEnv, g_prevProfilesPathEnv);
+        restoreVar("XDG_CURRENT_DESKTOP", g_hadXdgCurrentEnv, g_prevXdgCurrentEnv);
+        restoreVar("XDG_SESSION_DESKTOP", g_hadXdgSessionEnv, g_prevXdgSessionEnv);
+        g_testIsoDir.reset();
+
         if (!g_hadNoUpdateCheckEnv) {
             qunsetenv("GHOSTTY_UNION_NO_UPDATE_CHECK");
         } else {

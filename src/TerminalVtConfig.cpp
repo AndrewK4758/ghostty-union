@@ -179,8 +179,12 @@ void applyVtOptions(GhosttyTerminal terminal,
         .mode = GHOSTTY_MODE_CURSOR_BLINKING,
         .value = blink,
     };
-    logUnsupportedOpt("MODE_DEFAULT(CURSOR_BLINKING)",
-                      ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &blinkModeCfg));
+    const GhosttyResult blinkModeRc =
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &blinkModeCfg);
+    if (blinkModeRc != GHOSTTY_SUCCESS) {
+        logUnsupportedOpt("MODE(CURSOR_BLINKING)",
+                          ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE, &blinkModeCfg));
+    }
 
     // Emit DECSCUSR reset (CSI 0 q) on primary-screen panes only when cursor_style changes or starts non-block,
     // leaving alternate-screen full-screen TUI cursors untouched.
