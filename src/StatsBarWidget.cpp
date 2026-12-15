@@ -4,6 +4,7 @@
 #if GHOSTTY_UNION_USE_KSYSGUARD
 #include <systemstats/DBusInterface.h>
 #include <QDBusConnectionInterface>
+#include <QDBusMessage>
 #include <QDBusMetaType>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
@@ -1895,13 +1896,23 @@ void StatsBarWidget::onDbusServiceOwnerChanged(const QString &serviceName,
 }
 
 void StatsBarWidget::requestDbusServiceActivationIfNeeded() {
-    if (!m_sensorsEnabled || m_dbusServiceAvailable || !m_dbusSeenAvailable ||
+    if (!m_sensorsEnabled || m_dbusServiceAvailable ||
         m_dbusActivationAttempted || QCoreApplication::closingDown()) {
         return;
     }
+    const bool isDefaultService = (m_dbusServiceName == KSysGuard::SystemStats::ServiceName);
+    if (!m_dbusSeenAvailable && !isDefaultService) {
+        return;
+    }
     m_dbusActivationAttempted = true;
-    if (auto *busIface = QDBusConnection::sessionBus().interface(); busIface && busIface->isValid()) {
-        busIface->asyncCall(QStringLiteral("StartServiceByName"), m_dbusServiceName, 0u);
+    if (QDBusConnection bus = QDBusConnection::sessionBus(); bus.isConnected()) {
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.DBus"),
+            QStringLiteral("/org/freedesktop/DBus"),
+            QStringLiteral("org.freedesktop.DBus"),
+            QStringLiteral("StartServiceByName"));
+        msg << m_dbusServiceName << 0u;
+        bus.asyncCall(msg);
     }
 }
 
