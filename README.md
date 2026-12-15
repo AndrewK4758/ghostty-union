@@ -88,9 +88,9 @@ A native Qt6 Widgets cross-platform terminal emulator (**Linux**, **WSL2**, **ma
 | Component | Scope | Notes |
 |---|---|---|
 | **Terminal Backend (PTY)** | Built-in per OS | **Linux:** POSIX `<pty.h>` + `/proc/<pid>/cwd`. **macOS:** POSIX `<util.h>` + `libproc` (`proc_pidinfo`). **Windows 10/11:** Native **ConPTY** (`CreatePseudoConsole`) launching `pwsh.exe` → `powershell.exe` → `%COMSPEC%`. |
-| **Qt 6.8+** (`Core`, `Gui`, `Widgets`, `Network`, `Test`, + `DBus` on Linux) | Required | Pure Qt6 Widgets app — no dependency on KWin, Plasma Shell, `KXmlGui`, or `KParts`. Older LTS Linux distros (e.g., Ubuntu 24.04 with Qt 6.4) need a newer Qt6 toolchain. |
+| **Qt 6.8+** (`Core`, `Gui`, `Widgets`, `Network`, `Test`, + `DBus` on Linux) | Required | Pure Qt6 Widgets app — no dependency on KWin, Plasma Shell, `KXmlGui`, or `KParts`. On older LTS Linux distros (e.g., Ubuntu 24.04 LTS / Debian 12 with Qt 6.4), `scripts/install.sh` automatically provisions Qt 6.8+ via `aqtinstall`. |
 | **`libghostty-vt` >= 1.0** | Required | Packaged directly on Arch (`libghostty-vt`). On other Linux distros, macOS, and Windows, build from [`ghostty-org/ghostty`](https://github.com/ghostty-org/ghostty) via `zig build -Demit-lib-vt -Doptimize=ReleaseFast`. |
-| **System Telemetry Bar** | Built-in per OS | **Linux:** Uses `libksysguard` (`ksystemstats` over D-Bus, optional at runtime). **macOS:** Native Mach/BSD (`host_statistics`, `sysctl`, `getifaddrs`) — no KDE dependencies. **Windows:** Native Win32 (`GetSystemTimes`, `GlobalMemoryStatusEx`, `GetIfTable2`) — no KDE dependencies. |
+| **System Telemetry Bar** | Built-in per OS | **Linux:** Uses Qt6 `libksysguard` 6.0+ (`ksystemstats` over D-Bus) when available, and automatically falls back to a native Linux `/proc` & `/sys` backend (CPU, temperature, RAM, NET, NVIDIA `/proc` GPU tags) on distros without Qt6 `libksysguard` (such as Ubuntu 24.04 LTS / Debian 12). **macOS:** Native Mach/BSD (`host_statistics`, `sysctl`, `getifaddrs`) — no KDE dependencies. **Windows:** Native Win32 (`GetSystemTimes`, `GlobalMemoryStatusEx`, `GetIfTable2`) — no KDE dependencies. |
 | **Ghostty terminfo & shell integration** | Optional | Auto-used if `/usr/share/terminfo/x/xterm-ghostty` and `/usr/share/ghostty/shell-integration/zsh` exist; otherwise cleanly falls back to `TERM=xterm-256color`. |
 | **`kate`** | Optional | Used for `Ctrl+Click` on `file:line:col` links if found in `PATH`; otherwise falls back to `xdg-open` (`QDesktopServices`). |
 | **FiraCode Nerd Font** | Optional | Preferred font (`FiraCode Nerd Font SemBd`); falls back to the system monospace font if not installed. |
@@ -103,16 +103,16 @@ A native Qt6 Widgets cross-platform terminal emulator (**Linux**, **WSL2**, **ma
 
 ## Quick Install (Automated Scripts)
 
-The automated install scripts check, download, and install all required dependencies (`CMake`, C++20 compiler, `Qt 6.8+`, `libksysguard`/`libsensors` on Linux, the Zig version declared in `ghostty`'s `build.zig.zon`, and `libghostty-vt`), then build, run the test suite, and install `ghostty-union`.
+The automated install scripts check, download, and install all required dependencies (`CMake`, C++20 compiler, `Qt 6.8+`, optional Qt6 `libksysguard`/`libsensors` on Linux, the Zig version declared in `ghostty`'s `build.zig.zon`, and `libghostty-vt`), then build, run the test suite, and install `ghostty-union`.
 
-### Linux (Arch, Fedora, Debian/Ubuntu, openSUSE, WSL2) & macOS
+### Linux (Arch, Fedora, Debian 12/13+, Ubuntu 24.04 LTS / 25.04+, openSUSE, WSL2) & macOS
 
 Run directly without cloning first:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AndrewK4758/ghostty-union/main/scripts/install.sh | bash
 ```
 
-Or from a local checkout (supports `--prefix <dir>`, `--system` for `/usr/local`, `--qt-prefix <dir>`, `--ghostty-vt-prefix <dir>`, `--skip-deps`, `--skip-tests`, `--dry-run`, and `-y`/`--yes`):
+Or from a local checkout (supports `--prefix <dir>`, `--system` for `/usr/local`, `--qt-version <ver>`, `--qt-prefix <dir>`, `--ghostty-vt-prefix <dir>`, `--skip-deps`, `--skip-tests`, `--dry-run`, and `-y`/`--yes`):
 ```bash
 ./scripts/install.sh --dry-run   # Preview actions without modifying the system
 ./scripts/install.sh             # Install dependencies + ghostty-union into ~/.local
@@ -149,7 +149,7 @@ Or from a local checkout (supports `-InstallDir`, `-DepsDir`, `-QtVersion`, `-Qt
 
 - CMake >= 3.24 and a C++20 compiler (GCC or Clang)
 - Qt 6.8+ (`Core`, `Gui`, `Widgets`, `Network`, `DBus`, `Test`)
-- `libksysguard` (development headers + `KSysGuard` CMake config), `libsensors` development files (`libsensors-dev` on Debian/Ubuntu, `lm_sensors-devel` on Fedora — required at link time by `KSysGuard::SystemStats`), and optionally `ksystemstats` at runtime
+- `libksysguard` 6.0+ (optional on Linux: development headers + Qt6 `KSysGuard` CMake config + `libsensors` dev files + `ksystemstats` at runtime; when absent, `CMakeLists.txt` automatically builds with the native Linux `/proc` telemetry backend, or pass `-DGHOSTTY_UNION_ENABLE_KSYSGUARD=OFF`)
 - `libghostty-vt` >= 1.0 (headers + `libghostty-vt.so.1`; discovered via `ghostty-vt-config.cmake` or `/usr[/local]/{include,lib}`)
 
 #### Arch Linux (Native or WSL2)
@@ -164,15 +164,18 @@ sudo dnf install cmake gcc-c++ make git curl tar xz qt6-qtbase-devel libksysguar
 ```
 Then build and install `libghostty-vt` from source using the official Zig tarball matching `ghostty`'s `build.zig.zon` (`minimum_zig_version`, e.g. `0.17.0`+) as shown below.
 
-#### Debian (13/Trixie+) / Ubuntu (25.04+, Native or WSL2)
+#### Debian (12/13+) / Ubuntu (24.04 LTS / 25.04+, Native or WSL2)
+
+The easiest method on **all** Debian and Ubuntu releases (including **Ubuntu 24.04 LTS** and **Debian 12**, where `apt` ships Qt 6.4 and KF5 `libksysguard`) is the automated installer above — it automatically uses native `apt` Qt 6.8+ and Qt6 `libksysguard` on Debian 13+ / Ubuntu 25.04+, or provisions Qt 6.8+ via `aqtinstall` + native Linux `/proc` telemetry on Ubuntu 24.04 LTS / Debian 12.
+
+For manual builds on **Debian 13 (Trixie)+ / Ubuntu 25.04+ / 26.04 LTS**:
 ```bash
 sudo apt update
-sudo apt install cmake build-essential git curl xz-utils qt6-base-dev libksysguard-dev libsensors-dev ksystemstats
+sudo apt install cmake build-essential git curl xz-utils pkg-config libgl-dev libxkbcommon-dev libdbus-1-dev qt6-base-dev libksysguard-dev libsensors-dev ksystemstats
 ```
-- **`libsensors-dev` is required even in WSL2:** `libksysguard-dev`'s `KSysGuard::SystemStats` CMake target links against `libsensors.so` at build time, and Debian/Ubuntu do not always pull `libsensors-dev` in automatically with `libksysguard-dev`.
+- **`libsensors-dev` is required when linking Qt6 `libksysguard-dev` (even in WSL2):** `KSysGuard::SystemStats` links against `libsensors.so` at build time, and Debian/Ubuntu do not always pull `libsensors-dev` in automatically with `libksysguard-dev`.
+- **Ubuntu 24.04 LTS / Debian 12 manual builds:** Install the base toolchain (`cmake build-essential git curl xz-utils pkg-config libgl-dev libxkbcommon-dev libdbus-1-dev libxcb-cursor0`), install Qt 6.8+ (e.g., via `aqtinstall`), and pass `-DCMAKE_PREFIX_PATH="<qt-prefix>;$HOME/.local"` to CMake — `CMakeLists.txt` automatically ignores Plasma 5 `libksysguard` and uses the native Linux `/proc` telemetry backend.
 - **Do not use `apt install zig`:** Debian/Ubuntu repositories ship older Zig releases (e.g. `0.14.x`), which fail to compile `ghostty` (`main` requires the Zig release declared in `build.zig.zon`, e.g. `0.17.0`+). Fetch the exact official Zig tarball from `ziglang.org` as shown in the next section.
-
-> **Note for Ubuntu 24.04 LTS:** Ubuntu 24.04 ships Qt 6.4, which is below the `Qt6 6.8+` requirement in `CMakeLists.txt`. Use **Ubuntu 25.04+**, **Debian 13 (Trixie)+**, **Fedora 41+**, or **Arch Linux** (native or WSL2).
 
 #### macOS (Apple Silicon & Intel)
 ```bash

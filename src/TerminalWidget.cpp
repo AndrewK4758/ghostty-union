@@ -2010,7 +2010,8 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExi
         }
 
         if (!cwdBytes.isEmpty()) {
-            ::chdir(cwdBytes.constData());
+            const int chdirIgnored = ::chdir(cwdBytes.constData());
+            (void)chdirIgnored;
         }
 
         ::execve(execProgBytes.constData(), argvPtrs.data(), envpPtrs.data());

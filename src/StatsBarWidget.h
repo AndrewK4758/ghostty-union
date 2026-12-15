@@ -111,6 +111,12 @@ public:
                                          const QString &preferredInterface = QString());
     static ActiveVpnInfo queryActiveVpn(const QString &preferredInterface = QString());
 
+    static bool parseLinuxProcStat(const QByteArray &content, quint64 &idleTicks, quint64 &totalTicks);
+    static bool parseLinuxMeminfo(const QByteArray &content, quint64 &usedBytes, quint64 &totalBytes);
+    static bool parseLinuxProcNetDev(const QByteArray &content, quint64 &rxBytes, quint64 &txBytes);
+    static bool readLinuxCpuTempCelsius(double &tempCelsius,
+                                        const QString &thermalRoot = QStringLiteral("/sys/class/thermal"));
+
 protected:
     void paintEvent(QPaintEvent *event) override;
 

@@ -13,11 +13,24 @@ else()
     set(GHOSTTY_UNION_LINUX FALSE)
 endif()
 
+option(GHOSTTY_UNION_ENABLE_KSYSGUARD
+    "Enable KDE KSysGuard D-Bus telemetry backend on Linux when Qt6 KSysGuard is available" ON)
+
 if(GHOSTTY_UNION_LINUX)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Network DBus Test)
-    find_package(KSysGuard CONFIG REQUIRED)
+    if(GHOSTTY_UNION_ENABLE_KSYSGUARD)
+        find_package(KSysGuard 6.0 CONFIG QUIET)
+    endif()
+    if(KSysGuard_FOUND AND TARGET KSysGuard::SystemStats AND TARGET KSysGuard::Formatter)
+        set(GHOSTTY_UNION_HAS_KSYSGUARD TRUE)
+        message(STATUS "Ghostty Union: using KDE KSysGuard 6 D-Bus telemetry backend")
+    else()
+        set(GHOSTTY_UNION_HAS_KSYSGUARD FALSE)
+        message(STATUS "Ghostty Union: Qt6 KSysGuard 6.0+ not found (or disabled); using native Linux /proc telemetry backend")
+    endif()
 else()
     find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Network Test)
+    set(GHOSTTY_UNION_HAS_KSYSGUARD FALSE)
 endif()
 
 find_package(ghostty-vt 1.0 CONFIG QUIET)
@@ -82,15 +95,17 @@ target_link_libraries(ghostty-union-core PUBLIC
     Qt6::Network
 )
 if(GHOSTTY_UNION_LINUX)
-    target_link_libraries(ghostty-union-core PUBLIC
-        Qt6::DBus
-        KSysGuard::SystemStats
-        KSysGuard::Formatter
-    )
-    target_compile_definitions(ghostty-union-core PUBLIC
-        GHOSTTY_UNION_USE_KSYSGUARD=1
-        GHOSTTY_UNION_USE_DBUS=1
-    )
+    target_link_libraries(ghostty-union-core PUBLIC Qt6::DBus)
+    target_compile_definitions(ghostty-union-core PUBLIC GHOSTTY_UNION_USE_DBUS=1)
+    if(GHOSTTY_UNION_HAS_KSYSGUARD)
+        target_link_libraries(ghostty-union-core PUBLIC
+            KSysGuard::SystemStats
+            KSysGuard::Formatter
+        )
+        target_compile_definitions(ghostty-union-core PUBLIC GHOSTTY_UNION_USE_KSYSGUARD=1)
+    else()
+        target_compile_definitions(ghostty-union-core PUBLIC GHOSTTY_UNION_USE_KSYSGUARD=0)
+    endif()
 else()
     target_compile_definitions(ghostty-union-core PUBLIC
         GHOSTTY_UNION_USE_KSYSGUARD=0
