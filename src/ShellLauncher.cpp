@@ -7,8 +7,15 @@ namespace GhosttyUnionShell {
 
 namespace {
 
+bool isUncOrNetworkSharePath(const QString &path) {
+    return path.size() >= 2 &&
+           (path[0] == QLatin1Char('/') || path[0] == QLatin1Char('\\')) &&
+           (path[1] == QLatin1Char('/') || path[1] == QLatin1Char('\\'));
+}
+
 bool isWindowsDriveLikePath(const QString &path) {
-    return path.size() >= 2 && path[0].isLetter() && path[1] == QLatin1Char(':');
+    return path.size() >= 3 && path[0].isLetter() && path[1] == QLatin1Char(':') &&
+           (path[2] == QLatin1Char('\\') || path[2] == QLatin1Char('/'));
 }
 
 bool isPosixGuestLikePath(const QString &path) {
@@ -47,14 +54,15 @@ QString toWindowsSeparators(QString path) {
 }
 
 bool isValidWindowsNativeDir(const QString &path) {
-    if (path.isEmpty() || hasInvalidControlChars(path) || isPosixGuestLikePath(path)) {
+    if (path.isEmpty() || hasInvalidControlChars(path) || isPosixGuestLikePath(path) ||
+        isUncOrNetworkSharePath(path)) {
         return false;
     }
     if (currentTargetOs() == TargetOs::Windows) {
         const QFileInfo fi(path);
         return fi.exists() && fi.isDir();
     }
-    return isWindowsDriveLikePath(path) || path.startsWith(QLatin1String("\\\\"));
+    return isWindowsDriveLikePath(path);
 }
 
 } // namespace
@@ -74,10 +82,40 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
 
     plan.program = request.profile.program;
 
+    const Qt::CaseSensitivity envCase =
+        (request.targetOs == TargetOs::Windows) ? Qt::CaseInsensitive : Qt::CaseSensitive;
+    auto eraseMatchingEnvSet = [&](const QString &key) {
+        for (auto it = plan.envSet.begin(); it != plan.envSet.end();) {
+            if (it.key().compare(key, envCase) == 0) {
+                it = plan.envSet.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    };
+    auto eraseMatchingEnvUnset = [&](const QString &key) {
+        for (qsizetype i = plan.envUnset.size() - 1; i >= 0; --i) {
+            if (plan.envUnset[i].compare(key, envCase) == 0) {
+                plan.envUnset.removeAt(i);
+            }
+        }
+    };
+    auto setInternalEnv = [&](const QString &key, const QString &val) {
+        eraseMatchingEnvSet(key);
+        eraseMatchingEnvUnset(key);
+        plan.envSet.insert(key, val);
+    };
+    auto unsetInternalEnv = [&](const QString &key) {
+        eraseMatchingEnvSet(key);
+        eraseMatchingEnvUnset(key);
+        plan.envUnset.append(key);
+    };
+
     // Apply profile-defined environment first; internal hooks apply afterward with final precedence.
     for (auto it = request.profile.env.constBegin(); it != request.profile.env.constEnd(); ++it) {
         if (!it.key().isEmpty() && !it.key().contains(QLatin1Char('=')) &&
             !hasInvalidControlChars(it.key()) && !hasInvalidControlChars(it.value())) {
+            eraseMatchingEnvSet(it.key());
             plan.envSet.insert(it.key(), it.value());
         }
     }
@@ -105,23 +143,25 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
     }
 
     if (request.targetOs == TargetOs::Windows) {
-        plan.envSet.insert(QStringLiteral("TERM"), QStringLiteral("xterm-256color"));
-        plan.envSet.insert(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
-        plan.envSet.insert(QStringLiteral("TERM_PROGRAM"), QStringLiteral("ghostty"));
-        plan.envSet.insert(QStringLiteral("TERM_PROGRAM_VERSION"), QStringLiteral("1.4.0"));
-        plan.envSet.insert(QStringLiteral("WT_SESSION"), QStringLiteral("ghostty-union"));
+        setInternalEnv(QStringLiteral("TERM"), QStringLiteral("xterm-256color"));
+        setInternalEnv(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
+        setInternalEnv(QStringLiteral("TERM_PROGRAM"), QStringLiteral("ghostty"));
+        setInternalEnv(QStringLiteral("TERM_PROGRAM_VERSION"), QStringLiteral("1.4.0"));
+        setInternalEnv(QStringLiteral("WT_SESSION"), QStringLiteral("ghostty-union"));
 
         if (plan.historyMode == HistoryMode::PowerShellPsReadLine && !request.paneHistoryPath.isEmpty()) {
-            plan.envSet.insert(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"),
-                               toWindowsSeparators(request.paneHistoryPath));
+            setInternalEnv(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"),
+                           toWindowsSeparators(request.paneHistoryPath));
         } else {
-            plan.envUnset.append(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"));
+            unsetInternalEnv(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"));
         }
 
         QStringList winArgs;
         if (request.profile.kind == ShellKind::WindowsWsl) {
-            winArgs.append(QStringLiteral("-d"));
-            winArgs.append(request.profile.wslDistro);
+            if (!request.profile.wslDistro.isEmpty()) {
+                winArgs.append(QStringLiteral("-d"));
+                winArgs.append(request.profile.wslDistro);
+            }
 
             const QString trimmedCwd = request.workingDirectory.trimmed();
             QString wslCdArg = QStringLiteral("~");
@@ -153,59 +193,59 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
     }
 
     // POSIX (Linux / macOS) launch plan
-    plan.envSet.insert(QStringLiteral("TERM"),
-                       request.hasGhosttyTerminfo ? QStringLiteral("xterm-ghostty")
-                                                  : QStringLiteral("xterm-256color"));
+    setInternalEnv(QStringLiteral("TERM"),
+                   request.hasGhosttyTerminfo ? QStringLiteral("xterm-ghostty")
+                                              : QStringLiteral("xterm-256color"));
     if (request.hasGhosttyTerminfo) {
-        plan.envSet.insert(QStringLiteral("TERMINFO"), QStringLiteral("/usr/share/terminfo"));
+        setInternalEnv(QStringLiteral("TERMINFO"), QStringLiteral("/usr/share/terminfo"));
     }
-    plan.envSet.insert(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
-    plan.envSet.insert(QStringLiteral("TERM_PROGRAM"), QStringLiteral("ghostty"));
-    plan.envSet.insert(QStringLiteral("TERM_PROGRAM_VERSION"), QStringLiteral("1.4.0"));
+    setInternalEnv(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
+    setInternalEnv(QStringLiteral("TERM_PROGRAM"), QStringLiteral("ghostty"));
+    setInternalEnv(QStringLiteral("TERM_PROGRAM_VERSION"), QStringLiteral("1.4.0"));
     if (request.hasGhosttyResources) {
-        plan.envSet.insert(QStringLiteral("GHOSTTY_RESOURCES_DIR"), QStringLiteral("/usr/share/ghostty"));
-        plan.envSet.insert(QStringLiteral("GHOSTTY_BIN_DIR"), QStringLiteral("/usr/bin"));
-        plan.envSet.insert(QStringLiteral("GHOSTTY_SHELL_FEATURES"), QStringLiteral("cursor,sudo,title,path"));
+        setInternalEnv(QStringLiteral("GHOSTTY_RESOURCES_DIR"), QStringLiteral("/usr/share/ghostty"));
+        setInternalEnv(QStringLiteral("GHOSTTY_BIN_DIR"), QStringLiteral("/usr/bin"));
+        setInternalEnv(QStringLiteral("GHOSTTY_SHELL_FEATURES"), QStringLiteral("cursor,sudo,title,path"));
     }
 
     if (plan.historyMode != HistoryMode::None && !request.paneHistoryPath.isEmpty()) {
-        plan.envSet.insert(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"), request.paneHistoryPath);
+        setInternalEnv(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"), request.paneHistoryPath);
     } else {
-        plan.envUnset.append(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"));
+        unsetInternalEnv(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"));
     }
 
     if (request.profile.kind == ShellKind::PosixZsh) {
         if (plan.historyMode == HistoryMode::ZshWrapper && !request.zshWrapperDir.isEmpty()) {
-            plan.envSet.insert(QStringLiteral("ZDOTDIR"), request.zshWrapperDir);
+            setInternalEnv(QStringLiteral("ZDOTDIR"), request.zshWrapperDir);
             if (!request.ghosttyZshEnvPath.isEmpty()) {
-                plan.envSet.insert(QStringLiteral("GHOSTTY_UNION_GHOSTTY_ZSHENV"), request.ghosttyZshEnvPath);
+                setInternalEnv(QStringLiteral("GHOSTTY_UNION_GHOSTTY_ZSHENV"), request.ghosttyZshEnvPath);
                 if (!request.origZdotDir.isEmpty()) {
-                    plan.envSet.insert(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"), request.origZdotDir);
+                    setInternalEnv(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"), request.origZdotDir);
                 } else {
-                    plan.envUnset.append(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"));
+                    unsetInternalEnv(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"));
                 }
-                plan.envUnset.append(QStringLiteral("GHOSTTY_UNION_ORIG_ZDOTDIR"));
+                unsetInternalEnv(QStringLiteral("GHOSTTY_UNION_ORIG_ZDOTDIR"));
             } else {
-                plan.envUnset.append(QStringLiteral("GHOSTTY_UNION_GHOSTTY_ZSHENV"));
-                plan.envUnset.append(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"));
+                unsetInternalEnv(QStringLiteral("GHOSTTY_UNION_GHOSTTY_ZSHENV"));
+                unsetInternalEnv(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"));
                 if (!request.origZdotDir.isEmpty()) {
-                    plan.envSet.insert(QStringLiteral("GHOSTTY_UNION_ORIG_ZDOTDIR"), request.origZdotDir);
+                    setInternalEnv(QStringLiteral("GHOSTTY_UNION_ORIG_ZDOTDIR"), request.origZdotDir);
                 } else {
-                    plan.envUnset.append(QStringLiteral("GHOSTTY_UNION_ORIG_ZDOTDIR"));
+                    unsetInternalEnv(QStringLiteral("GHOSTTY_UNION_ORIG_ZDOTDIR"));
                 }
             }
         } else if (!request.ghosttyZshDir.isEmpty()) {
             if (!request.origZdotDir.isEmpty()) {
-                plan.envSet.insert(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"), request.origZdotDir);
+                setInternalEnv(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"), request.origZdotDir);
             } else {
-                plan.envUnset.append(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"));
+                unsetInternalEnv(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"));
             }
-            plan.envSet.insert(QStringLiteral("ZDOTDIR"), request.ghosttyZshDir);
+            setInternalEnv(QStringLiteral("ZDOTDIR"), request.ghosttyZshDir);
         }
     }
 
-    plan.envUnset.append(QStringLiteral("LINES"));
-    plan.envUnset.append(QStringLiteral("COLUMNS"));
+    unsetInternalEnv(QStringLiteral("LINES"));
+    unsetInternalEnv(QStringLiteral("COLUMNS"));
 
     plan.posixArgv.append(plan.program);
     if (plan.historyMode == HistoryMode::BashRc && !request.bashRcPath.isEmpty()) {

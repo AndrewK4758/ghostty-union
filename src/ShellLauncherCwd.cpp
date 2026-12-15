@@ -7,8 +7,15 @@ namespace GhosttyUnionShell {
 
 namespace {
 
+bool isUncOrNetworkSharePath(const QString &path) {
+    return path.size() >= 2 &&
+           (path[0] == QLatin1Char('/') || path[0] == QLatin1Char('\\')) &&
+           (path[1] == QLatin1Char('/') || path[1] == QLatin1Char('\\'));
+}
+
 bool isWindowsDriveLikePath(const QString &path) {
-    return path.size() >= 2 && path[0].isLetter() && path[1] == QLatin1Char(':');
+    return path.size() >= 3 && path[0].isLetter() && path[1] == QLatin1Char(':') &&
+           (path[2] == QLatin1Char('\\') || path[2] == QLatin1Char('/'));
 }
 
 bool isPosixGuestLikePath(const QString &path) {
@@ -26,7 +33,7 @@ QString defaultFallbackHome(const QString &fallbackHome) {
 }
 
 bool isValidNativeCwdForOs(const QString &path, TargetOs os) {
-    if (path.isEmpty() || hasInvalidControlChars(path)) {
+    if (path.isEmpty() || hasInvalidControlChars(path) || isUncOrNetworkSharePath(path)) {
         return false;
     }
     if (os == TargetOs::Windows) {
@@ -37,7 +44,7 @@ bool isValidNativeCwdForOs(const QString &path, TargetOs os) {
             const QFileInfo fi(path);
             return fi.exists() && fi.isDir();
         }
-        return isWindowsDriveLikePath(path) || path.startsWith(QLatin1String("\\\\"));
+        return isWindowsDriveLikePath(path);
     }
     if (os == currentTargetOs()) {
         const QFileInfo fi(path);
@@ -65,7 +72,7 @@ bool shouldAcceptOsc7Host(CwdPolicy policy) {
 bool isValidWslGuestPath(const QString &path) {
     const QString trimmed = path.trimmed();
     if (trimmed.isEmpty() || hasInvalidControlChars(trimmed) ||
-        trimmed.startsWith(QLatin1Char('-'))) {
+        trimmed.startsWith(QLatin1Char('-')) || isUncOrNetworkSharePath(trimmed)) {
         return false;
     }
     return trimmed.startsWith(QLatin1Char('/')) ||
@@ -138,15 +145,11 @@ QString resolveRestoredCwd(const ShellProfile &profile,
         return QStringLiteral("~");
     }
 
-    if (!trimmed.isEmpty() && !hasInvalidControlChars(trimmed)) {
+    if (isValidNativeCwdForOs(trimmed, os)) {
         if (os == currentTargetOs()) {
-            const QFileInfo fi(trimmed);
-            if (fi.exists() && fi.isDir()) {
-                return fi.absoluteFilePath();
-            }
-        } else if (isValidNativeCwdForOs(trimmed, os)) {
-            return trimmed;
+            return QFileInfo(trimmed).absoluteFilePath();
         }
+        return trimmed;
     }
     return defaultFallbackHome(fallbackHome);
 }

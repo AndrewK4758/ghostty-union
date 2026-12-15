@@ -297,9 +297,22 @@ ProfilesMergeResult mergeUserProfilesFile(const QList<ShellProfile> &builtInProf
             }
         }
 
-        if (entryValid && candidate.displayName.isEmpty()) {
-            candidate.displayName = candidate.fallbackTitle();
+        if (entryValid && candidate.kind == ShellKind::WindowsWsl && candidate.wslDistro.isEmpty()) {
+            for (int i = 0; i < candidate.args.size(); ++i) {
+                if (candidate.args[i] == QLatin1String("-d") || candidate.args[i] == QLatin1String("--distribution")) {
+                    if (i + 1 >= candidate.args.size() || !isValidWslDistroName(candidate.args[i + 1])) {
+                        entryValid = false;
+                        reason = QStringLiteral("invalid_wsl_distro_name");
+                    } else {
+                        candidate.wslDistro = candidate.args[i + 1];
+                        candidate.args.removeAt(i + 1);
+                        candidate.args.removeAt(i);
+                    }
+                    break;
+                }
+            }
         }
+        if (entryValid && candidate.displayName.isEmpty()) candidate.displayName = candidate.fallbackTitle();
         if (entryValid && !candidate.isValid()) {
             entryValid = false;
             reason = QStringLiteral("profile_invariant_failed");
@@ -341,44 +354,33 @@ bool saveUserProfilesFile(const QList<ShellProfile> &profiles,
 
     QJsonArray arr;
     for (const ShellProfile &p : profiles) {
-        if (!p.isValid()) {
-            continue;
-        }
+        if (!p.isValid()) continue;
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), p.id);
         obj.insert(QStringLiteral("name"), p.displayName);
         obj.insert(QStringLiteral("program"), p.program);
         if (!p.args.isEmpty()) {
             QJsonArray argsArr;
-            for (const QString &a : p.args) {
-                argsArr.append(a);
-            }
+            for (const QString &a : p.args) argsArr.append(a);
             obj.insert(QStringLiteral("args"), argsArr);
         }
         if (!p.env.isEmpty()) {
             QJsonObject envObj;
-            for (auto it = p.env.constBegin(); it != p.env.constEnd(); ++it) {
-                envObj.insert(it.key(), it.value());
-            }
+            for (auto it = p.env.constBegin(); it != p.env.constEnd(); ++it) envObj.insert(it.key(), it.value());
             obj.insert(QStringLiteral("env"), envObj);
         }
-        if (!p.startingDirectory.isEmpty()) {
-            obj.insert(QStringLiteral("startingDirectory"), p.startingDirectory);
-        }
-        if (!p.wslDistro.isEmpty()) {
-            obj.insert(QStringLiteral("wslDistro"), p.wslDistro);
-        }
-        if (p.hidden) {
-            obj.insert(QStringLiteral("hidden"), true);
-        }
+        if (!p.startingDirectory.isEmpty()) obj.insert(QStringLiteral("startingDirectory"), p.startingDirectory);
+        if (!p.wslDistro.isEmpty()) obj.insert(QStringLiteral("wslDistro"), p.wslDistro);
+        if (p.hidden) obj.insert(QStringLiteral("hidden"), true);
         arr.append(obj);
     }
     root.insert(QStringLiteral("profiles"), arr);
 
     QSaveFile out(resolvedPath);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        return false;
-    }
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+#ifndef Q_OS_WIN
+    out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#endif
     const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
     if (out.write(bytes) != bytes.size()) {
         out.cancelWriting();

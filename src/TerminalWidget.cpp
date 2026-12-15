@@ -1369,6 +1369,37 @@ bool TerminalWidget::switchShellProfile(const GhosttyUnionShell::ShellProfile &p
         return false;
     }
 
+    // Validate replacement executable before tearing down the live PTY so a bad profile
+    // never destroys the running pane/tab/window.
+    {
+        const QString prog = profile.program.trimmed();
+        bool executableOk = false;
+#ifdef Q_OS_WIN
+        if (prog.contains(QLatin1Char('/')) || prog.contains(QLatin1Char('\\'))) {
+            executableOk = QFileInfo(prog).isFile();
+        } else {
+            executableOk = !QStandardPaths::findExecutable(prog).isEmpty();
+        }
+#else
+        if (prog.contains(QLatin1Char('/'))) {
+            const QFileInfo fi(prog);
+            executableOk = fi.exists() && !fi.isDir() && fi.isExecutable();
+        } else {
+            const QString found = QStandardPaths::findExecutable(prog);
+            if (!found.isEmpty()) {
+                const QFileInfo fi(found);
+                executableOk = !fi.isDir() && fi.isExecutable();
+            }
+        }
+#endif
+        if (!executableOk) {
+            QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION "
+                                   "event_name=shell.spawn.failed id="
+                                << profile.id << " program=" << profile.program << "\n";
+            return false;
+        }
+    }
+
     const QString prevLiveCwd = liveWorkingDirectory();
     const GhosttyUnionShell::ShellKind prevKind = m_shellProfile.kind;
     const QString newCwd = GhosttyUnionShell::resolveInitialCwd(
@@ -1382,6 +1413,7 @@ bool TerminalWidget::switchShellProfile(const GhosttyUnionShell::ShellProfile &p
     }
     m_paneId = GhosttyUnionHistory::generatePaneId();
     m_historyFileCreated = false;
+    m_preserveHistoryOnDestroy = false;
 
     m_shellProfile = profile;
     m_cwdPolicy = GhosttyUnionShell::cwdPolicyForProfile(m_shellProfile);
@@ -1403,8 +1435,9 @@ bool TerminalWidget::switchShellProfile(const GhosttyUnionShell::ShellProfile &p
         if (!m_exitedEmitted) {
             m_exitedEmitted = true;
             const QPointer<TerminalWidget> guard(this);
-            QTimer::singleShot(0, this, [guard]() {
-                if (guard) {
+            const uint64_t failGen = m_ptyGeneration;
+            QTimer::singleShot(0, this, [guard, failGen]() {
+                if (guard && guard->m_ptyGeneration == failGen) {
                     Q_EMIT guard->exited(guard.data(), 127);
                 }
             });
@@ -1651,7 +1684,8 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
         if (!launchReq.ghosttyZshEnvPath.isEmpty()) {
             launchReq.ghosttyZshDir = QFileInfo(launchReq.ghosttyZshEnvPath).absolutePath();
         }
-        const QString existingZdot = qEnvironmentVariable("ZDOTDIR");
+        const QString profileZdot = m_shellProfile.env.value(QStringLiteral("ZDOTDIR")).trimmed();
+        const QString existingZdot = profileZdot.isEmpty() ? qEnvironmentVariable("ZDOTDIR").trimmed() : profileZdot;
         if (!existingZdot.isEmpty() &&
             existingZdot != launchReq.zshWrapperDir &&
             (launchReq.ghosttyZshDir.isEmpty() || existingZdot != launchReq.ghosttyZshDir)) {
@@ -1681,6 +1715,9 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
         }
     } else {
         m_historyFileCreated = false;
+        if (!plan.diagnosticMessage.isEmpty()) {
+            QTextStream(stderr) << "ghostty-union: " << plan.diagnosticMessage << "\n";
+        }
     }
 
 #ifdef Q_OS_WIN
@@ -1915,7 +1952,8 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
     ::fcntl(execErrPipe[0], F_SETFD, FD_CLOEXEC);
     ::fcntl(execErrPipe[1], F_SETFD, FD_CLOEXEC);
 
-    // Materialize all argv/env byte arrays strictly BEFORE fork() for POSIX async-signal safety.
+    // Materialize full argv and envp strictly BEFORE fork() so the child calls only
+    // POSIX async-signal-safe syscalls and execve() (no post-fork setenv/malloc).
     const QByteArray cwdBytes = workingDirectory.toUtf8();
     const QByteArray execProgBytes = execProgram.toLocal8Bit();
     std::vector<QByteArray> argvStorage;
@@ -1933,16 +1971,28 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
     }
     argvPtrs.push_back(nullptr);
 
-    std::vector<std::pair<QByteArray, QByteArray>> envSetStorage;
-    envSetStorage.reserve(static_cast<size_t>(plan.envSet.size()));
-    for (auto it = plan.envSet.constBegin(); it != plan.envSet.constEnd(); ++it) {
-        envSetStorage.emplace_back(it.key().toLocal8Bit(), it.value().toLocal8Bit());
-    }
-    std::vector<QByteArray> envUnsetStorage;
-    envUnsetStorage.reserve(static_cast<size_t>(plan.envUnset.size()));
+    QProcessEnvironment childEnv = QProcessEnvironment::systemEnvironment();
     for (const QString &key : plan.envUnset) {
-        envUnsetStorage.push_back(key.toLocal8Bit());
+        childEnv.remove(key);
     }
+    for (auto it = plan.envSet.constBegin(); it != plan.envSet.constEnd(); ++it) {
+        if (it.key() == QLatin1String("TERMINFO") && childEnv.contains(QStringLiteral("TERMINFO"))) {
+            continue;
+        }
+        childEnv.insert(it.key(), it.value());
+    }
+    const QStringList envEntries = childEnv.toStringList();
+    std::vector<QByteArray> envpStorage;
+    envpStorage.reserve(static_cast<size_t>(envEntries.size()));
+    for (const QString &entry : envEntries) {
+        envpStorage.push_back(entry.toLocal8Bit());
+    }
+    std::vector<char *> envpPtrs;
+    envpPtrs.reserve(envpStorage.size() + 1);
+    for (QByteArray &entry : envpStorage) {
+        envpPtrs.push_back(entry.data());
+    }
+    envpPtrs.push_back(nullptr);
 
     const pid_t pid = ::fork();
     if (pid < 0) {
@@ -1976,15 +2026,7 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
             ::chdir(cwdBytes.constData());
         }
 
-        for (const QByteArray &key : envUnsetStorage) {
-            ::unsetenv(key.constData());
-        }
-        for (const auto &[k, v] : envSetStorage) {
-            const int overwrite = (k == "TERMINFO") ? 0 : 1;
-            ::setenv(k.constData(), v.constData(), overwrite);
-        }
-
-        ::execvp(execProgBytes.constData(), argvPtrs.data());
+        ::execve(execProgBytes.constData(), argvPtrs.data(), envpPtrs.data());
         const int err = errno;
         const ssize_t ignored = ::write(execErrPipe[1], &err, sizeof(err));
         (void)ignored;
@@ -1995,10 +2037,14 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
     ::close(slaveFd);
     ::close(execErrPipe[1]);
     int childExecErrno = 0;
-    const ssize_t errRead = ::read(execErrPipe[0], &childExecErrno, sizeof(childExecErrno));
+    ssize_t errRead = 0;
+    do {
+        errRead = ::read(execErrPipe[0], &childExecErrno, sizeof(childExecErrno));
+    } while (errRead < 0 && errno == EINTR);
     ::close(execErrPipe[0]);
     if (errRead > 0) {
-        ::waitpid(pid, nullptr, 0);
+        while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+        }
         ::close(masterFd);
         return false;
     }
@@ -2165,8 +2211,9 @@ void TerminalWidget::ensureShellSpawned() {
         if (!m_exitedEmitted) {
             m_exitedEmitted = true;
             const QPointer<TerminalWidget> guard(this);
-            QTimer::singleShot(0, this, [guard]() {
-                if (guard) {
+            const uint64_t failGen = m_ptyGeneration;
+            QTimer::singleShot(0, this, [guard, failGen]() {
+                if (guard && guard->m_ptyGeneration == failGen) {
                     Q_EMIT guard->exited(guard.data(), 127);
                 }
             });

@@ -96,7 +96,7 @@ bool ShellProfile::isValid() const {
     if (hasInvalidControlChars(displayName) || hasInvalidControlChars(startingDirectory)) {
         return false;
     }
-    if (kind == ShellKind::WindowsWsl && !isValidWslDistroName(wslDistro)) {
+    if (kind == ShellKind::WindowsWsl && !wslDistro.isEmpty() && !isValidWslDistroName(wslDistro)) {
         return false;
     }
     for (const QString &a : args) {
@@ -188,23 +188,24 @@ ShellProfile profileFromCommandOverride(const QString &shellOverride, TargetOs o
     p.kind = classifyShellExecutable(p.program);
     const QString base = stripExeSuffix(extractBaseName(p.program)).toLower();
     if (p.kind == ShellKind::WindowsWsl) {
-        for (int i = 0; i + 1 < p.args.size(); ++i) {
+        for (int i = 0; i < p.args.size(); ++i) {
             if (p.args[i] == QLatin1String("-d") || p.args[i] == QLatin1String("--distribution")) {
-                if (isValidWslDistroName(p.args[i + 1])) {
-                    p.wslDistro = p.args[i + 1];
-                    p.args.removeAt(i + 1);
-                    p.args.removeAt(i);
-                }
+                if (i + 1 >= p.args.size() || !isValidWslDistroName(p.args[i + 1])) return {};
+                p.wslDistro = p.args[i + 1];
+                p.args.removeAt(i + 1);
+                p.args.removeAt(i);
                 break;
             }
         }
     }
-    p.id = p.wslDistro.isEmpty()
-               ? QStringLiteral("adhoc:%1").arg(base.isEmpty() ? QStringLiteral("shell") : base)
-               : QStringLiteral("wsl:%1").arg(p.wslDistro);
-    p.displayName = p.wslDistro.isEmpty()
-                        ? friendlyDisplayNameForBase(base)
-                        : QStringLiteral("%1 (WSL)").arg(p.wslDistro);
+    if (p.wslDistro.isEmpty()) {
+        p.id = QStringLiteral("adhoc:%1").arg(base.isEmpty() ? QStringLiteral("shell") : base);
+    } else {
+        p.id = p.args.isEmpty() ? QStringLiteral("wsl:%1").arg(p.wslDistro)
+                                : QStringLiteral("adhoc:wsl:%1").arg(p.wslDistro);
+    }
+    p.displayName = p.wslDistro.isEmpty() ? friendlyDisplayNameForBase(base)
+                                          : QStringLiteral("%1 (WSL)").arg(p.wslDistro);
     p.builtIn = false;
     return p;
 }
@@ -314,7 +315,20 @@ RestoreProfileResult resolveProfileForRestore(const QString &savedProfileId,
             adhoc.program = trimmedProg;
             adhoc.args = savedArgs;
             adhoc.kind = classifyShellExecutable(trimmedProg);
-            adhoc.displayName = adhoc.fallbackTitle();
+            if (adhoc.kind == ShellKind::WindowsWsl) {
+                for (int i = 0; i + 1 < adhoc.args.size(); ++i) {
+                    if (adhoc.args[i] == QLatin1String("-d") || adhoc.args[i] == QLatin1String("--distribution")) {
+                        if (isValidWslDistroName(adhoc.args[i + 1])) {
+                            adhoc.wslDistro = adhoc.args[i + 1];
+                            adhoc.args.removeAt(i + 1);
+                            adhoc.args.removeAt(i);
+                        }
+                        break;
+                    }
+                }
+            }
+            adhoc.displayName = adhoc.wslDistro.isEmpty() ? adhoc.fallbackTitle()
+                                                          : QStringLiteral("%1 (WSL)").arg(adhoc.wslDistro);
             adhoc.builtIn = false;
             if (adhoc.isValid()) {
                 return {adhoc, false, {}};

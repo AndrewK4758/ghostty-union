@@ -3988,6 +3988,7 @@ private Q_SLOTS:
         winPwsh.kind = ShellKind::PowerShell;
         winPwsh.env.insert(QStringLiteral("USER_VAR"), QStringLiteral("keep"));
         winPwsh.env.insert(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"), QStringLiteral("spoofed"));
+        winPwsh.env.insert(QStringLiteral("ghostty_union_pane_histfile"), QStringLiteral("lowercase_spoofed"));
 
         ShellLaunchRequest winPsReq;
         winPsReq.profile = winPwsh;
@@ -4002,12 +4003,38 @@ private Q_SLOTS:
         QCOMPARE(winPsPlan.envSet.value(QStringLiteral("USER_VAR")), QStringLiteral("keep"));
         QCOMPARE(winPsPlan.envSet.value(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE")),
                  QStringLiteral("C:\\Users\\dev\\pane.history"));
+        QVERIFY(!winPsPlan.envSet.contains(QStringLiteral("ghostty_union_pane_histfile")));
 
-        // Conflicting PowerShell -File suppresses -Command history injection
+        // Conflicting PowerShell -File suppresses -Command history injection and strips spoofed histfile from envSet
         winPsReq.profile.args = QStringList{QStringLiteral("-File"), QStringLiteral("init.ps1")};
         const ShellLaunchPlan winPsFilePlan = compileLaunchPlan(winPsReq);
         QCOMPARE(winPsFilePlan.historyMode, HistoryMode::None);
         QVERIFY(!winPsFilePlan.win32CommandLine.contains(QLatin1String("-NoExit")));
+        QVERIFY(!winPsFilePlan.envSet.contains(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE")));
+        QVERIFY(!winPsFilePlan.envSet.contains(QStringLiteral("ghostty_union_pane_histfile")));
+        QVERIFY(winPsFilePlan.envUnset.contains(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE")));
+
+        // POSIX Zsh unset keys (GHOSTTY_UNION_GHOSTTY_ZSHENV, LINES, COLUMNS) are stripped from envSet
+        ShellProfile zshEnvProf;
+        zshEnvProf.id = QStringLiteral("zsh");
+        zshEnvProf.program = QStringLiteral("/usr/bin/zsh");
+        zshEnvProf.kind = ShellKind::PosixZsh;
+        zshEnvProf.env.insert(QStringLiteral("GHOSTTY_UNION_GHOSTTY_ZSHENV"), QStringLiteral("/tmp/evil.zsh"));
+        zshEnvProf.env.insert(QStringLiteral("LINES"), QStringLiteral("9"));
+        zshEnvProf.env.insert(QStringLiteral("COLUMNS"), QStringLiteral("42"));
+        ShellLaunchRequest zshEnvReq;
+        zshEnvReq.profile = zshEnvProf;
+        zshEnvReq.targetOs = TargetOs::Linux;
+        zshEnvReq.enablePaneHistory = true;
+        zshEnvReq.paneHistoryPath = QStringLiteral("/tmp/z.history");
+        zshEnvReq.zshWrapperDir = QStringLiteral("/tmp/zwrap");
+        const ShellLaunchPlan zshEnvPlan = compileLaunchPlan(zshEnvReq);
+        QVERIFY(!zshEnvPlan.envSet.contains(QStringLiteral("GHOSTTY_UNION_GHOSTTY_ZSHENV")));
+        QVERIFY(zshEnvPlan.envUnset.contains(QStringLiteral("GHOSTTY_UNION_GHOSTTY_ZSHENV")));
+        QVERIFY(!zshEnvPlan.envSet.contains(QStringLiteral("LINES")));
+        QVERIFY(zshEnvPlan.envUnset.contains(QStringLiteral("LINES")));
+        QVERIFY(!zshEnvPlan.envSet.contains(QStringLiteral("COLUMNS")));
+        QVERIFY(zshEnvPlan.envUnset.contains(QStringLiteral("COLUMNS")));
 
         // Windows WSL launch: guest Linux path + empty CWD -> explicit --cd ~ and zero history
         ShellProfile wslProf;
@@ -4035,6 +4062,56 @@ private Q_SLOTS:
         const ShellLaunchPlan wslHomePlan = compileLaunchPlan(wslReq);
         QCOMPARE(wslHomePlan.win32CommandLine, QStringLiteral("wsl.exe -d Ubuntu-24.04 --cd ~"));
         QVERIFY(wslHomePlan.win32CurrentDirectory.isEmpty());
+
+        // Default-distro wsl.exe (empty wslDistro) is valid and emits wsl.exe --cd ~
+        const ShellProfile defaultWsl = profileFromCommandOverride(QStringLiteral("wsl.exe"), TargetOs::Windows);
+        QVERIFY(defaultWsl.isValid());
+        QVERIFY(defaultWsl.wslDistro.isEmpty());
+        ShellLaunchRequest defWslReq;
+        defWslReq.profile = defaultWsl;
+        defWslReq.targetOs = TargetOs::Windows;
+        defWslReq.enablePaneHistory = true;
+        const ShellLaunchPlan defWslPlan = compileLaunchPlan(defWslReq);
+        QVERIFY(defWslPlan.valid);
+        QCOMPARE(defWslPlan.win32CommandLine, QStringLiteral("wsl.exe --cd ~"));
+
+        // Ad-hoc wsl.exe with extra args uses adhoc:wsl:<distro> and round-trips through restore
+        const ShellProfile adhocWsl = profileFromCommandOverride(
+            QStringLiteral("wsl.exe -d Ubuntu -u root"), TargetOs::Windows);
+        QVERIFY(adhocWsl.isValid());
+        QCOMPARE(adhocWsl.id, QStringLiteral("adhoc:wsl:Ubuntu"));
+        QCOMPARE(adhocWsl.wslDistro, QStringLiteral("Ubuntu"));
+        QCOMPARE(adhocWsl.args, QStringList({QStringLiteral("-u"), QStringLiteral("root")}));
+        ShellCatalog emptyWinCat;
+        const RestoreProfileResult adhocWslRestored = resolveProfileForRestore(
+            adhocWsl.id, adhocWsl.program,
+            QStringList{QStringLiteral("-d"), QStringLiteral("Ubuntu"), QStringLiteral("-u"), QStringLiteral("root")},
+            emptyWinCat, std::nullopt, TargetOs::Windows);
+        QVERIFY(!adhocWslRestored.usedFallback);
+        QCOMPARE(adhocWslRestored.profile.wslDistro, QStringLiteral("Ubuntu"));
+        QCOMPARE(adhocWslRestored.profile.args, QStringList({QStringLiteral("-u"), QStringLiteral("root")}));
+
+        // profiles.json WSL entries using args: ["-d", "Ubuntu", "-u", "root"] and default wsl.exe are accepted
+        {
+            QTemporaryDir wslCfgTmp;
+            QVERIFY(wslCfgTmp.isValid());
+            const QString wslCfgPath = QDir(wslCfgTmp.path()).filePath(QStringLiteral("profiles.json"));
+            QFile wf(wslCfgPath);
+            QVERIFY(wf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            wf.write(R"({"version":1,"profiles":[
+                {"id":"ubuntu-root","name":"Ubuntu Root","program":"wsl.exe","args":["-d","Ubuntu","-u","root"]},
+                {"id":"wsl-default","name":"Default WSL","program":"wsl.exe"}
+            ]})");
+            wf.close();
+            const ProfilesMergeResult wslCfgRes = mergeUserProfilesFile({}, wslCfgPath);
+            QVERIFY(wslCfgRes.diagnostics.isEmpty());
+            const auto uRoot = findProfileByIdOrName(wslCfgRes.mergedProfiles, QStringLiteral("ubuntu-root"));
+            const auto wDef = findProfileByIdOrName(wslCfgRes.mergedProfiles, QStringLiteral("wsl-default"));
+            QVERIFY(uRoot.has_value() && wDef.has_value());
+            QCOMPARE(uRoot->wslDistro, QStringLiteral("Ubuntu"));
+            QCOMPARE(uRoot->args, QStringList({QStringLiteral("-u"), QStringLiteral("root")}));
+            QVERIFY(wDef->wslDistro.isEmpty());
+        }
 
         // Invalid flag-like WSL distro rejected fail-closed
         ShellProfile badWsl = wslProf;
@@ -4092,7 +4169,7 @@ private Q_SLOTS:
         QCOMPARE(resolveLiveCwd(CwdPolicy::Osc7Preferred, QStringLiteral("/tmp/start"), false, QStringLiteral("/tmp/proc")),
                  QStringLiteral("/tmp/proc"));
 
-        // Windows WSL OSC 7 custom hostname accepted; post-decode control char rejected
+        // Windows WSL OSC 7 custom hostname accepted; post-decode control chars and UNC shares rejected
         QCOMPARE(GhosttyUnionLink::parseOsc7Pwd(
                      QStringLiteral("file://custom-wsl-host/home/dev/repo"),
                      QStringLiteral("WIN-PC"),
@@ -4103,6 +4180,30 @@ private Q_SLOTS:
                     QStringLiteral("WIN-PC"),
                     /*allowAnyHost=*/true)
                     .isEmpty());
+        QVERIFY(GhosttyUnionLink::parseOsc7Pwd(
+                    QStringLiteral("file://anyhost/%2f%2fattacker.com%2fshare"),
+                    QStringLiteral("WIN-PC"),
+                    /*allowAnyHost=*/true)
+                    .isEmpty());
+        QVERIFY(GhosttyUnionLink::parseOsc7Pwd(
+                    QStringLiteral("file://anyhost/%5cattacker.com%5cshare"),
+                    QStringLiteral("WIN-PC"),
+                    /*allowAnyHost=*/true)
+                    .isEmpty());
+        QVERIFY(GhosttyUnionLink::parseOsc7Pwd(
+                    QStringLiteral("kitty-shell-cwd://anyhost//attacker.com/share"),
+                    QStringLiteral("WIN-PC"),
+                    /*allowAnyHost=*/true)
+                    .isEmpty());
+        QVERIFY(GhosttyUnionLink::parseOsc7Pwd(
+                    QStringLiteral("//attacker.com/share"),
+                    QStringLiteral("WIN-PC"),
+                    /*allowAnyHost=*/false)
+                    .isEmpty());
+        QVERIFY(!isValidWslGuestPath(QStringLiteral("//attacker.com/share")));
+        QCOMPARE(resolveRestoredCwd(winPwsh, QStringLiteral("//attacker.com/share"),
+                                    TargetOs::Windows, QStringLiteral("C:\\Users\\ak")),
+                 QStringLiteral("C:\\Users\\ak"));
 
         // WSL restore & cross-namespace resolveInitialCwd sanitization + startingDirectory precedence
         QCOMPARE(resolveRestoredCwd(wslProf, QStringLiteral("/home/dev/repo"), TargetOs::Windows),
@@ -4127,14 +4228,23 @@ private Q_SLOTS:
                                    ShellKind::WindowsWsl, TargetOs::Windows, QStringLiteral("C:\\Users\\ak")),
                  QStringLiteral("C:\\Users\\ak"));
         // startingDirectory applies when explicitCwd is empty, and explicitCwd overrides startingDirectory
+        // Use real OS-built temporary directories so the test passes identically on Linux, macOS, and Windows.
+        QTemporaryDir cwdTmp;
+        QVERIFY(cwdTmp.isValid());
+        const QString startDir = QDir(cwdTmp.path()).filePath(QStringLiteral("projects"));
+        const QString explicitDir = QDir(cwdTmp.path()).filePath(QStringLiteral("explicit"));
+        const QString otherDir = QDir(cwdTmp.path()).filePath(QStringLiteral("other"));
+        QVERIFY(QDir().mkpath(startDir));
+        QVERIFY(QDir().mkpath(explicitDir));
+        QVERIFY(QDir().mkpath(otherDir));
         ShellProfile startDirProf = winPwsh;
-        startDirProf.startingDirectory = QStringLiteral("C:\\Projects");
-        QCOMPARE(resolveInitialCwd(startDirProf, QString(), QStringLiteral("C:\\Other"),
-                                   ShellKind::PowerShell, TargetOs::Windows, QStringLiteral("C:\\Users\\ak")),
-                 QStringLiteral("C:\\Projects"));
-        QCOMPARE(resolveInitialCwd(startDirProf, QStringLiteral("C:\\Explicit"), QStringLiteral("C:\\Other"),
-                                   ShellKind::PowerShell, TargetOs::Windows, QStringLiteral("C:\\Users\\ak")),
-                 QStringLiteral("C:\\Explicit"));
+        startDirProf.startingDirectory = startDir;
+        QCOMPARE(resolveInitialCwd(startDirProf, QString(), otherDir,
+                                   ShellKind::PowerShell, currentTargetOs(), cwdTmp.path()),
+                 startDir);
+        QCOMPARE(resolveInitialCwd(startDirProf, explicitDir, otherDir,
+                                   ShellKind::PowerShell, currentTargetOs(), cwdTmp.path()),
+                 explicitDir);
     }
 
     [[maybe_unused]] static void testShellProfileSessionCliAndUi() {
@@ -4525,12 +4635,99 @@ private Q_SLOTS:
         QVERIFY(pane2 && pane2->activeTerminal());
         QCOMPARE(pane2->activeTerminal()->shellProfile().id, secondProf.id);
 
+        // S-2.1: Selecting a top-level profile directly from the dropdown menu opens a new tab with that profile
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QTest::mouseClick(dropA, Qt::LeftButton);
+        QMenu *newTabDropMenu = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (newTabDropMenu = winA.findChild<QMenu *>(QStringLiteral("shellProfileMenu"))) != nullptr &&
+                newTabDropMenu->isVisible(),
+            2000);
+        QAction *newTabTopAct = nullptr;
+        for (QAction *a : newTabDropMenu->actions()) {
+            if (a->data().toString().compare(switchTargetProf.id, Qt::CaseInsensitive) == 0) {
+                newTabTopAct = a;
+                break;
+            }
+        }
+        QVERIFY(newTabTopAct != nullptr);
+        newTabTopAct->trigger();
+        newTabDropMenu->close();
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(tabsA->count(), 4);
+        auto *pane3 = qobject_cast<TerminalTabPane *>(tabsA->widget(3));
+        QVERIFY(pane3 && pane3->activeTerminal());
+        QCOMPARE(pane3->activeTerminal()->shellProfile().id, switchTargetProf.id);
+
+        // S-5.2: MainWindow session restore with missing profile ID falls back cleanly to default profile
+        {
+            SessionSplitNode missingLeaf;
+            missingLeaf.type = SessionSplitNode::Type::Terminal;
+            missingLeaf.cwd = rootTmp.path();
+            missingLeaf.active = true;
+            missingLeaf.paneId = GhosttyUnionHistory::generatePaneId();
+            missingLeaf.shellProfileId = QStringLiteral("wsl:RemovedDistro");
+            SessionWindowState restoreWinState{{}, false, 0, {SessionTabState{{}, false, missingLeaf}}};
+            MainWindow restoredWin(restoreWinState, nullptr, GhosttyUnionTheme::TerminalThemeId::SolarForge);
+            auto *rTabs = restoredWin.findChild<QTabWidget *>();
+            QVERIFY(rTabs && rTabs->count() == 1);
+            auto *rPane = qobject_cast<TerminalTabPane *>(rTabs->widget(0));
+            QVERIFY(rPane && rPane->activeTerminal());
+            QCOMPARE(rPane->activeTerminal()->shellProfile().id, secondProf.id);
+        }
+
+        // POSIX SHELL=/bin/sh on hosts where /bin/sh -> bash must still discover bash
+        if (!bashExe.isEmpty()) {
+            ShellDiscoveryContext shEnvCtx;
+            shEnvCtx.targetOs = TargetOs::Linux;
+            shEnvCtx.posixEnvShellOverride = shExe;
+            shEnvCtx.profilesConfigPath = profilesPath;
+            const ShellCatalog shEnvCat = discoverProfiles(shEnvCtx);
+            QVERIFY(findProfileByIdOrName(shEnvCat.visibleProfiles, QStringLiteral("sh")).has_value());
+            QVERIFY(findProfileByIdOrName(shEnvCat.visibleProfiles, QStringLiteral("bash")).has_value());
+        }
+
+        // Custom Zsh profile env.ZDOTDIR is preserved across the per-pane Zsh history wrapper
+        const QString zshExe = QStandardPaths::findExecutable(QStringLiteral("zsh"));
+        if (!zshExe.isEmpty()) {
+            const QString customZdot = QDir(rootTmp.path()).filePath(QStringLiteral("custom-zdotdir"));
+            QVERIFY(QDir().mkpath(customZdot));
+            const QString markerFile = QDir(rootTmp.path()).filePath(QStringLiteral("zshrc-loaded.ok"));
+            QFile zrc(QDir(customZdot).filePath(QStringLiteral(".zshrc")));
+            QVERIFY(zrc.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            zrc.write(QStringLiteral("touch \"%1\"\n").arg(markerFile).toUtf8());
+            zrc.close();
+
+            ShellProfile zdotProf;
+            zdotProf.id = QStringLiteral("custom:zdot-zsh");
+            zdotProf.displayName = QStringLiteral("Custom Zsh");
+            zdotProf.program = zshExe;
+            zdotProf.kind = ShellKind::PosixZsh;
+            zdotProf.env.insert(QStringLiteral("ZDOTDIR"), customZdot);
+            TerminalWidget zdotTerm(rootTmp.path(), nullptr, /*startShell=*/true, {}, zdotProf);
+            zdotTerm.resize(640, 400);
+            zdotTerm.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&zdotTerm));
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(markerFile), kLiveShellTimeoutMs);
+        }
+
         // Invalid executable fails pre-fork validation deterministically and emits exited(127)
         ShellProfile missingBin;
         missingBin.id = QStringLiteral("custom:missing");
         missingBin.displayName = QStringLiteral("Missing Shell");
         missingBin.program = QDir(rootTmp.path()).filePath(QStringLiteral("does-not-exist-shell"));
         missingBin.kind = ShellKind::Custom;
+
+        // Switching a LIVE pane to a missing executable returns false without destroying the pane/tab/window
+        QVERIFY(!secondTerm->switchShellProfile(missingBin));
+        QCoreApplication::processEvents();
+        QVERIFY(winA.isVisible());
+        QCOMPARE(pane0->terminalCount(), 3);
+        QCOMPARE(secondTerm->shellProfile().id, secondProf.id);
+
+        // Fresh pane spawn failure emits exited(127)
         TerminalWidget badTerm(rootTmp.path(), nullptr, /*startShell=*/true, {}, missingBin);
         QSignalSpy exitSpy(&badTerm, &TerminalWidget::exited);
         badTerm.resize(640, 400);
@@ -4538,6 +4735,17 @@ private Q_SLOTS:
         QVERIFY(QTest::qWaitForWindowExposed(&badTerm));
         QTRY_COMPARE_WITH_TIMEOUT(exitSpy.count(), 1, 3000);
         QCOMPARE(exitSpy.first().at(1).toInt(), 127);
+
+        // Generation guard: switching immediately after queued spawn failure cancels stale exited(127)
+        TerminalWidget recoverTerm(rootTmp.path(), nullptr, /*startShell=*/true, {}, missingBin);
+        QSignalSpy recoverExitSpy(&recoverTerm, &TerminalWidget::exited);
+        recoverTerm.resize(640, 400);
+        recoverTerm.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&recoverTerm));
+        QVERIFY(recoverTerm.switchShellProfile(shProf));
+        QTest::qWait(200);
+        QCOMPARE(recoverExitSpy.count(), 0);
+        QCOMPARE(recoverTerm.shellProfile().id, shProf.id);
 
         // Eager GHOSTTY_UNION_SHELL resolution sets m_shellProfile at construction time
         qputenv("GHOSTTY_UNION_SHELL", shExe.toUtf8());

@@ -65,7 +65,7 @@ QList<LxssDistroRecord> readWindowsLxssRegistry() {
             (type != REG_SZ && type != REG_EXPAND_SZ) || sizeBytes == 0) {
             return {};
         }
-        std::wstring buf(sizeBytes / sizeof(wchar_t) + 1, L'\0');
+        std::wstring buf((sizeBytes / sizeof(wchar_t)) + 2, L'\0');
         if (::RegQueryValueExW(key, valueName, nullptr, &type,
                                reinterpret_cast<LPBYTE>(buf.data()), &sizeBytes) != ERROR_SUCCESS) {
             return {};
@@ -120,13 +120,14 @@ QList<ShellProfile> discoverPosixBuiltIns(const ShellDiscoveryContext &ctx) {
         const QString canonical = fi.exists() ? fi.canonicalFilePath() : path;
         const QString canonicalKey = canonical.isEmpty() ? path : canonical;
         const QString baseLower = stripExeSuffix(extractBaseName(path)).toLower();
-        if (seenCanonical.contains(canonicalKey) || seenIds.contains(baseLower) || baseLower.isEmpty() ||
+        const QString canonicalScopedKey = baseLower + QLatin1Char(':') + canonicalKey;
+        if (seenCanonical.contains(canonicalScopedKey) || seenIds.contains(baseLower) || baseLower.isEmpty() ||
             baseLower == QLatin1String("rbash") || baseLower == QLatin1String("git-shell") ||
             baseLower == QLatin1String("nologin") || baseLower == QLatin1String("false") ||
             baseLower.contains(QLatin1String("fallback"))) {
             return;
         }
-        seenCanonical.insert(canonicalKey);
+        seenCanonical.insert(canonicalScopedKey);
         seenIds.insert(baseLower);
         ShellProfile p;
         p.id = baseLower;
@@ -200,11 +201,16 @@ QList<ShellProfile> discoverWindowsBuiltIns(const ShellDiscoveryContext &ctx) {
     if (cmdExe.isEmpty()) cmdExe = QStandardPaths::findExecutable(QStringLiteral("cmd.exe"));
     addWinShell(QStringLiteral("cmd"), QStringLiteral("Command Prompt"),
                 cmdExe.isEmpty() ? QStringLiteral("cmd.exe") : cmdExe, ShellKind::WindowsCmd);
-    for (const QString &base : {qEnvironmentVariable("ProgramFiles"),
-                                qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Programs")}) {
-        if (base.isEmpty()) continue;
+    QStringList gitBases;
+    if (const QString progFiles = qEnvironmentVariable("ProgramFiles"); !progFiles.isEmpty()) {
+        gitBases.append(progFiles);
+    }
+    if (const QString localAppData = qEnvironmentVariable("LOCALAPPDATA"); !localAppData.isEmpty()) {
+        gitBases.append(QDir(localAppData).filePath(QStringLiteral("Programs")));
+    }
+    for (const QString &base : gitBases) {
         const QString cand = QDir(base).filePath(QStringLiteral("Git/bin/bash.exe"));
-        if (QFileInfo::exists(cand)) {
+        if (QFileInfo(cand).isFile()) {
             addWinShell(QStringLiteral("git-bash"), QStringLiteral("Git Bash"),
                         QDir::toNativeSeparators(cand), ShellKind::PosixBash);
             break;

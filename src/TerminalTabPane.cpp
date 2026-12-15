@@ -335,7 +335,11 @@ GhosttyUnionSession::SessionTabState TerminalTabPane::captureSessionState() cons
             leaf.shellProfileId = prof.id;
             if (!prof.builtIn || prof.id.startsWith(QStringLiteral("adhoc:"))) {
                 leaf.shellProgram = prof.program;
-                leaf.shellArgs = prof.args;
+                if (prof.kind == GhosttyUnionShell::ShellKind::WindowsWsl && !prof.wslDistro.isEmpty()) {
+                    leaf.shellArgs = QStringList{QStringLiteral("-d"), prof.wslDistro} + prof.args;
+                } else {
+                    leaf.shellArgs = prof.args;
+                }
             }
             return leaf;
         }

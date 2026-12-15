@@ -460,6 +460,11 @@ QString parseOsc7Pwd(const QString &raw, const QString &localHostName, bool allo
         }
         return isLocalHost(host, localHostName);
     };
+    auto isUncOrNetworkSharePath = [](const QString &p) -> bool {
+        return p.size() >= 2 &&
+               (p[0] == QLatin1Char('/') || p[0] == QLatin1Char('\\')) &&
+               (p[1] == QLatin1Char('/') || p[1] == QLatin1Char('\\'));
+    };
     if (raw.startsWith(QStringLiteral("kitty-shell-cwd://"))) {
         const QString rest = raw.mid(18);
         const qsizetype slashIdx = rest.indexOf(QLatin1Char('/'));
@@ -468,7 +473,7 @@ QString parseOsc7Pwd(const QString &raw, const QString &localHostName, bool allo
         }
         const QString host = rest.left(slashIdx);
         const QString path = normalizeFileUriPath(rest.mid(slashIdx));
-        if (hasControlChars(path)) {
+        if (hasControlChars(path) || isUncOrNetworkSharePath(path)) {
             return {};
         }
         return hostAllowed(host) ? path : QString();
@@ -481,13 +486,13 @@ QString parseOsc7Pwd(const QString &raw, const QString &localHostName, bool allo
         }
         const QString host = QUrl::fromPercentEncoding(rest.left(slashIdx).toUtf8());
         const QString path = normalizeFileUriPath(QUrl::fromPercentEncoding(rest.mid(slashIdx).toUtf8()));
-        if (hasControlChars(path)) {
+        if (hasControlChars(path) || isUncOrNetworkSharePath(path)) {
             return {};
         }
         const bool validPath = path.startsWith(QLatin1Char('/')) || isWindowsDrivePath(path);
         return (hostAllowed(host) && validPath) ? path : QString();
     }
-    if (raw.startsWith(QLatin1Char('/')) || isWindowsDrivePath(raw)) {
+    if (!isUncOrNetworkSharePath(raw) && (raw.startsWith(QLatin1Char('/')) || isWindowsDrivePath(raw))) {
         return raw;
     }
     return {};
