@@ -1,3 +1,5 @@
+#include "AppConfig.h"
+#include "AppConfigWatcher.h"
 #include "MainWindow.h"
 #include "PaneHistory.h"
 #include "SessionState.h"
@@ -109,7 +111,7 @@ int main(int argc, char *argv[]) {
     QCoreApplication::setOrganizationName(QStringLiteral("ghostty-union"));
     QGuiApplication::setDesktopFileName(QStringLiteral("ghostty-union"));
 
-    const QApplication app(argc, argv);
+    QApplication app(argc, argv);
     const QIcon appIcon = resolveAppWindowIcon();
     QApplication::setWindowIcon(appIcon);
 
@@ -117,6 +119,9 @@ int main(int argc, char *argv[]) {
     parser.setApplicationDescription(QStringLiteral("Union-styled KDE terminal powered by libghostty-vt with mounted system monitor bar"));
     parser.addHelpOption();
     parser.addVersionOption();
+    const QCommandLineOption configOpt(QStringLiteral("config"),
+                              QStringLiteral("Path to TOML configuration file (default: <AppConfigLocation>/config.toml)"),
+                              QStringLiteral("path"));
     const QCommandLineOption cwdOpt(QStringList{QStringLiteral("working-directory"), QStringLiteral("d")},
                               QStringLiteral("Initial working directory"),
                               QStringLiteral("dir"));
@@ -133,6 +138,7 @@ int main(int argc, char *argv[]) {
                               QStringLiteral("Start fresh without restoring the saved session layout"));
     const QCommandLineOption noUpdateCheckOpt(QStringLiteral("no-update-check"),
                               QStringLiteral("Skip the startup check for newer Ghostty Union releases"));
+    parser.addOption(configOpt);
     parser.addOption(cwdOpt);
     parser.addOption(themeOpt);
     parser.addOption(profileOpt);
@@ -140,12 +146,6 @@ int main(int argc, char *argv[]) {
     parser.addOption(noRestoreOpt);
     parser.addOption(noUpdateCheckOpt);
     parser.process(app);
-
-    // Prune stale (>24h) orphaned history files not present in session.json without
-    // touching live unsaved panes belonging to other running Ghostty Union instances.
-    GhosttyUnionHistory::pruneHistoryFiles(
-        GhosttyUnionSession::savedSessionPaneIds(),
-        24LL * 60LL * 60LL);
 
     std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride;
     if (parser.isSet(themeOpt)) {
@@ -159,20 +159,70 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    GhosttyUnionConfig::CliConfigOverrides cliOverrides;
+    cliOverrides.configPath = parser.value(configOpt).trimmed();
+    cliOverrides.themeOverride = themeOverride;
+    cliOverrides.noRestore = parser.isSet(noRestoreOpt);
+    cliOverrides.noUpdateCheck = parser.isSet(noUpdateCheckOpt);
+
+    const GhosttyUnionConfig::ConfigLoadResult cfgResult =
+        GhosttyUnionConfig::loadAppConfig(cliOverrides);
+
+    auto *configWatcher = new GhosttyUnionConfig::AppConfigWatcher(cliOverrides, &app);
+    configWatcher->configure(cfgResult.resolvedPath,
+                             cfgResult.config->config.autoReload,
+                             cfgResult.contentSha256,
+                             cfgResult.config);
+    QObject::connect(configWatcher, &GhosttyUnionConfig::AppConfigWatcher::autoReloadTriggered,
+                     &app, [configWatcher](const GhosttyUnionConfig::ConfigLoadResult &res, uint64_t epoch) {
+                         const QList<MainWindow *> wins = MainWindow::openWindows();
+                         if (res.fatalError) {
+                             for (MainWindow *mw : wins) {
+                                 if (mw) {
+                                     mw->showConfigDiagnostics(res.diagnostics);
+                                 }
+                             }
+                             return;
+                         }
+                         configWatcher->configure(res.resolvedPath,
+                                                  res.config->config.autoReload,
+                                                  res.contentSha256,
+                                                  res.config);
+                         for (MainWindow *mw : wins) {
+                             if (mw) {
+                                 mw->applyConfig(res.config, res.diagnostics);
+                             }
+                         }
+                         QTextStream(stderr) << "ghostty-union: seam_type=DELTA_AUDIT_GAP event_name=config.reload.propagated"
+                                             << " outcome=applied epoch=" << epoch
+                                             << " windows=" << wins.size()
+                                             << " diagnostics=" << res.diagnostics.size() << "\n";
+                     });
+
+    // Prune stale orphaned history files not present in session.json without
+    // touching live unsaved panes belonging to other running Ghostty Union instances.
+    const qint64 retentionSec =
+        static_cast<qint64>(cfgResult.config->session.paneHistoryRetentionHours) * 3600LL;
+    GhosttyUnionHistory::pruneHistoryFiles(
+        GhosttyUnionSession::savedSessionPaneIds(),
+        retentionSec);
+
     const GhosttyUnionShell::CliProfileResult cliProfile =
         GhosttyUnionShell::resolveCliProfile(
             parser.value(profileOpt),
             parser.value(shellOpt),
-            GhosttyUnionShell::discoverProfiles());
+            GhosttyUnionShell::discoverProfiles(
+                GhosttyUnionConfig::buildShellDiscoveryContext(*cfgResult.config)));
     for (const QString &warn : cliProfile.warnings) {
         QTextStream(stderr) << warn << "\n";
     }
 
-    if (!parser.isSet(cwdOpt) && !parser.isSet(noRestoreOpt) && !cliProfile.bypassSessionRestore) {
+    if (!parser.isSet(cwdOpt) && cfgResult.config->session.autoRestore && !cliProfile.bypassSessionRestore) {
         if (const auto savedSession = GhosttyUnionSession::loadFromFile(); savedSession && savedSession->isValid()) {
             MainWindow *primaryWin = nullptr;
             for (const GhosttyUnionSession::SessionWindowState &winState : savedSession->windows) {
-                auto *win = new MainWindow(winState, nullptr, themeOverride);
+                auto *win = new MainWindow(winState, nullptr, themeOverride,
+                                           cfgResult.config, cliOverrides, cfgResult.diagnostics, configWatcher);
                 win->setAttribute(Qt::WA_DeleteOnClose);
                 win->setWindowIcon(appIcon);
                 if (winState.maximized) {
@@ -184,17 +234,18 @@ int main(int argc, char *argv[]) {
                     primaryWin = win;
                 }
             }
-            if (primaryWin && !parser.isSet(noUpdateCheckOpt)) {
+            if (primaryWin && cfgResult.config->updates.checkOnStartup) {
                 primaryWin->scheduleStartupUpdateCheck();
             }
             return QApplication::exec();
         }
     }
 
-    MainWindow win(parser.value(cwdOpt), nullptr, themeOverride, cliProfile.profile);
+    MainWindow win(parser.value(cwdOpt), nullptr, themeOverride, cliProfile.profile,
+                   cfgResult.config, cliOverrides, cfgResult.diagnostics, configWatcher);
     win.setWindowIcon(appIcon);
     win.show();
-    if (!parser.isSet(noUpdateCheckOpt)) {
+    if (cfgResult.config->updates.checkOnStartup) {
         win.scheduleStartupUpdateCheck();
     }
     return QApplication::exec();

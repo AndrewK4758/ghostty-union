@@ -1,5 +1,7 @@
 #pragma once
 
+#include "AppConfig.h"
+
 #include <QPointer>
 #include <QWidget>
 
@@ -60,15 +62,22 @@ public:
         [[nodiscard]] bool isActive() const { return !ipv4.isEmpty(); }
     };
 
-    explicit StatsBarWidget(QWidget *parent = nullptr);
+    explicit StatsBarWidget(QWidget *parent = nullptr, bool startSensorsImmediately = true);
 #if GHOSTTY_UNION_USE_KSYSGUARD
-    StatsBarWidget(QWidget *parent, const QString &dbusServiceName);
+    StatsBarWidget(QWidget *parent, const QString &dbusServiceName, bool startSensorsImmediately = true);
     void setDbusDisconnectGraceMsForTesting(int ms);
 #endif
     ~StatsBarWidget() override;
 
     /// Subscribe or unsubscribe from ksystemstats D-Bus updates (e.g. when hidden/minimized).
     void setSensorsEnabled(bool enabled);
+
+    /// Apply live [telemetry] configuration (visibility, public IP toggle/interval, VPN interface).
+    void applyTelemetryConfig(const GhosttyUnionConfig::TelemetryConfig &cfg);
+    [[nodiscard]] bool isTelemetryVisibleConfig() const { return m_telemetryVisible; }
+    [[nodiscard]] bool isPublicIpEnabled() const { return m_publicIpEnabled; }
+    [[nodiscard]] int publicIpPollIntervalMs() const;
+    [[nodiscard]] int publicIpRequestCountForTesting() const { return m_publicIpRequestCount; }
 
     /// Current primary display strings of the active telemetry cards (CPU, RAM, 1 to N GPUs, NET, VPN).
     [[nodiscard]] QStringList summaryTexts() const;
@@ -215,4 +224,8 @@ private:
     QString m_prevPublicIpTriggerPrivate;
     QString m_prevPublicIpTriggerVpn;
     QString m_prevPublicIpTriggerVpnInterface;
+    bool m_telemetryVisible = true;
+    bool m_publicIpEnabled = true;
+    QString m_configuredVpnInterface;
+    int m_publicIpRequestCount = 0;
 };

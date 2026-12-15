@@ -179,13 +179,23 @@ private:
 
 TerminalTabPane::TerminalTabPane(const QString &workingDirectory,
                                  QWidget *parent,
-                                 const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile)
-    : QWidget(parent) {
+                                 const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile,
+                                 const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config)
+    : QWidget(parent),
+      m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()) {
+    m_themeId = m_config->theme.name;
     initLayout(createTerminal(workingDirectory, {}, shellProfile));
 }
 
-TerminalTabPane::TerminalTabPane(TerminalWidget *adoptedTerminal, QWidget *parent)
-    : QWidget(parent) {
+TerminalTabPane::TerminalTabPane(TerminalWidget *adoptedTerminal,
+                                 QWidget *parent,
+                                 const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config)
+    : QWidget(parent),
+      m_config(config ? config
+                      : (adoptedTerminal && adoptedTerminal->activeConfig()
+                             ? adoptedTerminal->activeConfig()
+                             : GhosttyUnionConfig::AppConfig::defaults())) {
+    m_themeId = m_config->theme.name;
     TerminalWidget *first = adoptedTerminal ? adoptedTerminal : createTerminal({});
     if (adoptedTerminal) {
         wireTerminal(adoptedTerminal);
@@ -195,10 +205,12 @@ TerminalTabPane::TerminalTabPane(TerminalWidget *adoptedTerminal, QWidget *paren
 
 TerminalTabPane::TerminalTabPane(const GhosttyUnionSession::SessionTabState &sessionState,
                                  GhosttyUnionTheme::TerminalThemeId themeId,
-                                 QWidget *parent)
+                                 QWidget *parent,
+                                 const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config)
     : QWidget(parent),
       m_customTitle(sessionState.customTitle.trimmed()),
-      m_themeId(themeId) {
+      m_themeId(themeId),
+      m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()) {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -238,7 +250,8 @@ TerminalTabPane::TerminalTabPane(const GhosttyUnionSession::SessionTabState &ses
         splitter->setSizes(sizes);
     };
 
-    const GhosttyUnionShell::ShellCatalog restoreCatalog = GhosttyUnionShell::discoverProfiles();
+    const GhosttyUnionShell::ShellCatalog restoreCatalog = GhosttyUnionShell::discoverProfiles(
+        GhosttyUnionConfig::buildShellDiscoveryContext(*m_config));
     auto createRestoredTerminal = [&](const GhosttyUnionSession::SessionSplitNode &leaf) -> TerminalWidget * {
         const auto resolved = GhosttyUnionShell::resolveProfileForRestore(
             leaf.shellProfileId, leaf.shellProgram, leaf.shellArgs, restoreCatalog);
@@ -433,7 +446,7 @@ TerminalWidget *TerminalTabPane::createTerminal(
     const QString &cwd,
     const QString &paneId,
     const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile) {
-    auto *term = new TerminalWidget(cwd, this, /*startShell=*/true, paneId, shellProfile);
+    auto *term = new TerminalWidget(cwd, this, /*startShell=*/true, paneId, shellProfile, m_config);
     term->setTerminalTheme(m_themeId);
     wireTerminal(term);
     return term;
@@ -463,6 +476,20 @@ void TerminalTabPane::setPreserveHistoryOnDestroy(bool preserve) {
     for (TerminalWidget *term : terms) {
         if (term) {
             term->setPreserveHistoryOnDestroy(preserve);
+        }
+    }
+}
+
+void TerminalTabPane::applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config) {
+    m_config = config ? config : GhosttyUnionConfig::AppConfig::defaults();
+    if (!m_rootSplitter) {
+        return;
+    }
+    QList<TerminalWidget *> terms;
+    collectTerminals(m_rootSplitter, terms);
+    for (TerminalWidget *term : terms) {
+        if (term) {
+            term->applyConfig(m_config, false);
         }
     }
 }
@@ -532,6 +559,8 @@ void TerminalTabPane::wireTerminal(TerminalWidget *term) {
     });
     connect(term, &TerminalWidget::terminalThemeRequested, this, &TerminalTabPane::terminalThemeRequested);
     connect(term, &TerminalWidget::checkForUpdatesRequested, this, &TerminalTabPane::checkForUpdatesRequested);
+    connect(term, &TerminalWidget::openConfigRequested, this, &TerminalTabPane::openConfigRequested);
+    connect(term, &TerminalWidget::reloadConfigRequested, this, &TerminalTabPane::reloadConfigRequested);
 }
 
 void TerminalTabPane::recordFocusedTerminal(TerminalWidget *term) {

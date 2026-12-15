@@ -1,4 +1,5 @@
 #include "TerminalWidget.h"
+#include "TerminalVtConfig.h"
 #include "KeyMap.h"
 #include "PaneHistory.h"
 #include "SessionState.h"
@@ -1213,14 +1214,23 @@ TerminalWidget::TerminalWidget(const QString &workingDirectory,
                                QWidget *parent,
                                bool startShell,
                                const QString &paneId,
-                               const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile)
+                               const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile,
+                               const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config)
     : QWidget(parent)
     , m_startShellPending(startShell)
     , m_paneId(GhosttyUnionHistory::isValidPaneId(paneId) ? paneId : GhosttyUnionHistory::generatePaneId())
+    , m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults())
     , m_shellProfile((shellProfile.has_value() && shellProfile->isValid())
                          ? *shellProfile
-                         : GhosttyUnionShell::resolveDefaultProfile(GhosttyUnionShell::discoverProfiles()))
-    , m_cwdPolicy(GhosttyUnionShell::cwdPolicyForProfile(m_shellProfile)) {
+                         : GhosttyUnionShell::resolveDefaultProfile(
+                               GhosttyUnionShell::discoverProfiles(
+                                   GhosttyUnionConfig::buildShellDiscoveryContext(*m_config))))
+    , m_cwdPolicy(GhosttyUnionShell::cwdPolicyForProfile(m_shellProfile))
+    , m_themeId(m_config->theme.name) {
+    m_configPointSize = m_config->font.size;
+    m_basePointSize = std::clamp(m_configPointSize, m_config->font.zoomMin, m_config->font.zoomMax);
+    m_padX = m_config->terminal.paddingX;
+    m_padY = m_config->terminal.paddingY;
     m_title = m_shellProfile.fallbackTitle();
     if (m_shellProfile.kind == GhosttyUnionShell::ShellKind::WindowsWsl) {
         m_pwd = workingDirectory.trimmed();
@@ -1239,7 +1249,7 @@ TerminalWidget::TerminalWidget(const QString &workingDirectory,
     m_renderHoldTimer.setInterval(1000);
     connect(&m_renderHoldTimer, &QTimer::timeout, this, &TerminalWidget::onRenderHoldTimeout);
 
-    m_blinkTimer.setInterval(530);
+    m_blinkTimer.setInterval(m_config->terminal.cursorBlinkIntervalMs);
     connect(&m_blinkTimer, &QTimer::timeout, this, &TerminalWidget::onCursorBlink);
     m_blinkTimer.start();
 
@@ -1436,7 +1446,10 @@ QString TerminalWidget::historyFilePath() const {
 }
 
 void TerminalWidget::updateFontMetrics() {
-    m_font = QFont(QStringLiteral("FiraCode Nerd Font SemBd"));
+    const QString family = (m_config && !m_config->font.family.isEmpty())
+                               ? m_config->font.family
+                               : QStringLiteral("FiraCode Nerd Font SemBd");
+    m_font = QFont(family);
     m_font.setPointSizeF(m_basePointSize);
     m_font.setStyleHint(QFont::Monospace);
 
@@ -1466,16 +1479,17 @@ void TerminalWidget::updateFontMetrics() {
             break;
         }
     }
-    m_cellHeight = snappedH;
-    m_ascent = baseAscent + (m_cellHeight - baseCellH) / 2;
+    const int heightAdj = m_config ? m_config->font.cellHeightAdjust : 0;
+    m_cellHeight = std::max(1, snappedH + heightAdj);
+    m_ascent = std::clamp(baseAscent + (m_cellHeight - baseCellH) / 2, 1, m_cellHeight);
     m_puaPathCache.clear();
     m_rowCache.clear();
 }
 
 QRectF TerminalWidget::viewportGridRect() const {
     return {
-        static_cast<qreal>(kPadX),
-        static_cast<qreal>(kPadY),
+        static_cast<qreal>(m_padX),
+        static_cast<qreal>(m_padY),
         static_cast<qreal>(m_cols) * static_cast<qreal>(m_cellWidth),
         static_cast<qreal>(m_rows) * static_cast<qreal>(m_cellHeight),
     };
@@ -1529,42 +1543,18 @@ bool TerminalWidget::initGhostty() {
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, reinterpret_cast<const void *>(&TerminalWidget::onColorSchemeQuery));
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, reinterpret_cast<const void *>(&TerminalWidget::onDeviceAttributesQuery));
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_XTVERSION, reinterpret_cast<const void *>(&TerminalWidget::onXtversionQuery));
-    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE, reinterpret_cast<const void *>(&TerminalWidget::onClipboardWrite));
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, reinterpret_cast<const void *>(&TerminalWidget::onRenderHold));
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_RESET, reinterpret_cast<const void *>(&TerminalWidget::onReset));
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT, reinterpret_cast<const void *>(&TerminalWidget::onSemanticPrompt));
-    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION, reinterpret_cast<const void *>(&TerminalWidget::onDesktopNotification));
 
-    // Match Ghostty 1.4 Kitty Graphics defaults (320 MB budget + direct/file/temp/shm mediums)
-    constexpr uint64_t kittyStorageLimitBytes = 320000000ULL;
-    constexpr bool enableMedium = true;
     constexpr size_t maxKittyApcBytes = 128ULL * 1024ULL * 1024ULL;
-    const QByteArray tempDirBytes = QDir::tempPath().toUtf8();
-    const GhosttyString tempDirStr{
-        reinterpret_cast<const uint8_t *>(tempDirBytes.constData()),
-        static_cast<size_t>(tempDirBytes.size()),
-    };
-    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &kittyStorageLimitBytes);
-    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE, &enableMedium);
-    if (!tempDirBytes.isEmpty()) {
-        ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE, &tempDirStr);
-    }
-#ifndef Q_OS_WIN
-    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM, &enableMedium);
-#endif
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY, &maxKittyApcBytes);
 
-    const bool hasGhosttyTerminfo =
-        QFileInfo::exists(QStringLiteral("/usr/share/terminfo/x/xterm-ghostty")) ||
-        QFileInfo::exists(QStringLiteral("/Applications/Ghostty.app/Contents/Resources/terminfo/78/xterm-ghostty"));
-    const char *terminfoName = hasGhosttyTerminfo ? "xterm-ghostty" : "xterm-256color";
-    const GhosttyString ti{reinterpret_cast<const uint8_t *>(terminfoName), std::strlen(terminfoName)};
-    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_TERMINFO_NAME, &ti);
-
-    constexpr size_t maxScrollBytes = 50ULL * 1024ULL * 1024ULL;
-    constexpr size_t maxScrollLines = 50000;
-    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &maxScrollBytes);
-    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &maxScrollLines);
+    GhosttyUnionVtConfig::applyVtOptions(
+        m_terminal, m_config->terminal, nullptr, this,
+        &TerminalWidget::onClipboardWrite,
+        &TerminalWidget::onClipboardRead,
+        &TerminalWidget::onDesktopNotification);
 
     constexpr bool trackLastCell = true;
     ghostty_mouse_encoder_set(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &trackLastCell);
@@ -1574,20 +1564,55 @@ bool TerminalWidget::initGhostty() {
 }
 
 void TerminalWidget::applyTerminalPalette() const {
-    const auto &pal = terminalPalette();
-    const GhosttyColorRgb bg = pal.background;
-    const GhosttyColorRgb fg = pal.foreground;
-    const GhosttyColorRgb cur = pal.cursor;
-    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg);
-    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg);
-    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cur);
+    GhosttyUnionVtConfig::applyVtPalette(m_terminal, effectivePalette());
+}
 
-    GhosttyColorRgb palette[256];
-    ghostty_color_palette_default(palette);
-    for (size_t i = 0; i < pal.ansi16.size(); ++i) {
-        palette[i] = pal.ansi16[i];
+void TerminalWidget::applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config, bool isInitial) {
+    const std::shared_ptr<const GhosttyUnionConfig::AppConfig> prev = m_config;
+    m_config = config ? config : GhosttyUnionConfig::AppConfig::defaults();
+
+    const QString prevFamily = prev ? prev->font.family : QString();
+    const qreal prevPointSize = m_basePointSize;
+    const int prevHeightAdj = prev ? prev->font.cellHeightAdjust : 0;
+    const int prevPadX = m_padX;
+    const int prevPadY = m_padY;
+
+    m_configPointSize = m_config->font.size;
+    m_basePointSize = std::clamp(m_configPointSize + m_zoomDelta, m_config->font.zoomMin, m_config->font.zoomMax);
+    m_padX = m_config->terminal.paddingX;
+    m_padY = m_config->terminal.paddingY;
+
+    if (m_blinkTimer.interval() != m_config->terminal.cursorBlinkIntervalMs) {
+        m_blinkTimer.setInterval(m_config->terminal.cursorBlinkIntervalMs);
     }
-    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette);
+
+    const bool fontChanged = isInitial || (prevFamily != m_config->font.family)
+                             || (std::abs(prevPointSize - m_basePointSize) > 0.001)
+                             || (prevHeightAdj != m_config->font.cellHeightAdjust);
+    const bool padChanged = isInitial || (prevPadX != m_padX) || (prevPadY != m_padY);
+
+    if (fontChanged) {
+        updateFontMetrics();
+    }
+    if (m_terminal) {
+        const GhosttyUnionConfig::TerminalConfig *prevTerm = (!isInitial && prev) ? &prev->terminal : nullptr;
+        GhosttyUnionVtConfig::applyVtOptions(
+            m_terminal, m_config->terminal, prevTerm, this,
+            &TerminalWidget::onClipboardWrite,
+            &TerminalWidget::onClipboardRead,
+            &TerminalWidget::onDesktopNotification);
+        applyTerminalPalette();
+        for (CachedRow &row : m_rowCache) {
+            row.valid = false;
+        }
+        if (fontChanged || padChanged) {
+            m_resizeCoalesceTimer.stop();
+            resizeTerminalToWidget();
+        } else {
+            updateRenderState(true);
+            update();
+        }
+    }
 }
 
 void TerminalWidget::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id) {
@@ -1660,7 +1685,12 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExi
     launchReq.paneHistoryPath = GhosttyUnionHistory::historyFilePath(m_paneId);
 
 #ifndef Q_OS_WIN
-    launchReq.hasGhosttyTerminfo = QFileInfo::exists(QStringLiteral("/usr/share/terminfo/x/xterm-ghostty"));
+    const auto tiDetect = GhosttyUnionVtConfig::detectGhosttyTerminfo();
+    launchReq.hasGhosttyTerminfo = tiDetect.hasGhostty;
+    launchReq.ghosttyTerminfoDir = tiDetect.dir;
+    if (m_config) {
+        launchReq.terminfoOverride = m_config->terminal.terminfo;
+    }
     launchReq.hasGhosttyResources = QFileInfo(QStringLiteral("/usr/share/ghostty")).isDir();
     if (m_shellProfile.kind == GhosttyUnionShell::ShellKind::PosixZsh) {
         launchReq.zshWrapperDir = GhosttyUnionHistory::ensureZshWrapperDir();
@@ -2419,13 +2449,13 @@ void TerminalWidget::resizeTerminalToWidget() {
     }
     if (hasActivePty()) {
         if (!isVisible() ||
-            width() < kPadX + kPadRight + 8 * std::max(1, m_cellWidth) ||
-            height() < 2 * kPadY + 3 * std::max(1, m_cellHeight)) {
+            width() < m_padX + activeRightPad() + 8 * std::max(1, m_cellWidth) ||
+            height() < 2 * m_padY + 3 * std::max(1, m_cellHeight)) {
             return;
         }
     }
-    const int availW = std::max(m_cellWidth, width() - kPadX - kPadRight);
-    const int availH = std::max(m_cellHeight, height() - 2 * kPadY);
+    const int availW = std::max(m_cellWidth, width() - m_padX - activeRightPad());
+    const int availH = std::max(m_cellHeight, height() - 2 * m_padY);
     const int minCols = hasActivePty() ? 8 : 2;
     const int minRows = hasActivePty() ? 3 : 1;
     const uint16_t newCols = static_cast<uint16_t>(std::clamp(availW / m_cellWidth, minCols, 1000));
@@ -2482,10 +2512,10 @@ void TerminalWidget::resizeTerminalToWidget() {
         .screen_height = static_cast<uint32_t>(std::max(1, height())),
         .cell_width = static_cast<uint32_t>(m_cellWidth),
         .cell_height = static_cast<uint32_t>(m_cellHeight),
-        .padding_top = kPadY,
-        .padding_bottom = kPadY,
-        .padding_right = kPadRight,
-        .padding_left = kPadX,
+        .padding_top = static_cast<uint32_t>(m_padY),
+        .padding_bottom = static_cast<uint32_t>(m_padY),
+        .padding_right = static_cast<uint32_t>(activeRightPad()),
+        .padding_left = static_cast<uint32_t>(m_padX),
     };
     ghostty_mouse_encoder_set(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &msize);
 
@@ -2630,7 +2660,7 @@ void TerminalWidget::renderRowToCache(int y, GhosttyRenderStateRowIterator rowIt
     }
 
     const QColor defaultBg = GhosttyUnionTheme::toQColor(colors.background);
-    const auto &pal = terminalPalette();
+    const auto pal = effectivePalette();
     const QColor selBg = GhosttyUnionTheme::toQColor(pal.selectionBg);
     const QColor selFg = GhosttyUnionTheme::toQColor(pal.selectionFg);
 
@@ -2919,9 +2949,9 @@ void TerminalWidget::paintEvent(QPaintEvent * /*event*/) {
         if (!m_rowCache[y].valid || m_rowCache[y].bgRuns.empty()) {
             continue;
         }
-        const int rowY = kPadY + y * m_cellHeight;
+        const int rowY = m_padY + y * m_cellHeight;
         for (const BgRun &run : m_rowCache[y].bgRuns) {
-            p.fillRect(kPadX + run.startCol * m_cellWidth,
+            p.fillRect(m_padX + run.startCol * m_cellWidth,
                        rowY,
                        (run.endCol - run.startCol) * m_cellWidth,
                        m_cellHeight,
@@ -2938,9 +2968,9 @@ void TerminalWidget::paintEvent(QPaintEvent * /*event*/) {
     for (int y = 0; y < m_rowCache.size(); ++y) {
         if (m_rowCache[y].valid) {
             if (exactRowHeight) {
-                p.drawPixmap(kPadX, kPadY + y * m_cellHeight, m_rowCache[y].pixmap);
+                p.drawPixmap(m_padX, m_padY + y * m_cellHeight, m_rowCache[y].pixmap);
             } else {
-                p.drawPixmap(QRect(kPadX, kPadY + y * m_cellHeight, m_cols * m_cellWidth, m_cellHeight),
+                p.drawPixmap(QRect(m_padX, m_padY + y * m_cellHeight, m_cols * m_cellWidth, m_cellHeight),
                              m_rowCache[y].pixmap);
             }
         }
@@ -2959,9 +2989,9 @@ void TerminalWidget::paintEvent(QPaintEvent * /*event*/) {
             if (span.row >= m_rows) {
                 continue;
             }
-            const int ux0 = kPadX + static_cast<int>(span.startCol) * m_cellWidth;
-            const int ux1 = kPadX + static_cast<int>(span.endCol + 1) * m_cellWidth - 1;
-            const int uy = kPadY + static_cast<int>(span.row) * m_cellHeight + underlineOffset;
+            const int ux0 = m_padX + static_cast<int>(span.startCol) * m_cellWidth;
+            const int ux1 = m_padX + static_cast<int>(span.endCol + 1) * m_cellWidth - 1;
+            const int uy = m_padY + static_cast<int>(span.row) * m_cellHeight + underlineOffset;
             p.drawLine(ux0, uy, ux1, uy);
         }
         p.restore();
@@ -2979,11 +3009,12 @@ void TerminalWidget::paintEvent(QPaintEvent * /*event*/) {
     const bool showCursor = m_cursor.visible && m_cursor.viewport_has_value &&
                             (!hasFocus() || !m_cursor.blinking || m_blinkVisible);
     if (showCursor) {
-        const int cx = kPadX + static_cast<int>(m_cursor.viewport_x) * m_cellWidth;
-        const int cy = kPadY + static_cast<int>(m_cursor.viewport_y) * m_cellHeight;
+        const int cx = m_padX + static_cast<int>(m_cursor.viewport_x) * m_cellWidth;
+        const int cy = m_padY + static_cast<int>(m_cursor.viewport_y) * m_cellHeight;
+        const auto effPal = effectivePalette();
         const QColor curCol = m_colors.cursor_has_value
                                   ? GhosttyUnionTheme::toQColor(m_colors.cursor)
-                                  : GhosttyUnionTheme::toQColor(terminalPalette().cursor);
+                                  : GhosttyUnionTheme::toQColor(effPal.cursor);
 
         if (!hasFocus() || m_cursor.visual_style == GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW) {
             p.setPen(curCol);
@@ -2993,6 +3024,37 @@ void TerminalWidget::paintEvent(QPaintEvent * /*event*/) {
             p.fillRect(cx, cy, 2, m_cellHeight, curCol);
         } else if (m_cursor.visual_style == GHOSTTY_CURSOR_STYLE_UNDERLINE) {
             p.fillRect(cx, cy + m_cellHeight - 2, m_cellWidth, 2, curCol);
+        } else if (m_config && m_config->theme.colors.cursorText.has_value()) {
+            p.fillRect(cx, cy, m_cellWidth, m_cellHeight, curCol);
+            if (m_renderState && m_rowIter && m_cellsIter
+                && ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &m_rowIter) == GHOSTTY_SUCCESS) {
+                int ry = 0;
+                while (ghostty_render_state_row_iterator_next(m_rowIter)) {
+                    if (ry == static_cast<int>(m_cursor.viewport_y)) {
+                        if (ghostty_render_state_row_get(m_rowIter, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &m_cellsIter) == GHOSTTY_SUCCESS) {
+                            int rx = 0;
+                            while (ghostty_render_state_row_cells_next(m_cellsIter)) {
+                                if (rx == static_cast<int>(m_cursor.viewport_x)) {
+                                    GhosttyCell rawCell{};
+                                    ghostty_render_state_row_cells_get(m_cellsIter, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &rawCell);
+                                    uint32_t cp = 0;
+                                    if (ghostty_cell_get(rawCell, GHOSTTY_CELL_DATA_CODEPOINT, &cp) == GHOSTTY_SUCCESS
+                                        && cp >= 0x20 && cp != 0x7F && cp != kKittyUnicodePlaceholder) {
+                                        p.setFont(m_font);
+                                        p.setPen(GhosttyUnionTheme::toQColor(*m_config->theme.colors.cursorText));
+                                        const char32_t u32 = static_cast<char32_t>(cp);
+                                        p.drawText(cx, cy + m_ascent, QString::fromUcs4(&u32, 1));
+                                    }
+                                    break;
+                                }
+                                ++rx;
+                            }
+                        }
+                        break;
+                    }
+                    ++ry;
+                }
+            }
         } else {
             QColor blockCol = curCol;
             blockCol.setAlpha(185);
@@ -3000,9 +3062,11 @@ void TerminalWidget::paintEvent(QPaintEvent * /*event*/) {
         }
     }
 
-    // Ghostty `unfocused-split-opacity = 0.88` wash on inactive split panes
+    // Configured unfocused split dimming wash
     if (m_unfocusedSplitDimmed) {
-        p.fillRect(rect(), GhosttyUnionTheme::withAlpha(m_colors.background, 31));
+        const double opacity = m_config ? m_config->terminal.unfocusedSplitOpacity : 0.88;
+        const int washAlpha = std::clamp(static_cast<int>(std::lround((1.0 - opacity) * 255.0)), 0, 255);
+        p.fillRect(rect(), GhosttyUnionTheme::withAlpha(m_colors.background, washAlpha));
     }
 
     // Subtle Solar Forge top luminous focus ribbon on the active pane when 2+ splits are visible
@@ -3141,6 +3205,63 @@ void TerminalWidget::paintEvent(QPaintEvent * /*event*/) {
     }
 }
 
+bool TerminalWidget::executeTerminalAction(GhosttyUnionKeybinds::ActionId action) {
+    using A = GhosttyUnionKeybinds::ActionId;
+    switch (action) {
+    case A::Copy:
+        copySelection();
+        return true;
+    case A::Paste:
+        pasteClipboard(false);
+        return true;
+    case A::SoftResetTerminal:
+        softResetTerminalModes();
+        return true;
+    case A::JumpPromptPrev:
+    case A::JumpPromptNext:
+        if (m_terminal) {
+            const GhosttyTerminalScrollViewport sb{
+                .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT,
+                .value = {.delta_prompt = (action == A::JumpPromptPrev) ? -1 : 1},
+            };
+            ghostty_terminal_scroll_viewport(m_terminal, sb);
+            updateRenderState(false);
+            update();
+        }
+        return true;
+    case A::ScrollPageUp:
+    case A::ScrollPageDown:
+        if (m_terminal) {
+            const intptr_t step = static_cast<intptr_t>(std::max<uint16_t>(1, m_rows / 2));
+            const GhosttyTerminalScrollViewport sb{
+                .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
+                .value = {.delta = (action == A::ScrollPageUp) ? -step : step},
+            };
+            ghostty_terminal_scroll_viewport(m_terminal, sb);
+            updateRenderState(false);
+            update();
+        }
+        return true;
+    case A::ZoomIn:
+        zoomIn();
+        return true;
+    case A::ZoomOut:
+        zoomOut();
+        return true;
+    case A::ZoomReset:
+        zoomReset();
+        return true;
+    case A::WordErase: {
+        ensureShellSpawned();
+        constexpr uint8_t wordErase = 0x17;
+        flushPtyBytes(&wordErase, 1);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 void TerminalWidget::keyPressEvent(QKeyEvent *event) {
     if (m_splitDragging && event->key() == Qt::Key_Escape) {
         m_splitDragArmed = false;
@@ -3152,87 +3273,14 @@ void TerminalWidget::keyPressEvent(QKeyEvent *event) {
         return;
     }
 
-    // Font zoom, prompt jump & copy/paste shortcuts
-    const auto baseMods = event->modifiers() & ~Qt::KeypadModifier;
-    if (baseMods == (Qt::ControlModifier | Qt::ShiftModifier)) {
-        if (event->key() == Qt::Key_C) {
-            copySelection();
-            event->accept();
-            return;
-        }
-        if (event->key() == Qt::Key_V) {
-            pasteClipboard(false);
-            event->accept();
-            return;
-        }
-        if (event->key() == Qt::Key_Plus) {
-            zoomIn();
-            event->accept();
-            return;
-        }
-        if (event->key() == Qt::Key_K) {
-            softResetTerminalModes();
-            event->accept();
-            return;
-        }
-        if (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) {
-            if (m_terminal) {
-                const GhosttyTerminalScrollViewport sb{
-                    .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT,
-                    .value = {.delta_prompt = (event->key() == Qt::Key_Up) ? -1 : 1},
-                };
-                ghostty_terminal_scroll_viewport(m_terminal, sb);
-                updateRenderState(false);
-                update();
+    // Standalone fallback when not hosted in MainWindow (which owns unified qApp dispatch).
+    const QWidget *top = window();
+    if (m_config && (!top || top->objectName() != QLatin1String("GhosttyUnionMainWindow"))) {
+        if (const auto actionOpt = m_config->keybinds.matchKeyEvent(event)) {
+            if (executeTerminalAction(*actionOpt)) {
+                event->accept();
+                return;
             }
-            event->accept();
-            return;
-        }
-    } else if (baseMods == Qt::ControlModifier) {
-        if (event->key() == Qt::Key_Equal || event->key() == Qt::Key_Plus) {
-            zoomIn();
-            event->accept();
-            return;
-        }
-        if (event->key() == Qt::Key_Minus) {
-            zoomOut();
-            event->accept();
-            return;
-        }
-        if (event->key() == Qt::Key_0) {
-            zoomReset();
-            event->accept();
-            return;
-        }
-        if (event->key() == Qt::Key_Backspace) {
-            ensureShellSpawned();
-            constexpr uint8_t wordErase = 0x17;
-            flushPtyBytes(&wordErase, 1);
-            event->accept();
-            return;
-        }
-    } else if (baseMods == Qt::ShiftModifier) {
-        if (event->key() == Qt::Key_PageUp) {
-            const GhosttyTerminalScrollViewport sb{
-                .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
-                .value = {.delta = -static_cast<intptr_t>(std::max<uint16_t>(1, m_rows / 2))},
-            };
-            ghostty_terminal_scroll_viewport(m_terminal, sb);
-            updateRenderState(false);
-            update();
-            event->accept();
-            return;
-        }
-        if (event->key() == Qt::Key_PageDown) {
-            const GhosttyTerminalScrollViewport sb{
-                .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
-                .value = {.delta = static_cast<intptr_t>(std::max<uint16_t>(1, m_rows / 2))},
-            };
-            ghostty_terminal_scroll_viewport(m_terminal, sb);
-            updateRenderState(false);
-            update();
-            event->accept();
-            return;
         }
     }
 
@@ -3310,8 +3358,8 @@ bool TerminalWidget::cellPointAt(const QPointF &pos, uint16_t &colOut, uint16_t 
     if (m_cols == 0 || m_rows == 0) {
         return false;
     }
-    const int xPx = static_cast<int>(pos.x()) - kPadX;
-    const int yPx = static_cast<int>(pos.y()) - kPadY;
+    const int xPx = static_cast<int>(pos.x()) - m_padX;
+    const int yPx = static_cast<int>(pos.y()) - m_padY;
     colOut = static_cast<uint16_t>(std::clamp(xPx / m_cellWidth, 0, m_cols - 1));
     rowOut = static_cast<uint16_t>(std::clamp(yPx / m_cellHeight, 0, m_rows - 1));
     return true;
@@ -3321,8 +3369,8 @@ bool TerminalWidget::strictCellAt(const QPointF &pos, uint16_t &colOut, uint16_t
     if (m_cols == 0 || m_rows == 0 || m_cellWidth <= 0 || m_cellHeight <= 0) {
         return false;
     }
-    const int xPx = static_cast<int>(std::floor(pos.x())) - kPadX;
-    const int yPx = static_cast<int>(std::floor(pos.y())) - kPadY;
+    const int xPx = static_cast<int>(std::floor(pos.x())) - m_padX;
+    const int yPx = static_cast<int>(std::floor(pos.y())) - m_padY;
     if (xPx < 0 || yPx < 0 ||
         xPx >= static_cast<int>(m_cols) * m_cellWidth ||
         yPx >= static_cast<int>(m_rows) * m_cellHeight) {
@@ -3546,7 +3594,7 @@ void TerminalWidget::activateLink(const GhosttyUnionLink::ResolvedLink &link) co
         static_cast<void>(m_linkOpenHandler(link));
         return;
     }
-    static_cast<void>(GhosttyUnionLink::openLink(link));
+    static_cast<void>(GhosttyUnionLink::openLink(link, m_config ? m_config->links : GhosttyUnionConfig::LinksConfig{}));
 }
 
 void TerminalWidget::setUnfocusedSplitDimmed(bool dimmed) {
@@ -3721,9 +3769,13 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
     const bool hasSelection = m_terminal &&
         ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &activeSel) == GHOSTTY_SUCCESS;
 
+    auto kbLabel = [this](const QString &base, GhosttyUnionKeybinds::ActionId act) {
+        return m_config ? m_config->keybinds.formatMenuLabel(base, act) : base;
+    };
+
     QAction *copyAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Copy, goldCol),
-        QStringLiteral("Copy\tCtrl+Shift+C"));
+        kbLabel(QStringLiteral("Copy"), GhosttyUnionKeybinds::ActionId::Copy));
     copyAct->setEnabled(hasSelection);
     connect(copyAct, &QAction::triggered, this, &TerminalWidget::copySelection);
 
@@ -3731,7 +3783,7 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
     const bool hasClipboardText = cb && !cb->text(QClipboard::Clipboard).isEmpty();
     QAction *pasteAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Paste, goldCol),
-        QStringLiteral("Paste\tCtrl+Shift+V"));
+        kbLabel(QStringLiteral("Paste"), GhosttyUnionKeybinds::ActionId::Paste));
     pasteAct->setEnabled(hasClipboardText);
     connect(pasteAct, &QAction::triggered, this, [this]() { pasteClipboard(false); });
 
@@ -3739,25 +3791,27 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
 
     QAction *renameTabAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Rename, goldCol),
-        QStringLiteral("Rename Tab…\tCtrl+Shift+A"));
+        kbLabel(QStringLiteral("Rename Tab…"), GhosttyUnionKeybinds::ActionId::RenameTab));
     connect(renameTabAct, &QAction::triggered, this, &TerminalWidget::renameTabRequested);
 
     menu->addSeparator();
 
     QAction *splitRightAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::SplitRight, amberCol),
-        QStringLiteral("Split Right\tCtrl+Shift+}"));
+        kbLabel(QStringLiteral("Split Right"), GhosttyUnionKeybinds::ActionId::SplitRight));
     connect(splitRightAct, &QAction::triggered, this, [this]() {
         Q_EMIT splitRequested(Qt::Horizontal);
     });
     QAction *splitDownAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::SplitDown, amberCol),
-        QStringLiteral("Split Down\tCtrl+Shift+{"));
+        kbLabel(QStringLiteral("Split Down"), GhosttyUnionKeybinds::ActionId::SplitDown));
     connect(splitDownAct, &QAction::triggered, this, [this]() {
         Q_EMIT splitRequested(Qt::Vertical);
     });
 
-    const auto shellCatalog = GhosttyUnionShell::discoverProfiles();
+    const auto shellCatalog = GhosttyUnionShell::discoverProfiles(
+        m_config ? GhosttyUnionConfig::buildShellDiscoveryContext(*m_config)
+                 : GhosttyUnionShell::ShellDiscoveryContext{});
     if (!shellCatalog.visibleProfiles.isEmpty()) {
         QMenu *switchShellMenu = menu->addMenu(
             GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::NewTab, goldCol),
@@ -3813,19 +3867,19 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
             GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Rearrange, amberCol),
             QStringLiteral("Rearrange Split"));
         GhosttyUnionTheme::styleSolarForgeMenu(rearrangeMenu);
-        QAction *mvLeft = rearrangeMenu->addAction(QStringLiteral("Move / Swap Left\tCtrl+Alt+Shift+Left"));
+        QAction *mvLeft = rearrangeMenu->addAction(kbLabel(QStringLiteral("Move / Swap Left"), GhosttyUnionKeybinds::ActionId::MoveSplitLeft));
         connect(mvLeft, &QAction::triggered, this, [this]() { Q_EMIT moveSplitRequested(-1, 0); });
-        QAction *mvRight = rearrangeMenu->addAction(QStringLiteral("Move / Swap Right\tCtrl+Alt+Shift+Right"));
+        QAction *mvRight = rearrangeMenu->addAction(kbLabel(QStringLiteral("Move / Swap Right"), GhosttyUnionKeybinds::ActionId::MoveSplitRight));
         connect(mvRight, &QAction::triggered, this, [this]() { Q_EMIT moveSplitRequested(1, 0); });
-        QAction *mvUp = rearrangeMenu->addAction(QStringLiteral("Move / Swap Up\tCtrl+Alt+Shift+Up"));
+        QAction *mvUp = rearrangeMenu->addAction(kbLabel(QStringLiteral("Move / Swap Up"), GhosttyUnionKeybinds::ActionId::MoveSplitUp));
         connect(mvUp, &QAction::triggered, this, [this]() { Q_EMIT moveSplitRequested(0, -1); });
-        QAction *mvDown = rearrangeMenu->addAction(QStringLiteral("Move / Swap Down\tCtrl+Alt+Shift+Down"));
+        QAction *mvDown = rearrangeMenu->addAction(kbLabel(QStringLiteral("Move / Swap Down"), GhosttyUnionKeybinds::ActionId::MoveSplitDown));
         connect(mvDown, &QAction::triggered, this, [this]() { Q_EMIT moveSplitRequested(0, 1); });
 
         rearrangeMenu->addSeparator();
-        QAction *rotAct = rearrangeMenu->addAction(QStringLiteral("Rotate Split Orientation\tCtrl+Shift+R"));
+        QAction *rotAct = rearrangeMenu->addAction(kbLabel(QStringLiteral("Rotate Split Orientation"), GhosttyUnionKeybinds::ActionId::RotateSplit));
         connect(rotAct, &QAction::triggered, this, &TerminalWidget::rotateSplitRequested);
-        QAction *eqAct = rearrangeMenu->addAction(QStringLiteral("Equalize Splits\tCtrl+Alt+Shift+E"));
+        QAction *eqAct = rearrangeMenu->addAction(kbLabel(QStringLiteral("Equalize Splits"), GhosttyUnionKeybinds::ActionId::EqualizeSplits));
         connect(eqAct, &QAction::triggered, this, &TerminalWidget::equalizeSplitsRequested);
         QAction *detachAct = rearrangeMenu->addAction(QStringLiteral("Move Split to New Tab"));
         connect(detachAct, &QAction::triggered, this, &TerminalWidget::moveToNewTabRequested);
@@ -3854,6 +3908,16 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
 
     menu->addSeparator();
 
+    QAction *openCfgAct = menu->addAction(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::OpenLink, goldCol),
+        kbLabel(QStringLiteral("Open Config…"), GhosttyUnionKeybinds::ActionId::OpenConfig));
+    connect(openCfgAct, &QAction::triggered, this, &TerminalWidget::openConfigRequested);
+
+    QAction *reloadCfgAct = menu->addAction(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::ResetName, amberCol),
+        kbLabel(QStringLiteral("Reload Config"), GhosttyUnionKeybinds::ActionId::ReloadConfig));
+    connect(reloadCfgAct, &QAction::triggered, this, &TerminalWidget::reloadConfigRequested);
+
     QAction *checkUpdatesAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Update, cyanCol),
         QStringLiteral("Check for Updates…"));
@@ -3863,7 +3927,7 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
 
     QAction *softResetAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::ResetName, cyanCol),
-        QStringLiteral("Reset Input Modes\tCtrl+Shift+K"));
+        kbLabel(QStringLiteral("Reset Input Modes"), GhosttyUnionKeybinds::ActionId::SoftResetTerminal));
     connect(softResetAct, &QAction::triggered, this, &TerminalWidget::softResetTerminalModes);
 
     QAction *resetAct = menu->addAction(
@@ -4727,7 +4791,7 @@ void TerminalWidget::pasteText(const QString &text,
     req.mimes = &mime;
     req.mimes_len = 1;
     req.reader = GhosttyMimeReader{&pasteMimeReader, &ctx};
-    req.allow_unsafe = false;
+    req.allow_unsafe = (m_config && !m_config->terminal.confirmUnsafePaste);
 
     bool written = false;
     const GhosttyResult res = ghostty_terminal_paste(m_terminal, &req, &written);
@@ -4746,21 +4810,32 @@ void TerminalWidget::pasteText(const QString &text,
 }
 
 void TerminalWidget::zoomIn() {
-    m_basePointSize = std::min(28.0, m_basePointSize + 1.0);
+    const qreal step = m_config ? m_config->font.zoomStep : 1.0;
+    const qreal zMin = m_config ? m_config->font.zoomMin : 6.0;
+    const qreal zMax = m_config ? m_config->font.zoomMax : 28.0;
+    m_basePointSize = std::clamp(m_configPointSize + m_zoomDelta + step, zMin, zMax);
+    m_zoomDelta = m_basePointSize - m_configPointSize;
     updateFontMetrics();
     m_resizeCoalesceTimer.stop();
     resizeTerminalToWidget();
 }
 
 void TerminalWidget::zoomOut() {
-    m_basePointSize = std::max(6.0, m_basePointSize - 1.0);
+    const qreal step = m_config ? m_config->font.zoomStep : 1.0;
+    const qreal zMin = m_config ? m_config->font.zoomMin : 6.0;
+    const qreal zMax = m_config ? m_config->font.zoomMax : 28.0;
+    m_basePointSize = std::clamp(m_configPointSize + m_zoomDelta - step, zMin, zMax);
+    m_zoomDelta = m_basePointSize - m_configPointSize;
     updateFontMetrics();
     m_resizeCoalesceTimer.stop();
     resizeTerminalToWidget();
 }
 
 void TerminalWidget::zoomReset() {
-    m_basePointSize = 10.5;
+    const qreal zMin = m_config ? m_config->font.zoomMin : 6.0;
+    const qreal zMax = m_config ? m_config->font.zoomMax : 28.0;
+    m_zoomDelta = 0.0;
+    m_basePointSize = std::clamp(m_configPointSize, zMin, zMax);
     updateFontMetrics();
     m_resizeCoalesceTimer.stop();
     resizeTerminalToWidget();
@@ -5514,8 +5589,10 @@ void TerminalWidget::onPwdChanged(GhosttyTerminal terminal, void *userdata) {
 
 void TerminalWidget::onBell(GhosttyTerminal /*terminal*/, void *userdata) {
     if (const auto *self = static_cast<TerminalWidget *>(userdata)) {
+        if (self->m_config && self->m_config->terminal.bell == GhosttyUnionConfig::BellMode::None) {
+            return;
+        }
         QApplication::beep();
-        Q_UNUSED(self);
     }
 }
 
@@ -5539,16 +5616,20 @@ bool TerminalWidget::onColorSchemeQuery(GhosttyTerminal /*terminal*/, void * /*u
     return true;
 }
 
-bool TerminalWidget::onDeviceAttributesQuery(GhosttyTerminal /*terminal*/, void * /*userdata*/, GhosttyDeviceAttributes *outAttrs) {
+bool TerminalWidget::onDeviceAttributesQuery(GhosttyTerminal /*terminal*/, void *userdata, GhosttyDeviceAttributes *outAttrs) {
     if (!outAttrs) {
         return false;
     }
+    const auto *self = static_cast<const TerminalWidget *>(userdata);
     *outAttrs = {};
     outAttrs->primary.conformance_level = GHOSTTY_DA_CONFORMANCE_VT220;
     outAttrs->primary.features[0] = GHOSTTY_DA_FEATURE_ANSI_COLOR;
     outAttrs->primary.features[1] = GHOSTTY_DA_FEATURE_ANSI_TEXT_LOCATOR;
-    outAttrs->primary.features[2] = GHOSTTY_DA_FEATURE_CLIPBOARD;
-    outAttrs->primary.num_features = 3;
+    outAttrs->primary.num_features = 2;
+    if (!self || !self->m_config
+        || GhosttyUnionVtConfig::shouldAdvertiseClipboardFeature(self->m_config->terminal)) {
+        outAttrs->primary.features[outAttrs->primary.num_features++] = GHOSTTY_DA_FEATURE_CLIPBOARD;
+    }
 
     outAttrs->secondary.device_type = GHOSTTY_DA_DEVICE_TYPE_VT220;
     outAttrs->secondary.firmware_version = 100;
@@ -5563,40 +5644,18 @@ GhosttyString TerminalWidget::onXtversionQuery(GhosttyTerminal /*terminal*/, voi
     return GhosttyString{reinterpret_cast<const uint8_t *>(kVer), sizeof(kVer) - 1};
 }
 
-void TerminalWidget::onClipboardWrite(GhosttyTerminal /*terminal*/, void * /*userdata*/, const GhosttyClipboardWrite *write) {
-    if (!write) {
-        return;
-    }
-    GhosttyClipboardWriteReply reply = GHOSTTY_INIT_SIZED(GhosttyClipboardWriteReply);
-    reply.result = GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED;
+void TerminalWidget::onClipboardWrite(GhosttyTerminal /*terminal*/, void *userdata, const GhosttyClipboardWrite *write) {
+    const auto *self = static_cast<const TerminalWidget *>(userdata);
+    const GhosttyUnionConfig::TerminalConfig cfg =
+        (self && self->m_config) ? self->m_config->terminal : GhosttyUnionConfig::TerminalConfig{};
+    GhosttyUnionVtConfig::handleClipboardWrite(cfg, write);
+}
 
-    if (QClipboard *cb = QApplication::clipboard()) {
-        const QClipboard::Mode mode = (write->location == GHOSTTY_CLIPBOARD_LOCATION_SELECTION ||
-                                       write->location == GHOSTTY_CLIPBOARD_LOCATION_PRIMARY)
-                                          ? QClipboard::Selection
-                                          : QClipboard::Clipboard;
-        if (write->contents_len == 0) {
-            cb->clear(mode);
-            reply.result = GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS;
-        } else {
-            for (size_t i = 0; i < write->contents_len; ++i) {
-                const QByteArray mime = QByteArray::fromRawData(
-                    reinterpret_cast<const char *>(write->contents[i].mime.ptr),
-                    static_cast<qsizetype>(write->contents[i].mime.len));
-                if (mime.startsWith("text/")) {
-                    const QString text = QString::fromUtf8(
-                        reinterpret_cast<const char *>(write->contents[i].data.ptr),
-                        static_cast<qsizetype>(write->contents[i].data.len));
-                    cb->setText(text, mode);
-                    reply.result = GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS;
-                    break;
-                }
-            }
-        }
-    }
-    if (write->reply) {
-        write->reply(write, &reply);
-    }
+void TerminalWidget::onClipboardRead(GhosttyTerminal /*terminal*/, void *userdata, const GhosttyClipboardRead *read) {
+    const auto *self = static_cast<const TerminalWidget *>(userdata);
+    const GhosttyUnionConfig::TerminalConfig cfg =
+        (self && self->m_config) ? self->m_config->terminal : GhosttyUnionConfig::TerminalConfig{};
+    GhosttyUnionVtConfig::handleClipboardRead(cfg, read);
 }
 
 void TerminalWidget::onRenderHold(GhosttyTerminal terminal, void *userdata, bool held) {

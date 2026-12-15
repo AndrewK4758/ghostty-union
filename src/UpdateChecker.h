@@ -56,7 +56,9 @@ public:
     explicit UpdateCheckClient(QObject *parent = nullptr);
     ~UpdateCheckClient() override;
 
-    void checkForUpdate(bool ignoreThrottle = false, bool ignoreSkipped = false);
+    void checkForUpdate(bool ignoreThrottle = false,
+                        bool ignoreSkipped = false,
+                        qint64 minIntervalSec = 86400);
     void cancel();
 
 Q_SIGNALS:
