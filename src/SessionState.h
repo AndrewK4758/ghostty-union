@@ -5,6 +5,7 @@
 #include <QList>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <Qt>
 
 #include <optional>
@@ -28,8 +29,13 @@ struct SessionSplitNode {
     QList<double> ratios;
     QList<SessionSplitNode> children;
 
-    // Persistent per-pane history identifier (kept last for aggregate initializer compatibility)
+    // Persistent per-pane history identifier (kept after core fields for aggregate initializer compatibility)
     QString paneId{};
+
+    // Optional per-pane shell profile persistence (appended last for aggregate initializer compatibility)
+    QString shellProfileId{};
+    QString shellProgram{};
+    QStringList shellArgs{};
 
     [[nodiscard]] bool isValid() const;
     [[nodiscard]] int terminalCount() const;

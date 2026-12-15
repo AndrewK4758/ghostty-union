@@ -14,6 +14,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <optional>
 #include <vector>
 #ifdef Q_OS_WIN
 #include <atomic>
@@ -21,6 +22,8 @@
 #endif
 #include <ghostty/vt.h>
 
+#include "ShellLauncher.h"
+#include "ShellProfile.h"
 #include "TerminalLink.h"
 #include "Theme.h"
 
@@ -43,12 +46,17 @@ class TerminalWidget final : public QWidget {
     Q_OBJECT
 
 public:
-    explicit TerminalWidget(const QString &workingDirectory = {},
-                            QWidget *parent = nullptr,
-                            bool startShell = true,
-                            const QString &paneId = {});
+    explicit TerminalWidget(
+        const QString &workingDirectory = {},
+        QWidget *parent = nullptr,
+        bool startShell = true,
+        const QString &paneId = {},
+        const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile = std::nullopt);
     ~TerminalWidget() override;
 
+    [[nodiscard]] const GhosttyUnionShell::ShellProfile &shellProfile() const { return m_shellProfile; }
+    [[nodiscard]] GhosttyUnionShell::CwdPolicy cwdPolicy() const { return m_cwdPolicy; }
+    bool switchShellProfile(const GhosttyUnionShell::ShellProfile &profile);
     [[nodiscard]] QString paneId() const { return m_paneId; }
     [[nodiscard]] QString historyFilePath() const;
     void setPreserveHistoryOnDestroy(bool preserve) { m_preserveHistoryOnDestroy = preserve; }
@@ -101,9 +109,12 @@ public:
 Q_SIGNALS:
     void titleChanged(const QString &title);
     void pwdChanged(const QString &pwd);
+    void shellProfileChanged(const GhosttyUnionShell::ShellProfile &profile);
     void focused(TerminalWidget *self);
     void exited(TerminalWidget *self, int exitCode);
     void splitRequested(Qt::Orientation orientation);
+    void splitWithProfileRequested(Qt::Orientation orientation,
+                                   const GhosttyUnionShell::ShellProfile &profile);
     void splitDragMoved(TerminalWidget *self, const QPoint &globalPos);
     void splitDragReleased(TerminalWidget *self, const QPoint &globalPos);
     void splitDragCancelled(TerminalWidget *self);
@@ -211,11 +222,12 @@ private:
     bool initGhostty();
     void destroyGhostty();
     [[nodiscard]] bool hasActivePty() const;
-    bool spawnShell(const QString &workingDirectory);
+    void stopPty();
+    bool spawnShell(const QString &workingDirectory, bool replaceExisting = false);
     void ensureShellSpawned();
 #ifdef Q_OS_WIN
-    void onWindowsPtyData(const QByteArray &data);
-    void onWindowsPtyExited(int exitCode);
+    void onWindowsPtyData(uint64_t generation, const QByteArray &data);
+    void onWindowsPtyExited(uint64_t generation, int exitCode);
 #endif
     void updateFontMetrics();
     void resizeTerminalToWidget();
@@ -316,6 +328,7 @@ private:
     pid_t m_childPid = -1;
     QSocketNotifier *m_ptyNotifier = nullptr;
 #endif
+    uint64_t m_ptyGeneration = 0;
     bool m_exitedEmitted = false;
     bool m_startShellPending = false;
     QString m_paneId;
@@ -378,8 +391,11 @@ private:
     QVariantAnimation *m_scrollbarHoverAnim = nullptr;
     qreal m_scrollbarHoverProgress = 0.0;
 
-    QString m_title = QStringLiteral("zsh");
+    QString m_title = QStringLiteral("shell");
     QString m_pwd;
+    bool m_hasOsc7Pwd = false;
+    GhosttyUnionShell::ShellProfile m_shellProfile;
+    GhosttyUnionShell::CwdPolicy m_cwdPolicy = GhosttyUnionShell::CwdPolicy::HostProcPreferred;
 
     QPointF m_lastMousePos{-1.0, -1.0};
     bool m_mouseInside = false;

@@ -31,8 +31,9 @@ A native Qt6 Widgets cross-platform terminal emulator (**Linux**, **WSL2**, **ma
 - Nested horizontal and vertical split trees per tab with directional focus navigation, resizing, split zoom, orientation rotation, equalization, and MRU focus restoration when panes close.
 - Live drag-and-drop pane rearrangement: swap panes, dock to any edge or root edge, or detach a split into its own tab.
 - Custom Solar Forge modals for tab renaming, tab close confirmation, and window session save prompts, plus adaptive tab bar sizing.
-- **Native session & layout persistence:** Save tabs, custom tab titles, nested split trees (orientations & ratios), pane working directories (`OSC 7` + Linux `/proc/<pid>/cwd`), per-pane command history IDs, and window geometry to `~/.config/ghostty-union/session.json`. Prompts on manual window close (with single-window **Save & Close** or multi-window **Save All (N)** array support), or save anytime via `Ctrl+Shift+S` / tab bar context menu. Restores automatically on launch unless `-d` or `--no-restore` is passed.
-- **Per-pane isolated shell history (Linux, macOS, Windows):** Each terminal split/tab starts with its own isolated history file under `<config>/pane-history/<paneId>.history` (`Zsh`, `Bash`, and Windows `PowerShell`/`pwsh` `PSReadLine`), keeping Up-Arrow isolated per pane, persisting saved session panes across restarts, and automatically cleaning up unsaved/closed pane histories without disturbing concurrent windows.
+- **Native session & layout persistence:** Save tabs, custom tab titles, nested split trees (orientations & ratios), pane working directories (`OSC 7` + Linux `/proc/<pid>/cwd`), per-pane command history IDs, and window geometry to `~/.config/ghostty-union/session.json`. Prompts on manual window close (with single-window **Save & Close** or multi-window **Save All (N)** array support), or save anytime via `Ctrl+Shift+S` / tab bar context menu. Restores automatically on launch unless `-d`, `--no-restore`, `--profile`, or `--shell` is passed.
+- **Per-tab & per-pane shell profiles (Windows, Linux, macOS):** Auto-discovers installed shells—including **PowerShell 7**, **Windows PowerShell**, **Command Prompt**, **Git Bash**, and registered **WSL2 distributions** on Windows, plus **Zsh**, **Bash**, **Fish**, **PowerShell (`pwsh`)**, **Nushell**, and **sh** on Linux/macOS—and merges optional custom profiles from `~/.config/ghostty-union/profiles.json`. Use the tab bar `+` / `▾` split-button to launch tabs in any shell, **Switch Current Pane Shell**, or choose **Set Default Profile**; right-click any pane for **Switch Pane Shell** / **Split Right With Shell** / **Split Down With Shell** (or tabs for **New Tab With Shell** / **Switch Active Pane Shell** / **Duplicate Tab**); and plain-split panes to inherit the active pane's shell. Mixed-shell layouts persist and restore across restarts in `session.json`.
+- **Per-pane isolated shell history (Linux, macOS, Windows):** Each terminal split/tab starts with its own isolated history file under `<config>/pane-history/<paneId>.history` (`Zsh`, `Bash`, and `PowerShell`/`pwsh` `PSReadLine`), keeping Up-Arrow isolated per pane, persisting saved session panes across restarts, skipping unused history files for non-wrapped shells (`cmd.exe`, `wsl.exe`, `/bin/sh`), and automatically cleaning up unsaved/closed pane histories without disturbing concurrent windows.
 
 ---
 
@@ -282,6 +283,8 @@ ghostty-union -d /path/to/dir         # Launch fresh in a specific working direc
 ghostty-union --working-directory ~   # Long flag equivalent
 ghostty-union -t solar-forge          # Override terminal theme for this window (solar-forge | ollie)
 ghostty-union --theme ollie           # Long flag equivalent
+ghostty-union --profile pwsh          # Launch a fresh window with a specific shell profile (e.g. zsh, pwsh, wsl:Ubuntu)
+ghostty-union --shell /usr/bin/pwsh   # Launch a fresh window with an explicit shell executable/command
 ghostty-union --version               # Print installed version and exit
 ghostty-union --help                  # Show CLI options
 ```
@@ -305,7 +308,12 @@ ghostty-union --help                  # Show CLI options
 │   └── ghostty-union.rc     # Win32 icon resource embedding ghostty-union.ico into ghostty-union.exe
 ├── src/
 │   ├── main.cpp             # Application entry point, --version, & CLI parser
-│   ├── MainWindow.{h,cpp}   # Window shell, tabs, shortcuts, Solar Forge & update modals
+│   ├── MainWindow.{h,cpp}   # Window shell, tabs, +/▾ shell picker, shortcuts, Solar Forge & update modals
+│   ├── ShellProfile.{h,cpp} # Cross-platform shell profile catalog, WSL/Lxss parsers, & CLI resolver
+│   ├── ShellProfileDiscovery.cpp # Native OS shell & Windows Lxss Registry auto-discovery
+│   ├── ShellProfileConfig.cpp # profiles.json merge/validation & QSettings default profile persistence
+│   ├── ShellLauncher.{h,cpp} # Pure cross-platform launch plan compiler, Win32 quoting, & history/CWD policies
+│   ├── ShellLauncherCwd.cpp # Shell-aware initial/live/restored CWD and cross-namespace WSL/Windows sanitization
 │   ├── UpdateChecker.{h,cpp} # SemVer release checker, throttle state, & script path resolution
 │   ├── StatsBarWidget.{h,cpp} # 74px live telemetry cockpit bar (ksystemstats + NET/VPN/clock)
 │   ├── TerminalTabPane.{h,cpp} # Dynamic split tree, drag-and-drop swap/dock/detach, zoom
