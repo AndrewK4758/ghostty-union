@@ -193,11 +193,19 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
     }
 
     // POSIX (Linux / macOS) launch plan
-    setInternalEnv(QStringLiteral("TERM"),
-                   request.hasGhosttyTerminfo ? QStringLiteral("xterm-ghostty")
-                                              : QStringLiteral("xterm-256color"));
-    if (request.hasGhosttyTerminfo) {
-        setInternalEnv(QStringLiteral("TERMINFO"), QStringLiteral("/usr/share/terminfo"));
+    const QString customTi = request.terminfoOverride.trimmed();
+    const bool useCustomTi = !customTi.isEmpty()
+                             && customTi.compare(QLatin1String("auto"), Qt::CaseInsensitive) != 0;
+    const QString effectiveTerm = useCustomTi
+                                      ? customTi
+                                      : (request.hasGhosttyTerminfo ? QStringLiteral("xterm-ghostty")
+                                                                    : QStringLiteral("xterm-256color"));
+    setInternalEnv(QStringLiteral("TERM"), effectiveTerm);
+    if (effectiveTerm == QLatin1String("xterm-ghostty") && request.hasGhosttyTerminfo) {
+        const QString tiDir = request.ghosttyTerminfoDir.trimmed().isEmpty()
+                                  ? QStringLiteral("/usr/share/terminfo")
+                                  : request.ghosttyTerminfoDir.trimmed();
+        setInternalEnv(QStringLiteral("TERMINFO"), tiDir);
     }
     setInternalEnv(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
     setInternalEnv(QStringLiteral("TERM_PROGRAM"), QStringLiteral("ghostty"));

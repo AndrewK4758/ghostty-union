@@ -62,6 +62,8 @@ add_library(ghostty-union-core STATIC
     src/AppConfigTemplate.cpp
     src/AppConfigWatcher.cpp
     src/AppConfigWatcher.h
+    src/ConfigBannerWidget.cpp
+    src/ConfigBannerWidget.h
     src/MainWindow.cpp
     src/MainWindow.h
     src/PaneHistory.cpp
@@ -83,6 +85,10 @@ add_library(ghostty-union-core STATIC
     src/TerminalWidget.h
     src/TerminalLink.cpp
     src/TerminalLink.h
+    src/TerminalLinkLauncher.cpp
+    src/TerminalLinkLauncher.h
+    src/TerminalVtConfig.cpp
+    src/TerminalVtConfig.h
     src/KeyMap.cpp
     src/KeyMap.h
     src/KeybindChord.cpp
