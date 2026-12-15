@@ -62,6 +62,19 @@ QJsonObject splitNodeToJson(const SessionSplitNode &node) {
         if (GhosttyUnionHistory::isValidPaneId(node.paneId)) {
             obj.insert(QStringLiteral("paneId"), node.paneId);
         }
+        if (!node.shellProfileId.trimmed().isEmpty()) {
+            obj.insert(QStringLiteral("shellProfileId"), node.shellProfileId.trimmed());
+        }
+        if (!node.shellProgram.trimmed().isEmpty()) {
+            obj.insert(QStringLiteral("shellProgram"), node.shellProgram.trimmed());
+            if (!node.shellArgs.isEmpty()) {
+                QJsonArray argsArr;
+                for (const QString &arg : node.shellArgs) {
+                    argsArr.append(arg);
+                }
+                obj.insert(QStringLiteral("shellArgs"), argsArr);
+            }
+        }
         return obj;
     }
 
@@ -94,6 +107,15 @@ std::optional<SessionSplitNode> splitNodeFromJson(const QJsonObject &obj) {
         const QString rawPaneId = obj.value(QStringLiteral("paneId")).toString().trimmed();
         if (GhosttyUnionHistory::isValidPaneId(rawPaneId)) {
             node.paneId = rawPaneId;
+        }
+        node.shellProfileId = obj.value(QStringLiteral("shellProfileId")).toString().trimmed();
+        node.shellProgram = obj.value(QStringLiteral("shellProgram")).toString().trimmed();
+        if (obj.value(QStringLiteral("shellArgs")).isArray()) {
+            for (const QJsonValue &argVal : obj.value(QStringLiteral("shellArgs")).toArray()) {
+                if (argVal.isString()) {
+                    node.shellArgs.append(argVal.toString());
+                }
+            }
         }
         return node;
     }

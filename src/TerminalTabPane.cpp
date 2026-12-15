@@ -1,4 +1,5 @@
 #include "TerminalTabPane.h"
+#include "ShellLauncher.h"
 #include "TerminalWidget.h"
 #include "Theme.h"
 
@@ -176,9 +177,11 @@ private:
     qreal m_fadeProgress = 1.0;
 };
 
-TerminalTabPane::TerminalTabPane(const QString &workingDirectory, QWidget *parent)
+TerminalTabPane::TerminalTabPane(const QString &workingDirectory,
+                                 QWidget *parent,
+                                 const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile)
     : QWidget(parent) {
-    initLayout(createTerminal(workingDirectory));
+    initLayout(createTerminal(workingDirectory, {}, shellProfile));
 }
 
 TerminalTabPane::TerminalTabPane(TerminalWidget *adoptedTerminal, QWidget *parent)
@@ -235,13 +238,20 @@ TerminalTabPane::TerminalTabPane(const GhosttyUnionSession::SessionTabState &ses
         splitter->setSizes(sizes);
     };
 
+    const GhosttyUnionShell::ShellCatalog restoreCatalog = GhosttyUnionShell::discoverProfiles();
+    auto createRestoredTerminal = [&](const GhosttyUnionSession::SessionSplitNode &leaf) -> TerminalWidget * {
+        const auto resolved = GhosttyUnionShell::resolveProfileForRestore(
+            leaf.shellProfileId, leaf.shellProgram, leaf.shellArgs, restoreCatalog);
+        const QString restoredCwd = GhosttyUnionShell::resolveRestoredCwd(resolved.profile, leaf.cwd);
+        return createTerminal(restoredCwd, leaf.paneId, resolved.profile);
+    };
+
     std::function<void(QSplitter *, const GhosttyUnionSession::SessionSplitNode &)> buildSplitChildren;
     buildSplitChildren = [&](QSplitter *targetSplitter, const GhosttyUnionSession::SessionSplitNode &splitNode) {
         targetSplitter->setOrientation(splitNode.orientation);
         for (const GhosttyUnionSession::SessionSplitNode &child : splitNode.children) {
             if (child.type == GhosttyUnionSession::SessionSplitNode::Type::Terminal) {
-                TerminalWidget *term = createTerminal(
-                    GhosttyUnionSession::resolveRestoredCwd(child.cwd), child.paneId);
+                TerminalWidget *term = createRestoredTerminal(child);
                 targetSplitter->addWidget(term);
                 term->show();
                 if (!firstTerminal) {
@@ -268,9 +278,7 @@ TerminalTabPane::TerminalTabPane(const GhosttyUnionSession::SessionTabState &ses
         !sessionState.root.children.isEmpty()) {
         buildSplitChildren(m_rootSplitter, sessionState.root);
     } else {
-        TerminalWidget *term = createTerminal(
-            GhosttyUnionSession::resolveRestoredCwd(sessionState.root.cwd),
-            sessionState.root.paneId);
+        TerminalWidget *term = createRestoredTerminal(sessionState.root);
         m_rootSplitter->addWidget(term);
         term->show();
         firstTerminal = term;
@@ -323,6 +331,16 @@ GhosttyUnionSession::SessionTabState TerminalTabPane::captureSessionState() cons
             leaf.cwd = term->liveWorkingDirectory();
             leaf.active = (term == m_active);
             leaf.paneId = term->paneId();
+            const auto &prof = term->shellProfile();
+            leaf.shellProfileId = prof.id;
+            if (!prof.builtIn || prof.id.startsWith(QStringLiteral("adhoc:"))) {
+                leaf.shellProgram = prof.program;
+                if (prof.kind == GhosttyUnionShell::ShellKind::WindowsWsl && !prof.wslDistro.isEmpty()) {
+                    leaf.shellArgs = QStringList{QStringLiteral("-d"), prof.wslDistro} + prof.args;
+                } else {
+                    leaf.shellArgs = prof.args;
+                }
+            }
             return leaf;
         }
         if (const auto *splitter = qobject_cast<const QSplitter *>(widget)) {
@@ -411,8 +429,11 @@ void TerminalTabPane::resizeEvent(QResizeEvent *event) {
     }
 }
 
-TerminalWidget *TerminalTabPane::createTerminal(const QString &cwd, const QString &paneId) {
-    auto *term = new TerminalWidget(cwd, this, /*startShell=*/true, paneId);
+TerminalWidget *TerminalTabPane::createTerminal(
+    const QString &cwd,
+    const QString &paneId,
+    const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile) {
+    auto *term = new TerminalWidget(cwd, this, /*startShell=*/true, paneId, shellProfile);
     term->setTerminalTheme(m_themeId);
     wireTerminal(term);
     return term;
@@ -482,6 +503,11 @@ void TerminalTabPane::wireTerminal(TerminalWidget *term) {
         m_active = term;
         splitActive(orient);
     });
+    connect(term, &TerminalWidget::splitWithProfileRequested, this,
+            [this, term](Qt::Orientation orient, const GhosttyUnionShell::ShellProfile &profile) {
+                m_active = term;
+                splitActive(orient, profile);
+            });
     connect(term, &TerminalWidget::splitDragMoved, this, &TerminalTabPane::onSplitDragMoved);
     connect(term, &TerminalWidget::splitDragReleased, this, &TerminalTabPane::onSplitDragReleased);
     connect(term, &TerminalWidget::splitDragCancelled, this, [this](TerminalWidget *) {
@@ -545,7 +571,26 @@ QString TerminalTabPane::title() const {
     if (m_active && !m_active->title().isEmpty()) {
         return m_active->title();
     }
-    return QStringLiteral("zsh");
+    if (m_active) {
+        return m_active->shellProfile().fallbackTitle();
+    }
+    return QStringLiteral("shell");
+}
+
+std::optional<GhosttyUnionShell::ShellProfile> TerminalTabPane::activeShellProfile() const {
+    if (!m_active) {
+        return std::nullopt;
+    }
+    return m_active->shellProfile();
+}
+
+bool TerminalTabPane::switchActiveShellProfile(const GhosttyUnionShell::ShellProfile &profile) {
+    if (!m_active) {
+        return false;
+    }
+    const bool ok = m_active->switchShellProfile(profile);
+    Q_EMIT titleChanged(title());
+    return ok;
 }
 
 void TerminalTabPane::setCustomTitle(const QString &name) {
@@ -567,13 +612,19 @@ QString TerminalTabPane::currentWorkingDirectory() const {
     return m_active ? m_active->currentWorkingDirectory() : QString();
 }
 
+QString TerminalTabPane::liveWorkingDirectory() const {
+    return m_active ? m_active->liveWorkingDirectory() : QString();
+}
+
 void TerminalTabPane::focusActive() {
     if (m_active) {
         activateTerminal(m_active);
     }
 }
 
-void TerminalTabPane::splitActive(Qt::Orientation orientation) {
+void TerminalTabPane::splitActive(
+    Qt::Orientation orientation,
+    const std::optional<GhosttyUnionShell::ShellProfile> &profileOverride) {
     if (!m_active) {
         return;
     }
@@ -587,8 +638,16 @@ void TerminalTabPane::splitActive(Qt::Orientation orientation) {
     }
 
     const int idx = parentSplitter->indexOf(m_active);
-    const QString cwd = m_active->currentWorkingDirectory();
-    TerminalWidget *child = createTerminal(cwd);
+    const GhosttyUnionShell::ShellProfile activeProfile = m_active->shellProfile();
+    const GhosttyUnionShell::ShellProfile targetProfile =
+        (profileOverride.has_value() && profileOverride->isValid()) ? *profileOverride : activeProfile;
+    const QString liveCwd = m_active->liveWorkingDirectory();
+    const QString cwd = profileOverride.has_value()
+                            ? GhosttyUnionShell::resolveInitialCwd(
+                                  targetProfile, QString(), liveCwd, activeProfile.kind)
+                            : GhosttyUnionShell::resolveInitialCwd(
+                                  targetProfile, liveCwd, liveCwd, activeProfile.kind);
+    TerminalWidget *child = createTerminal(cwd, {}, targetProfile);
 
     m_suppressFocusTracking = true;
     if (parentSplitter->orientation() == orientation || parentSplitter->count() == 1) {

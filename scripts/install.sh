@@ -764,6 +764,9 @@ log_info "Building ghostty-union ($NPROC parallel jobs)..."
 run_cmd cmake --build "$BUILD_DIR" -j"$NPROC"
 
 if [[ "$SKIP_TESTS" -eq 0 ]]; then
+    if [[ "$OS_KERNEL" == "Linux" && "$DRY_RUN" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+    fi
     log_info "Running test suite (ctest)..."
     if [[ "$DRY_RUN" -eq 1 ]]; then
         echo "[dry-run] ctest --test-dir $BUILD_DIR --output-on-failure"

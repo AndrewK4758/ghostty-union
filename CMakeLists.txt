@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ghostty-union VERSION 1.1.2 LANGUAGES CXX)
+project(ghostty-union VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,6 +49,13 @@ add_library(ghostty-union-core STATIC
     src/PaneHistory.h
     src/SessionState.cpp
     src/SessionState.h
+    src/ShellLauncher.cpp
+    src/ShellLauncher.h
+    src/ShellLauncherCwd.cpp
+    src/ShellProfile.cpp
+    src/ShellProfile.h
+    src/ShellProfileConfig.cpp
+    src/ShellProfileDiscovery.cpp
     src/StatsBarWidget.cpp
     src/StatsBarWidget.h
     src/TerminalTabPane.cpp
@@ -92,6 +99,7 @@ else()
 endif()
 if(WIN32)
     target_link_libraries(ghostty-union-core PUBLIC
+        advapi32
         iphlpapi
         kernel32
     )
