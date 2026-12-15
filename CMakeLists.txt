@@ -56,6 +56,12 @@ if(NOT TARGET ghostty-vt::ghostty-vt)
 endif()
 
 add_library(ghostty-union-core STATIC
+    src/AppConfig.cpp
+    src/AppConfig.h
+    src/AppConfigParser.cpp
+    src/AppConfigTemplate.cpp
+    src/AppConfigWatcher.cpp
+    src/AppConfigWatcher.h
     src/MainWindow.cpp
     src/MainWindow.h
     src/PaneHistory.cpp
@@ -170,6 +176,12 @@ add_executable(ghostty-union-tests
 target_link_libraries(ghostty-union-tests PRIVATE ghostty-union-core Qt6::Test)
 target_compile_options(ghostty-union-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
+add_executable(ghostty-union-config-tests
+    tests/config_test.cpp
+)
+target_link_libraries(ghostty-union-config-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-config-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
 add_executable(ghostty-union-keybinds-tests
     tests/keybinds_test.cpp
 )
@@ -177,6 +189,12 @@ target_link_libraries(ghostty-union-keybinds-tests PRIVATE ghostty-union-core Qt
 target_compile_options(ghostty-union-keybinds-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
 include(GNUInstallDirs)
+
+add_test(NAME ghostty_union_config_tests COMMAND ghostty-union-config-tests)
+set_tests_properties(ghostty_union_config_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
 
 add_test(NAME ghostty_union_keybinds_tests COMMAND ghostty-union-keybinds-tests)
 set_tests_properties(ghostty_union_keybinds_tests PROPERTIES
