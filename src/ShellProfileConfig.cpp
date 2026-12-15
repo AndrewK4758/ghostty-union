@@ -297,20 +297,10 @@ ProfilesMergeResult mergeUserProfilesFile(const QList<ShellProfile> &builtInProf
             }
         }
 
-        if (entryValid && candidate.kind == ShellKind::WindowsWsl && candidate.wslDistro.isEmpty()) {
-            for (int i = 0; i < candidate.args.size(); ++i) {
-                if (candidate.args[i] == QLatin1String("-d") || candidate.args[i] == QLatin1String("--distribution")) {
-                    if (i + 1 >= candidate.args.size() || !isValidWslDistroName(candidate.args[i + 1])) {
-                        entryValid = false;
-                        reason = QStringLiteral("invalid_wsl_distro_name");
-                    } else {
-                        candidate.wslDistro = candidate.args[i + 1];
-                        candidate.args.removeAt(i + 1);
-                        candidate.args.removeAt(i);
-                    }
-                    break;
-                }
-            }
+        if (entryValid && candidate.kind == ShellKind::WindowsWsl && candidate.wslDistro.isEmpty() &&
+            !extractWslDistroFromArgs(candidate.args, candidate.wslDistro)) {
+            entryValid = false;
+            reason = QStringLiteral("invalid_wsl_distro_name");
         }
         if (entryValid && candidate.displayName.isEmpty()) candidate.displayName = candidate.fallbackTitle();
         if (entryValid && !candidate.isValid()) {

@@ -1369,52 +1369,27 @@ bool TerminalWidget::switchShellProfile(const GhosttyUnionShell::ShellProfile &p
         return false;
     }
 
-    // Validate replacement executable before tearing down the live PTY so a bad profile
-    // never destroys the running pane/tab/window.
-    {
-        const QString prog = profile.program.trimmed();
-        bool executableOk = false;
-#ifdef Q_OS_WIN
-        if (prog.contains(QLatin1Char('/')) || prog.contains(QLatin1Char('\\'))) {
-            executableOk = QFileInfo(prog).isFile();
-        } else {
-            executableOk = !QStandardPaths::findExecutable(prog).isEmpty();
-        }
-#else
-        if (prog.contains(QLatin1Char('/'))) {
-            const QFileInfo fi(prog);
-            executableOk = fi.exists() && !fi.isDir() && fi.isExecutable();
-        } else {
-            const QString found = QStandardPaths::findExecutable(prog);
-            if (!found.isEmpty()) {
-                const QFileInfo fi(found);
-                executableOk = !fi.isDir() && fi.isExecutable();
-            }
-        }
-#endif
-        if (!executableOk) {
-            QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION "
-                                   "event_name=shell.spawn.failed id="
-                                << profile.id << " program=" << profile.program << "\n";
-            return false;
-        }
-    }
-
     const QString prevLiveCwd = liveWorkingDirectory();
     const GhosttyUnionShell::ShellKind prevKind = m_shellProfile.kind;
     const QString newCwd = GhosttyUnionShell::resolveInitialCwd(
         profile, QString(), prevLiveCwd, prevKind);
 
-    stopPty();
+    // Snapshot current pane state so any spawn failure (missing binary, bad shebang/ENOEXEC,
+    // CreateProcessW failure) rolls back cleanly without terminating the running shell.
+    const GhosttyUnionShell::ShellProfile oldProfile = m_shellProfile;
+    const GhosttyUnionShell::CwdPolicy oldCwdPolicy = m_cwdPolicy;
+    const QString oldPwd = m_pwd;
+    const bool oldHasOsc7Pwd = m_hasOsc7Pwd;
+    const QString oldPaneId = m_paneId;
+    const bool oldHistoryFileCreated = m_historyFileCreated;
+    const bool oldPreserveHistory = m_preserveHistoryOnDestroy;
+    const bool oldExitedEmitted = m_exitedEmitted;
+    const bool oldStartShellPending = m_startShellPending;
 
-    if (m_historyFileCreated && !m_preserveHistoryOnDestroy && !m_paneId.isEmpty() &&
-        !GhosttyUnionSession::savedSessionPaneIds().contains(m_paneId)) {
-        GhosttyUnionHistory::removePaneHistory(m_paneId);
-    }
-    m_paneId = GhosttyUnionHistory::generatePaneId();
+    const QString newPaneId = GhosttyUnionHistory::generatePaneId();
+    m_paneId = newPaneId;
     m_historyFileCreated = false;
     m_preserveHistoryOnDestroy = false;
-
     m_shellProfile = profile;
     m_cwdPolicy = GhosttyUnionShell::cwdPolicyForProfile(m_shellProfile);
     m_pwd = newCwd;
@@ -1422,28 +1397,37 @@ bool TerminalWidget::switchShellProfile(const GhosttyUnionShell::ShellProfile &p
     m_exitedEmitted = false;
     m_startShellPending = false;
 
+    resizeTerminalToWidget();
+    if (!spawnShell(m_pwd, /*replaceExisting=*/true)) {
+        if (m_historyFileCreated && !m_paneId.isEmpty() &&
+            !GhosttyUnionSession::savedSessionPaneIds().contains(m_paneId)) {
+            GhosttyUnionHistory::removePaneHistory(m_paneId);
+        }
+        m_shellProfile = oldProfile;
+        m_cwdPolicy = oldCwdPolicy;
+        m_pwd = oldPwd;
+        m_hasOsc7Pwd = oldHasOsc7Pwd;
+        m_paneId = oldPaneId;
+        m_historyFileCreated = oldHistoryFileCreated;
+        m_preserveHistoryOnDestroy = oldPreserveHistory;
+        m_exitedEmitted = oldExitedEmitted;
+        m_startShellPending = oldStartShellPending;
+
+        QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION "
+                               "event_name=shell.spawn.failed id="
+                            << profile.id << " program=" << profile.program << "\n";
+        return false;
+    }
+
+    if (oldHistoryFileCreated && !oldPreserveHistory && !oldPaneId.isEmpty() &&
+        !GhosttyUnionSession::savedSessionPaneIds().contains(oldPaneId)) {
+        GhosttyUnionHistory::removePaneHistory(oldPaneId);
+    }
+
     resetTerminal();
     m_title = m_shellProfile.fallbackTitle();
     Q_EMIT titleChanged(m_title);
     Q_EMIT shellProfileChanged(m_shellProfile);
-
-    resizeTerminalToWidget();
-    if (!spawnShell(m_pwd)) {
-        QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION "
-                               "event_name=shell.spawn.failed id="
-                            << m_shellProfile.id << " program=" << m_shellProfile.program << "\n";
-        if (!m_exitedEmitted) {
-            m_exitedEmitted = true;
-            const QPointer<TerminalWidget> guard(this);
-            const uint64_t failGen = m_ptyGeneration;
-            QTimer::singleShot(0, this, [guard, failGen]() {
-                if (guard && guard->m_ptyGeneration == failGen) {
-                    Q_EMIT guard->exited(guard.data(), 127);
-                }
-            });
-        }
-        return false;
-    }
     return true;
 }
 
@@ -1667,7 +1651,7 @@ bool TerminalWidget::hasActivePty() const {
 #endif
 }
 
-bool TerminalWidget::spawnShell(const QString &workingDirectory) {
+bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExisting) {
     GhosttyUnionShell::ShellLaunchRequest launchReq;
     launchReq.profile = m_shellProfile;
     launchReq.workingDirectory = workingDirectory;
@@ -1839,6 +1823,9 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
     }
 
     ::CloseHandle(pi.hThread);
+    if (replaceExisting) {
+        stopPty();
+    }
     m_conpty = hPC;
     m_ptyInWrite = ptyInWrite;
     m_ptyOutRead = ptyOutRead;
@@ -2049,6 +2036,9 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory) {
         return false;
     }
 
+    if (replaceExisting) {
+        stopPty();
+    }
     m_childPid = pid;
     m_ptyMasterFd = masterFd;
     m_appliedPtyCols = m_cols;

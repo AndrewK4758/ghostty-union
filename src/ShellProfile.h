@@ -92,6 +92,7 @@ struct ProfilesMergeResult {
 
 [[nodiscard]] bool hasInvalidControlChars(const QString &value);
 [[nodiscard]] bool isValidWslDistroName(const QString &name);
+[[nodiscard]] bool extractWslDistroFromArgs(QStringList &args, QString &outDistro);
 [[nodiscard]] ShellKind classifyShellExecutable(const QString &programOrName);
 [[nodiscard]] QStringList tokenizeShellCommandString(const QString &raw);
 [[nodiscard]] ShellProfile profileFromCommandOverride(const QString &shellOverride,

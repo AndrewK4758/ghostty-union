@@ -223,7 +223,7 @@ private:
     void destroyGhostty();
     [[nodiscard]] bool hasActivePty() const;
     void stopPty();
-    bool spawnShell(const QString &workingDirectory);
+    bool spawnShell(const QString &workingDirectory, bool replaceExisting = false);
     void ensureShellSpawned();
 #ifdef Q_OS_WIN
     void onWindowsPtyData(uint64_t generation, const QByteArray &data);

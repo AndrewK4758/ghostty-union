@@ -4063,7 +4063,7 @@ private Q_SLOTS:
         QCOMPARE(wslHomePlan.win32CommandLine, QStringLiteral("wsl.exe -d Ubuntu-24.04 --cd ~"));
         QVERIFY(wslHomePlan.win32CurrentDirectory.isEmpty());
 
-        // Default-distro wsl.exe (empty wslDistro) is valid and emits wsl.exe --cd ~
+        // Default-distro wsl.exe (empty wslDistro) is valid, emits wsl.exe --cd ~, and is not hijacked by built-in distros
         const ShellProfile defaultWsl = profileFromCommandOverride(QStringLiteral("wsl.exe"), TargetOs::Windows);
         QVERIFY(defaultWsl.isValid());
         QVERIFY(defaultWsl.wslDistro.isEmpty());
@@ -4074,6 +4074,26 @@ private Q_SLOTS:
         const ShellLaunchPlan defWslPlan = compileLaunchPlan(defWslReq);
         QVERIFY(defWslPlan.valid);
         QCOMPARE(defWslPlan.win32CommandLine, QStringLiteral("wsl.exe --cd ~"));
+
+        ShellCatalog wslEnvCat;
+        wslEnvCat.allProfiles = {wslProf};
+        wslEnvCat.visibleProfiles = {wslProf};
+        const ShellProfile envDefaultWsl = resolveDefaultProfile(
+            wslEnvCat, QStringLiteral("wsl.exe"), TargetOs::Windows);
+        QCOMPARE(envDefaultWsl.id, QStringLiteral("adhoc:wsl"));
+        QVERIFY(envDefaultWsl.wslDistro.isEmpty());
+
+        // WSL -d extraction stops at -- / -e / --exec so guest command flags are preserved
+        const ShellProfile wslTmux = profileFromCommandOverride(
+            QStringLiteral("wsl.exe -- tmux new-session -d work"), TargetOs::Windows);
+        QVERIFY(wslTmux.isValid());
+        QVERIFY(wslTmux.wslDistro.isEmpty());
+        QCOMPARE(wslTmux.args, QStringList({QStringLiteral("--"), QStringLiteral("tmux"),
+                                            QStringLiteral("new-session"), QStringLiteral("-d"), QStringLiteral("work")}));
+        const ShellProfile wslLs = profileFromCommandOverride(
+            QStringLiteral("wsl.exe -- ls -d /tmp"), TargetOs::Windows);
+        QVERIFY(wslLs.isValid());
+        QVERIFY(wslLs.wslDistro.isEmpty());
 
         // Ad-hoc wsl.exe with extra args uses adhoc:wsl:<distro> and round-trips through restore
         const ShellProfile adhocWsl = profileFromCommandOverride(
@@ -4090,6 +4110,20 @@ private Q_SLOTS:
         QVERIFY(!adhocWslRestored.usedFallback);
         QCOMPARE(adhocWslRestored.profile.wslDistro, QStringLiteral("Ubuntu"));
         QCOMPARE(adhocWslRestored.profile.args, QStringList({QStringLiteral("-u"), QStringLiteral("root")}));
+
+        // Invalid or dangling WSL -d args in ad-hoc restore fail closed to fallback
+        QVERIFY(resolveProfileForRestore(QStringLiteral("adhoc:wsl"), QStringLiteral("wsl.exe"),
+                                         QStringList{QStringLiteral("-d"), QStringLiteral("docker-desktop")},
+                                         emptyWinCat, std::nullopt, TargetOs::Windows)
+                    .usedFallback);
+        QVERIFY(resolveProfileForRestore(QStringLiteral("adhoc:wsl"), QStringLiteral("wsl.exe"),
+                                         QStringList{QStringLiteral("-d"), QStringLiteral("-evil")},
+                                         emptyWinCat, std::nullopt, TargetOs::Windows)
+                    .usedFallback);
+        QVERIFY(resolveProfileForRestore(QStringLiteral("adhoc:wsl"), QStringLiteral("wsl.exe"),
+                                         QStringList{QStringLiteral("-d")},
+                                         emptyWinCat, std::nullopt, TargetOs::Windows)
+                    .usedFallback);
 
         // profiles.json WSL entries using args: ["-d", "Ubuntu", "-u", "root"] and default wsl.exe are accepted
         {
@@ -4720,8 +4754,27 @@ private Q_SLOTS:
         missingBin.program = QDir(rootTmp.path()).filePath(QStringLiteral("does-not-exist-shell"));
         missingBin.kind = ShellKind::Custom;
 
-        // Switching a LIVE pane to a missing executable returns false without destroying the pane/tab/window
+        // Switching a LIVE pane to a missing binary or bad-shebang (+x) script rolls back atomically without closing the pane
         QVERIFY(!secondTerm->switchShellProfile(missingBin));
+        QCoreApplication::processEvents();
+        QVERIFY(winA.isVisible());
+        QCOMPARE(pane0->terminalCount(), 3);
+        QCOMPARE(secondTerm->shellProfile().id, secondProf.id);
+
+        const QString badShebangPath = QDir(rootTmp.path()).filePath(QStringLiteral("bad-shebang.sh"));
+        {
+            QFile sf(badShebangPath);
+            QVERIFY(sf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            sf.write("#!/bin/sh\r\nexec /bin/sh \"$@\"\r\n");
+            sf.close();
+            QVERIFY(sf.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        }
+        ShellProfile badShebangProf;
+        badShebangProf.id = QStringLiteral("custom:bad-shebang");
+        badShebangProf.displayName = QStringLiteral("Bad Shebang");
+        badShebangProf.program = badShebangPath;
+        badShebangProf.kind = ShellKind::Custom;
+        QVERIFY(!secondTerm->switchShellProfile(badShebangProf));
         QCoreApplication::processEvents();
         QVERIFY(winA.isVisible());
         QCOMPARE(pane0->terminalCount(), 3);

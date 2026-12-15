@@ -86,6 +86,25 @@ bool isValidWslDistroName(const QString &name) {
     return !isUtilityWslDistro(trimmed);
 }
 
+bool extractWslDistroFromArgs(QStringList &args, QString &outDistro) {
+    for (int i = 0; i < args.size(); ++i) {
+        if (args[i] == QLatin1String("--") || args[i] == QLatin1String("-e") ||
+            args[i] == QLatin1String("--exec")) {
+            break;
+        }
+        if (args[i] == QLatin1String("-d") || args[i] == QLatin1String("--distribution")) {
+            if (i + 1 >= args.size() || !isValidWslDistroName(args[i + 1])) {
+                return false;
+            }
+            outDistro = args[i + 1];
+            args.removeAt(i + 1);
+            args.removeAt(i);
+            return true;
+        }
+    }
+    return true;
+}
+
 bool ShellProfile::isValid() const {
     if (id.trimmed().isEmpty() || hasInvalidControlChars(id)) {
         return false;
@@ -187,16 +206,8 @@ ShellProfile profileFromCommandOverride(const QString &shellOverride, TargetOs o
     p.args = std::move(tokens);
     p.kind = classifyShellExecutable(p.program);
     const QString base = stripExeSuffix(extractBaseName(p.program)).toLower();
-    if (p.kind == ShellKind::WindowsWsl) {
-        for (int i = 0; i < p.args.size(); ++i) {
-            if (p.args[i] == QLatin1String("-d") || p.args[i] == QLatin1String("--distribution")) {
-                if (i + 1 >= p.args.size() || !isValidWslDistroName(p.args[i + 1])) return {};
-                p.wslDistro = p.args[i + 1];
-                p.args.removeAt(i + 1);
-                p.args.removeAt(i);
-                break;
-            }
-        }
+    if (p.kind == ShellKind::WindowsWsl && !extractWslDistroFromArgs(p.args, p.wslDistro)) {
+        return {};
     }
     if (p.wslDistro.isEmpty()) {
         p.id = QStringLiteral("adhoc:%1").arg(base.isEmpty() ? QStringLiteral("shell") : base);
@@ -242,7 +253,7 @@ ShellProfile resolveDefaultProfile(const ShellCatalog &catalog,
                 const QString envBase = stripExeSuffix(extractBaseName(envProfile.program)).toLower();
                 for (const ShellProfile &p : catalog.allProfiles) {
                     const QString catBase = stripExeSuffix(extractBaseName(p.program)).toLower();
-                    if (p.builtIn && p.args.isEmpty() &&
+                    if (p.builtIn && p.args.isEmpty() && p.wslDistro.isEmpty() &&
                         (p.program.compare(envProfile.program, Qt::CaseInsensitive) == 0 ||
                          (!envBase.isEmpty() && catBase == envBase))) {
                         ShellProfile matched = p;
@@ -315,22 +326,12 @@ RestoreProfileResult resolveProfileForRestore(const QString &savedProfileId,
             adhoc.program = trimmedProg;
             adhoc.args = savedArgs;
             adhoc.kind = classifyShellExecutable(trimmedProg);
-            if (adhoc.kind == ShellKind::WindowsWsl) {
-                for (int i = 0; i + 1 < adhoc.args.size(); ++i) {
-                    if (adhoc.args[i] == QLatin1String("-d") || adhoc.args[i] == QLatin1String("--distribution")) {
-                        if (isValidWslDistroName(adhoc.args[i + 1])) {
-                            adhoc.wslDistro = adhoc.args[i + 1];
-                            adhoc.args.removeAt(i + 1);
-                            adhoc.args.removeAt(i);
-                        }
-                        break;
-                    }
-                }
-            }
+            const bool wslArgsOk =
+                (adhoc.kind != ShellKind::WindowsWsl) || extractWslDistroFromArgs(adhoc.args, adhoc.wslDistro);
             adhoc.displayName = adhoc.wslDistro.isEmpty() ? adhoc.fallbackTitle()
                                                           : QStringLiteral("%1 (WSL)").arg(adhoc.wslDistro);
             adhoc.builtIn = false;
-            if (adhoc.isValid()) {
+            if (wslArgsOk && adhoc.isValid()) {
                 return {adhoc, false, {}};
             }
         }
