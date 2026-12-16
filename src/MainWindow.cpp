@@ -55,6 +55,10 @@
 #include <functional>
 #include <vector>
 
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#endif
+
 namespace {
 
 class SolarForgeTabCloseButton final : public QAbstractButton {
@@ -2505,13 +2509,11 @@ private:
         }
 
 #if defined(Q_OS_WIN)
-        QString psExe = QStandardPaths::findExecutable(QStringLiteral("pwsh.exe"));
-        if (psExe.isEmpty()) {
-            psExe = QStandardPaths::findExecutable(QStringLiteral("powershell.exe"));
-        }
+        const QString psExe = GhosttyUnionUpdate::resolveWindowsPowerShellExecutable();
         if (psExe.isEmpty()) {
             m_bodyLabel->setText(
-                QStringLiteral("Could not locate pwsh.exe or powershell.exe to run %1.").arg(scriptPath));
+                QStringLiteral("Could not locate a working pwsh.exe or powershell.exe to run %1.")
+                    .arg(GhosttyUnionUpdate::normalizeWindowsPath(scriptPath)));
             return;
         }
 
@@ -2520,24 +2522,40 @@ private:
             static_cast<void>(m_owner->saveSessionLayout(wins.size() > 1));
         }
 
-        const QStringList args{
-            QStringLiteral("-NoProfile"),
-            QStringLiteral("-ExecutionPolicy"),
-            QStringLiteral("Bypass"),
-            QStringLiteral("-File"),
+        const QStringList args = GhosttyUnionUpdate::buildWindowsUpdaterArguments(
             scriptPath,
-            QStringLiteral("-Yes"),
-            QStringLiteral("-Ref"),
             m_info.tagName,
-            QStringLiteral("-InstallDir"),
             QCoreApplication::applicationDirPath(),
-            QStringLiteral("-WaitPid"),
-            QString::number(QCoreApplication::applicationPid()),
-            QStringLiteral("-Relaunch"),
-        };
-        if (!QProcess::startDetached(psExe, args)) {
+            QCoreApplication::applicationPid(),
+            /*pauseOnError=*/true);
+
+        // Ghostty Union is built with WIN32_EXECUTABLE TRUE (GetConsoleWindow() == nullptr),
+        // so static QProcess::startDetached() injects CREATE_NO_WINDOW and runs PowerShell
+        // completely invisibly. Explicitly allocate a visible console window with clean
+        // standard handles and no inherited handles before exiting so the user sees progress
+        // and any error messages.
+        QProcess updaterProc;
+        updaterProc.setProgram(psExe);
+        updaterProc.setArguments(args);
+        updaterProc.setWorkingDirectory(QDir::toNativeSeparators(QDir::homePath()));
+        updaterProc.setCreateProcessArgumentsModifier(
+            [](QProcess::CreateProcessArguments *cpArgs) {
+                cpArgs->flags = (cpArgs->flags & ~(CREATE_NO_WINDOW | DETACHED_PROCESS)) |
+                                CREATE_NEW_CONSOLE;
+                cpArgs->inheritHandles = false;
+                if (cpArgs->startupInfo) {
+                    cpArgs->startupInfo->dwFlags &= ~STARTF_USESTDHANDLES;
+                    cpArgs->startupInfo->dwFlags |= STARTF_USESHOWWINDOW;
+                    cpArgs->startupInfo->wShowWindow = static_cast<WORD>(SW_SHOWNORMAL);
+                    cpArgs->startupInfo->hStdInput = nullptr;
+                    cpArgs->startupInfo->hStdOutput = nullptr;
+                    cpArgs->startupInfo->hStdError = nullptr;
+                }
+            });
+        if (!updaterProc.startDetached()) {
             m_bodyLabel->setText(
-                QStringLiteral("Failed to launch Windows updater (%1).").arg(scriptPath));
+                QStringLiteral("Failed to launch Windows updater (%1).")
+                    .arg(GhosttyUnionUpdate::normalizeWindowsPath(scriptPath)));
             return;
         }
         for (MainWindow *mw : wins) {

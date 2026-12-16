@@ -3704,10 +3704,72 @@ private Q_SLOTS:
 #if defined(Q_OS_WIN)
         QCOMPARE(GhosttyUnionUpdate::inferInstallPrefix(QStringLiteral("C:/Apps/ghostty-union")),
                  QStringLiteral("C:/Apps/ghostty-union"));
+        QVERIFY(!GhosttyUnionUpdate::resolveWindowsPowerShellExecutable().isEmpty());
 #else
         QCOMPARE(GhosttyUnionUpdate::inferInstallPrefix(QStringLiteral("/home/ak/.local/bin")),
                  QStringLiteral("/home/ak/.local"));
 #endif
+
+        QCOMPARE(GhosttyUnionUpdate::normalizeWindowsPath(
+                     QStringLiteral("C:/Users/Jane Doe/AppData/Local/Programs/ghostty-union/")),
+                 QStringLiteral("C:\\Users\\Jane Doe\\AppData\\Local\\Programs\\ghostty-union"));
+        QCOMPARE(GhosttyUnionUpdate::normalizeWindowsPath(QStringLiteral("C:/")),
+                 QStringLiteral("C:\\"));
+        QCOMPARE(GhosttyUnionUpdate::normalizeWindowsPath(QStringLiteral("//server/share/dir/")),
+                 QStringLiteral("\\\\server\\share\\dir"));
+        QCOMPARE(GhosttyUnionUpdate::normalizeWindowsPath(QStringLiteral("   ")), QString());
+
+        const QStringList winArgs = GhosttyUnionUpdate::buildWindowsUpdaterArguments(
+            QStringLiteral("C:/Users/ak/AppData/Local/Programs/ghostty-union/update.ps1"),
+            QStringLiteral(" v1.2.1 "),
+            QStringLiteral("C:/Users/ak/AppData/Local/Programs/ghostty-union/"),
+            4242,
+            /*pauseOnError=*/true);
+        QCOMPARE(winArgs,
+                 (QStringList{
+                     QStringLiteral("-NoProfile"),
+                     QStringLiteral("-ExecutionPolicy"),
+                     QStringLiteral("Bypass"),
+                     QStringLiteral("-File"),
+                     QStringLiteral("C:\\Users\\ak\\AppData\\Local\\Programs\\ghostty-union\\update.ps1"),
+                     QStringLiteral("-Yes"),
+                     QStringLiteral("-Ref"),
+                     QStringLiteral("v1.2.1"),
+                     QStringLiteral("-InstallDir"),
+                     QStringLiteral("C:\\Users\\ak\\AppData\\Local\\Programs\\ghostty-union"),
+                     QStringLiteral("-WaitPid"),
+                     QStringLiteral("4242"),
+                     QStringLiteral("-Relaunch"),
+                     QStringLiteral("-PauseOnError"),
+                 }));
+        const QStringList winArgsNoPause = GhosttyUnionUpdate::buildWindowsUpdaterArguments(
+            QStringLiteral("C:/Apps/update.ps1"),
+            QStringLiteral("v1.2.1"),
+            QStringLiteral("C:/Apps"),
+            99,
+            /*pauseOnError=*/false);
+        QVERIFY(!winArgsNoPause.contains(QStringLiteral("-PauseOnError")));
+
+        QStringList probedOrder;
+        const QString selectedPs = GhosttyUnionUpdate::selectWindowsPowerShellExecutable(
+            {
+                QString(),
+                QStringLiteral("C:/Users/ak/AppData/Local/Microsoft/WindowsApps/pwsh.exe"),
+                QStringLiteral("c:\\users\\ak\\appdata\\local\\microsoft\\windowsapps\\pwsh.exe"),
+                QStringLiteral("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+            },
+            [&probedOrder](const QString &candidate) {
+                probedOrder.append(candidate);
+                return candidate.endsWith(QStringLiteral("powershell.exe"), Qt::CaseInsensitive);
+            });
+        QCOMPARE(selectedPs,
+                 QStringLiteral("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"));
+        QCOMPARE(probedOrder.size(), 2);
+
+        const QString noWorkingPs = GhosttyUnionUpdate::selectWindowsPowerShellExecutable(
+            {QStringLiteral("C:\\Broken\\pwsh.exe")},
+            [](const QString &) { return false; });
+        QVERIFY(noWorkingPs.isEmpty());
 
         MainWindow win;
         win.resize(1000, 640);

@@ -124,7 +124,7 @@ Ghostty Union checks GitHub Releases on every launch (disable with `--no-update-
 
 You can also check or apply updates anytime from the command line:
 - **Linux & macOS:** Run `ghostty-union-update` (installed into `<prefix>/bin/ghostty-union-update` from `scripts/update.sh`). Supports `--check-only`, `--yes`, `--ref <tag>`, `--prefix <dir>`, `--skip-tests`, `--dry-run`, and `--relaunch`.
-- **Windows:** Run `& "$env:LOCALAPPDATA\Programs\ghostty-union\update.ps1"` (installed alongside `ghostty-union.exe` from `scripts/update.ps1`). Supports `-CheckOnly`, `-Yes`, `-Ref <tag>`, `-InstallDir <dir>`, `-SkipTests`, `-DryRun`, and `-Relaunch`, and safely waits for running `ghostty-union.exe` windows to exit before replacing files.
+- **Windows:** Run `& "$env:LOCALAPPDATA\Programs\ghostty-union\update.ps1"` (installed alongside `ghostty-union.exe` from `scripts/update.ps1`). Supports `-CheckOnly`, `-Yes`, `-Ref <tag>`, `-InstallDir <dir>`, `-SkipTests`, `-DryRun`, `-Relaunch`, and `-PauseOnError`. Clicking **Update Now** inside Ghostty Union opens a visible PowerShell updater console window, records output to `%APPDATA%\ghostty-union\update.log`, pauses on errors so failures remain readable, waits for running `ghostty-union.exe` windows to exit before replacing files, and relaunches Ghostty Union when finished.
 
 ### Windows 10/11 (PowerShell 5.1 & PowerShell 7+)
 
