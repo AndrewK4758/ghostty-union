@@ -212,6 +212,7 @@ void CommandTracker::clearTrackedRows() {
         ghostty_tracked_grid_ref_free(m_pendingInputRef);
         m_pendingInputRef = nullptr;
     }
+    m_seenInputStart = false;
     m_hasContinuationPrompt = false;
     for (TrackedEntry &entry : m_trackedRows) {
         if (entry.ref) ghostty_tracked_grid_ref_free(entry.ref);
@@ -257,6 +258,7 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
                                       const std::function<void(const QString &)> &onSuggest) {
     if (!terminal || !event) return;
     if (event->kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END) {
+        m_seenInputStart = false;
         m_hasContinuationPrompt = false;
         return;
     }
@@ -266,8 +268,9 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
                 ghostty_tracked_grid_ref_free(m_pendingInputRef);
                 m_pendingInputRef = nullptr;
             }
+            m_seenInputStart = false;
             m_hasContinuationPrompt = false;
-        } else if (event->prompt_kind != GHOSTTY_SEMANTIC_PROMPT_PROMPT_RIGHT) {
+        } else if (m_seenInputStart && event->prompt_kind != GHOSTTY_SEMANTIC_PROMPT_PROMPT_RIGHT) {
             m_hasContinuationPrompt = true;
         }
         return;
@@ -279,6 +282,7 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
             m_pendingInputRef = nullptr;
         }
         if (!isPrimaryScreen) return;
+        m_seenInputStart = true;
         uint16_t curX = 0;
         uint16_t curY = 0;
         if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X, &curX) == GHOSTTY_SUCCESS &&
@@ -292,6 +296,7 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
     if (event->kind != GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START) return;
 
     ScopedTrackedRef pending{std::exchange(m_pendingInputRef, nullptr)};
+    m_seenInputStart = false;
     if (std::exchange(m_hasContinuationPrompt, false)) {
         logCaptureDecision(CaptureRejectReason::ControlChars);
         return;

@@ -174,9 +174,12 @@ void CommandTrackerTest::testEchoOffAltScreenLeadingSpaceSecretsContinuationAndB
             feedBareCommand(term, "export OPENAI=sk-test9876543210");
         }
 
-        // Secondary PS2 continuation prompt must fail closed and drop multi-line input.
+        // Secondary PS2 continuation prompt (after 1-line or 2-line PS1) must fail closed.
         term.feedVtBytes("\x1b]133;A\x07$ \x1b]133;B\x07 SECRET=foo \\\r\n"
                          "\x1b]133;P;k=s\x07> \x1b]133;B\x07" "echo safe\r\n"
+                         "\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07");
+        term.feedVtBytes("\x1b]133;A\x07user@host\r\n\x1b]133;P;k=s\x07$ \x1b]133;B\x07 SECRET=bar \\\r\n"
+                         "\x1b]133;P;k=s\x07> \x1b]133;B\x07" "echo leak\r\n"
                          "\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07");
 
         const QByteArray huge(kMaxCapturedCommandBytes + 32, 'z');
@@ -189,11 +192,19 @@ void CommandTrackerTest::testEchoOffAltScreenLeadingSpaceSecretsContinuationAndB
     QCOMPARE(tracker->repeatCountFor(QStringLiteral("my-sudo-password")), 0);
     QCOMPARE(tracker->repeatCountFor(QStringLiteral("secret-private-cmd")), 0);
     QCOMPARE(tracker->repeatCountFor(QStringLiteral("echo safe")), 0);
+    QCOMPARE(tracker->repeatCountFor(QStringLiteral("echo leak")), 0);
     QVERIFY(captureLog.contains(QStringLiteral("event_name=workspace.capture.decision")));
     QVERIFY(captureLog.contains(QStringLiteral("branch_taken=rejected_control_or_size")));
-    for (const char *secret : {"ghp_", "SuperSecret", "mysecret", "sk-test", "my-sudo-password", "SECRET=foo"}) {
+    for (const char *secret : {"ghp_", "SuperSecret", "mysecret", "sk-test", "my-sudo-password", "SECRET=foo", "SECRET=bar"}) {
         QVERIFY2(!captureLog.contains(QLatin1String(secret)), secret);
     }
+
+    // Two-line PS1 emitting pre-input OSC 133;P;k=s before OSC 133;B must still capture cleanly.
+    term.feedVtBytes("\x1b]133;A\x07user@host\r\n\x1b]133;P;k=s\x07$ \x1b]133;B\x07" "echo two-line-ps1\r\n"
+                     "\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07");
+    QCOMPARE(tracker->trackedRowCount(), 1);
+    QCOMPARE(tracker->repeatCountFor(QStringLiteral("echo two-line-ps1")), 1);
+    tracker->clearTrackedRows();
 
     QByteArray ptyOut;
     term.setPtyOutputSpyForTesting([&](const QByteArray &b) { ptyOut.append(b); });

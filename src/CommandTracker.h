@@ -66,6 +66,7 @@ private:
 
     std::deque<TrackedEntry> m_trackedRows;
     GhosttyTrackedGridRef m_pendingInputRef = nullptr;
+    bool m_seenInputStart = false;
     bool m_hasContinuationPrompt = false;
     QHash<QString, int> m_repeatCounts;
     std::deque<QString> m_repeatOrder;
