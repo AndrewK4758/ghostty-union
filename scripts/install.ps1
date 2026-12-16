@@ -45,6 +45,42 @@ function Write-WarnMsg {
     Write-Warning "[ghostty-union] $Message"
 }
 
+function Normalize-WinPath {
+    param([string]$PathValue)
+    if ([string]::IsNullOrWhiteSpace($PathValue)) { return "" }
+    $p = $PathValue.Trim().Replace('/', '\')
+    if ($p -match '^[A-Za-z]:\\$' -or $p -eq '\\') { return $p }
+    return $p.TrimEnd('\')
+}
+
+function Invoke-NativeAllowStderr {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @()
+    )
+    if (-not (Test-Path -LiteralPath $FilePath)) {
+        $null = Get-Command -Name $FilePath -ErrorAction Stop
+    }
+    $prevErrPref = $ErrorActionPreference
+    try {
+        $global:LASTEXITCODE = 0
+        $ErrorActionPreference = "Continue"
+        & $FilePath @Arguments 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                $_.ToString()
+            } else {
+                $_
+            }
+        } | Out-Host
+        return [int]$global:LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevErrPref
+    }
+}
+
+$InstallDir = Normalize-WinPath $InstallDir
+$DepsDir = Normalize-WinPath $DepsDir
+
 function Refresh-SessionPath {
     $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -109,9 +145,9 @@ function Invoke-WingetInstall {
         return
     }
     Write-Info "Installing $Id via winget..."
-    & winget @wingetArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "winget install $Id failed with exit code $LASTEXITCODE"
+    $wingetRc = Invoke-NativeAllowStderr -FilePath "winget" -Arguments $wingetArgs
+    if ($wingetRc -ne 0) {
+        throw "winget install $Id failed with exit code $wingetRc"
     }
     Refresh-SessionPath
 }
@@ -204,8 +240,14 @@ function Get-VsInstallation {
     )
     foreach ($vsw in $vswhereCandidates) {
         if (-not [string]::IsNullOrWhiteSpace($vsw) -and (Test-Path -LiteralPath $vsw)) {
-            $ver = & $vsw -latest -products * -requires $vsToolsComponent -property installationVersion 2>$null
-            $path = & $vsw -latest -products * -requires $vsToolsComponent -property installationPath 2>$null
+            $prevErrPref = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = "Continue"
+                $ver = & $vsw -latest -products * -requires $vsToolsComponent -property installationVersion 2>$null
+                $path = & $vsw -latest -products * -requires $vsToolsComponent -property installationPath 2>$null
+            } finally {
+                $ErrorActionPreference = $prevErrPref
+            }
             if (-not [string]::IsNullOrWhiteSpace($ver) -and -not [string]::IsNullOrWhiteSpace($path)) {
                 return @{
                     Version = ($ver | Select-Object -First 1).Trim()
@@ -271,12 +313,16 @@ function Get-QtKitVersion {
     )) {
         $toolPath = Join-Path $PrefixPath $toolSpec.Rel
         if (Test-Path -LiteralPath $toolPath) {
+            $prevErrPref = $ErrorActionPreference
             try {
+                $ErrorActionPreference = "Continue"
                 $out = ((& $toolPath @($toolSpec.Arg) 2>$null) -join "").Trim()
                 if ($LASTEXITCODE -eq 0 -and $out -match '^([0-9]+\.[0-9]+\.[0-9]+)') {
                     return $Matches[1]
                 }
             } catch {
+            } finally {
+                $ErrorActionPreference = $prevErrPref
             }
         }
     }
@@ -331,13 +377,17 @@ function Find-WorkingPython3 {
         if (-not $cmd) { continue }
         # Skip Microsoft Store alias stub in WindowsApps
         if ($cmd.Source -like "*\Microsoft\WindowsApps\*") { continue }
+        $prevErrPref = $ErrorActionPreference
         try {
+            $ErrorActionPreference = "Continue"
             $pyArgs = if ($pyName -eq "py") { @("-3", "-c", "import sys; print(sys.version_info[0])") } else { @("-c", "import sys; print(sys.version_info[0])") }
             $out = & $cmd.Source @pyArgs 2>$null
             if ($LASTEXITCODE -eq 0 -and ($out -join "").Trim() -eq "3") {
                 return @{ Exe = $cmd.Source; IsPyLauncher = ($pyName -eq "py") }
             }
         } catch {
+        } finally {
+            $ErrorActionPreference = $prevErrPref
         }
     }
     return $null
@@ -371,18 +421,18 @@ if ($qtInfo) {
         if (-not (Test-Path -LiteralPath $venvPython)) {
             New-Item -ItemType Directory -Force -Path $DepsDir | Out-Null
             if ($pyInfo.IsPyLauncher) {
-                & $pyInfo.Exe -3 -m venv $venvDir
+                $venvRc = Invoke-NativeAllowStderr -FilePath $pyInfo.Exe -Arguments @("-3", "-m", "venv", $venvDir)
             } else {
-                & $pyInfo.Exe -m venv $venvDir
+                $venvRc = Invoke-NativeAllowStderr -FilePath $pyInfo.Exe -Arguments @("-m", "venv", $venvDir)
             }
-            if ($LASTEXITCODE -ne 0) { throw "Failed to create Python venv for aqtinstall." }
+            if ($venvRc -ne 0) { throw "Failed to create Python venv for aqtinstall." }
         }
-        & $venvPython -m pip install --upgrade pip aqtinstall
-        if ($LASTEXITCODE -ne 0) { throw "Failed to install aqtinstall via pip." }
+        $pipRc = Invoke-NativeAllowStderr -FilePath $venvPython -Arguments @("-m", "pip", "install", "--upgrade", "pip", "aqtinstall")
+        if ($pipRc -ne 0) { throw "Failed to install aqtinstall via pip." }
 
         New-Item -ItemType Directory -Force -Path $qtRootDir | Out-Null
-        & $venvPython -m aqt install-qt $aqtHost desktop $QtVersion $aqtArch -O $qtRootDir
-        if ($LASTEXITCODE -ne 0) { throw "aqtinstall failed to install Qt $QtVersion ($aqtArch)." }
+        $aqtRc = Invoke-NativeAllowStderr -FilePath $venvPython -Arguments @("-m", "aqt", "install-qt", $aqtHost, "desktop", $QtVersion, $aqtArch, "-O", $qtRootDir)
+        if ($aqtRc -ne 0) { throw "aqtinstall failed to install Qt $QtVersion ($aqtArch)." }
 
         $qtInfo = Find-QtPrefix
         if (-not $qtInfo) {
@@ -432,14 +482,14 @@ if ($resolvedGhosttyVtPrefix) {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ghosttySrc) | Out-Null
         if (Test-Path (Join-Path $ghosttySrc ".git")) {
             Write-Info "Updating ghostty source in $ghosttySrc..."
-            & git -C $ghosttySrc fetch --depth 1 origin main
-            if ($LASTEXITCODE -ne 0) { throw "Failed to fetch ghostty repository." }
-            & git -C $ghosttySrc checkout -f FETCH_HEAD
-            if ($LASTEXITCODE -ne 0) { throw "Failed to checkout ghostty main." }
+            $rc = Invoke-NativeAllowStderr -FilePath "git" -Arguments @("-C", $ghosttySrc, "fetch", "--depth", "1", "origin", "main")
+            if ($rc -ne 0) { throw "Failed to fetch ghostty repository." }
+            $rc = Invoke-NativeAllowStderr -FilePath "git" -Arguments @("-C", $ghosttySrc, "checkout", "-f", "FETCH_HEAD")
+            if ($rc -ne 0) { throw "Failed to checkout ghostty main." }
         } else {
             Write-Info "Cloning ghostty-org/ghostty into $ghosttySrc..."
-            & git clone --depth 1 https://github.com/ghostty-org/ghostty.git $ghosttySrc
-            if ($LASTEXITCODE -ne 0) { throw "Failed to clone ghostty repository." }
+            $rc = Invoke-NativeAllowStderr -FilePath "git" -Arguments @("clone", "--depth", "1", "https://github.com/ghostty-org/ghostty.git", $ghosttySrc)
+            if ($rc -ne 0) { throw "Failed to clone ghostty repository." }
         }
 
         $zonPath = Join-Path $ghosttySrc "build.zig.zon"
@@ -452,7 +502,13 @@ if ($resolvedGhosttyVtPrefix) {
         $zigExe = $null
         $sysZig = Get-Command zig -ErrorAction SilentlyContinue
         if ($sysZig) {
-            $sysZigVer = ((& $sysZig.Source version 2>$null) -join "").Trim()
+            $prevErrPref = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = "Continue"
+                $sysZigVer = ((& $sysZig.Source version 2>$null) -join "").Trim()
+            } finally {
+                $ErrorActionPreference = $prevErrPref
+            }
             if (Test-VersionSameMinorGe -Actual $sysZigVer -Required $zigReqVersion) {
                 $zigExe = $sysZig.Source
                 Write-Info "Using system Zig $sysZigVer ($zigExe)"
@@ -463,7 +519,13 @@ if ($resolvedGhosttyVtPrefix) {
             $cachedZigDir = Join-Path $DepsDir "zig-$zigReqVersion"
             $cachedZigExe = Join-Path $cachedZigDir "zig.exe"
             if (Test-Path -LiteralPath $cachedZigExe) {
-                $cachedZigVer = ((& $cachedZigExe version 2>$null) -join "").Trim()
+                $prevErrPref = $ErrorActionPreference
+                try {
+                    $ErrorActionPreference = "Continue"
+                    $cachedZigVer = ((& $cachedZigExe version 2>$null) -join "").Trim()
+                } finally {
+                    $ErrorActionPreference = $prevErrPref
+                }
                 if (Test-VersionSameMinorGe -Actual $cachedZigVer -Required $zigReqVersion) {
                     $zigExe = $cachedZigExe
                     Write-Info "Using cached Zig $cachedZigVer ($zigExe)"
@@ -545,8 +607,8 @@ if ($resolvedGhosttyVtPrefix) {
         New-Item -ItemType Directory -Force -Path $resolvedGhosttyVtPrefix | Out-Null
         Push-Location $ghosttySrc
         try {
-            & $zigExe build -Demit-lib-vt -Doptimize=ReleaseFast --prefix $resolvedGhosttyVtPrefix
-            if ($LASTEXITCODE -ne 0) { throw "zig build libghostty-vt failed with exit code $LASTEXITCODE" }
+            $zigRc = Invoke-NativeAllowStderr -FilePath $zigExe -Arguments @("build", "-Demit-lib-vt", "-Doptimize=ReleaseFast", "--prefix", $resolvedGhosttyVtPrefix)
+            if ($zigRc -ne 0) { throw "zig build libghostty-vt failed with exit code $zigRc" }
         } finally {
             Pop-Location
         }
@@ -5590,14 +5652,14 @@ if ($localRepoDir) {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $srcDir) | Out-Null
         if (Test-Path (Join-Path $srcDir ".git")) {
             Write-Info "Updating ghostty-union ($Ref) in $srcDir..."
-            & git -C $srcDir fetch --depth 1 origin $Ref
-            if ($LASTEXITCODE -ne 0) { throw "Failed to fetch $RepoUrl ($Ref)." }
-            & git -C $srcDir checkout -f FETCH_HEAD
-            if ($LASTEXITCODE -ne 0) { throw "Failed to checkout FETCH_HEAD." }
+            $rc = Invoke-NativeAllowStderr -FilePath "git" -Arguments @("-C", $srcDir, "fetch", "--depth", "1", "origin", $Ref)
+            if ($rc -ne 0) { throw "Failed to fetch $RepoUrl ($Ref)." }
+            $rc = Invoke-NativeAllowStderr -FilePath "git" -Arguments @("-C", $srcDir, "checkout", "-f", "FETCH_HEAD")
+            if ($rc -ne 0) { throw "Failed to checkout FETCH_HEAD." }
         } else {
             Write-Info "Cloning $RepoUrl ($Ref) into $srcDir..."
-            & git clone --depth 1 --branch $Ref $RepoUrl $srcDir
-            if ($LASTEXITCODE -ne 0) { throw "Failed to clone $RepoUrl ($Ref)." }
+            $rc = Invoke-NativeAllowStderr -FilePath "git" -Arguments @("clone", "--depth", "1", "--branch", $Ref, $RepoUrl, $srcDir)
+            if ($rc -ne 0) { throw "Failed to clone $RepoUrl ($Ref)." }
         }
     }
 }
@@ -5625,14 +5687,18 @@ if (-not (Test-Path -LiteralPath (Join-Path $srcAssetsDir "ghostty-union.ico")))
 }
 
 Write-Info "Configuring ghostty-union ($cmakeGenerator, $vsArch)..."
-& $cmakeExe -S $srcDir -B $buildDir -G $cmakeGenerator -A $vsArch `
-    -DCMAKE_BUILD_TYPE=Release `
-    -DCMAKE_PREFIX_PATH="$cmakePrefixArg"
-if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
+$cmakeCfgRc = Invoke-NativeAllowStderr -FilePath $cmakeExe -Arguments @(
+    "-S", $srcDir, "-B", $buildDir, "-G", $cmakeGenerator, "-A", $vsArch,
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_PREFIX_PATH=$cmakePrefixArg"
+)
+if ($cmakeCfgRc -ne 0) { throw "CMake configure failed." }
 
 Write-Info "Building ghostty-union (Release, clean build)..."
-& $cmakeExe --build $buildDir --config Release --clean-first --parallel
-if ($LASTEXITCODE -ne 0) { throw "CMake build failed." }
+$cmakeBuildRc = Invoke-NativeAllowStderr -FilePath $cmakeExe -Arguments @(
+    "--build", $buildDir, "--config", "Release", "--clean-first", "--parallel"
+)
+if ($cmakeBuildRc -ne 0) { throw "CMake build failed." }
 
 # Prepend Qt & ghostty-vt runtime paths for ctest
 $runtimeBins = @(
@@ -5644,8 +5710,10 @@ $env:Path = (($runtimeBins | Where-Object { Test-Path -LiteralPath $_ }) -join "
 
 if (-not $SkipTests) {
     Write-Info "Running test suite (ctest)..."
-    & ctest --test-dir $buildDir -C Release --timeout 120 --output-on-failure
-    if ($LASTEXITCODE -ne 0) { throw "ctest failed." }
+    $ctestRc = Invoke-NativeAllowStderr -FilePath "ctest" -Arguments @(
+        "--test-dir", $buildDir, "-C", "Release", "--timeout", "120", "--output-on-failure"
+    )
+    if ($ctestRc -ne 0) { throw "ctest failed." }
 } else {
     Write-Info "Skipping tests (-SkipTests)."
 }
@@ -5686,9 +5754,11 @@ foreach ($vtSearchDir in @((Join-Path $resolvedGhosttyVtPrefix "bin"), (Join-Pat
 $windeployqt = Join-Path $resolvedQtPrefix "bin\windeployqt.exe"
 if (Test-Path -LiteralPath $windeployqt) {
     Write-Info "Deploying Qt6 runtime dependencies via windeployqt..."
-    & $windeployqt --release --no-translations --no-opengl-sw $installedExe
-    if ($LASTEXITCODE -ne 0) {
-        Write-WarnMsg "windeployqt exited with code $LASTEXITCODE; verify Qt DLLs in $InstallDir."
+    $deployRc = Invoke-NativeAllowStderr -FilePath $windeployqt -Arguments @(
+        "--release", "--no-translations", "--no-opengl-sw", $installedExe
+    )
+    if ($deployRc -ne 0) {
+        Write-WarnMsg "windeployqt exited with code $deployRc; verify Qt DLLs in $InstallDir."
     }
 } else {
     Write-WarnMsg "windeployqt.exe not found at $windeployqt; ensure Qt6 bin directory is in PATH."
@@ -5701,20 +5771,21 @@ if (-not $NoPath) {
     if (-not [string]::IsNullOrWhiteSpace($userPath)) {
         $existingEntries = $userPath.Split(';') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
     }
+    $normalizedInstallDir = Normalize-WinPath $InstallDir
     $alreadyInPath = $false
     foreach ($entry in $existingEntries) {
-        if ($entry.TrimEnd('\') -ieq $InstallDir.TrimEnd('\')) {
+        if ((Normalize-WinPath $entry) -ieq $normalizedInstallDir) {
             $alreadyInPath = $true
             break
         }
     }
     if (-not $alreadyInPath) {
-        $newPath = ($existingEntries + $InstallDir) -join ";"
+        $newPath = ($existingEntries + $normalizedInstallDir) -join ";"
         [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
         Refresh-SessionPath
-        Write-Info "Added $InstallDir to User PATH."
+        Write-Info "Added $normalizedInstallDir to User PATH."
     } else {
-        Write-Info "$InstallDir is already in User PATH."
+        Write-Info "$normalizedInstallDir is already in User PATH."
     }
 }
 
