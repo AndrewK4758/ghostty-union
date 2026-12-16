@@ -1,4 +1,5 @@
 #include "PaneHistory.h"
+#include "ShellIntegrationScripts.h"
 
 #include <QByteArray>
 #include <QDateTime>
@@ -253,45 +254,7 @@ QString ensureZshWrapperDir() {
     const QString zshDir = QDir(shellInitDir).filePath(QStringLiteral("zsh"));
     const QString zshenvPath = QDir(zshDir).filePath(QStringLiteral(".zshenv"));
 
-    static constexpr const char kZshEnvScript[] =
-        "# ghostty-union per-pane Zsh history wrapper (preserves Ghostty shell integration & user ZDOTDIR)\n"
-        "if [[ -n \"${GHOSTTY_UNION_GHOSTTY_ZSHENV:-}\" && -r \"$GHOSTTY_UNION_GHOSTTY_ZSHENV\" ]]; then\n"
-        "    'builtin' 'typeset' _gu_ghostty_env=\"$GHOSTTY_UNION_GHOSTTY_ZSHENV\"\n"
-        "    'builtin' 'unset' 'GHOSTTY_UNION_GHOSTTY_ZSHENV'\n"
-        "    'builtin' 'source' '--' \"$_gu_ghostty_env\"\n"
-        "    'builtin' 'unset' '_gu_ghostty_env'\n"
-        "else\n"
-        "    'builtin' 'unset' 'GHOSTTY_UNION_GHOSTTY_ZSHENV'\n"
-        "    if [[ -n \"${GHOSTTY_UNION_ORIG_ZDOTDIR+X}\" ]]; then\n"
-        "        'builtin' 'export' ZDOTDIR=\"$GHOSTTY_UNION_ORIG_ZDOTDIR\"\n"
-        "        'builtin' 'unset' 'GHOSTTY_UNION_ORIG_ZDOTDIR'\n"
-        "    else\n"
-        "        'builtin' 'unset' 'ZDOTDIR'\n"
-        "    fi\n"
-        "    {\n"
-        "        'builtin' 'typeset' _gu_user_zshenv=${ZDOTDIR-$HOME}\"/.zshenv\"\n"
-        "        [[ ! -r \"$_gu_user_zshenv\" ]] || 'builtin' 'source' '--' \"$_gu_user_zshenv\"\n"
-        "    } always {\n"
-        "        'builtin' 'unset' '_gu_user_zshenv'\n"
-        "    }\n"
-        "fi\n"
-        "if [[ -o 'interactive' && -n \"${GHOSTTY_UNION_PANE_HISTFILE:-}\" ]]; then\n"
-        "    _ghostty_union_pane_history_init() {\n"
-        "        'builtin' 'local' _gu_hf=\"$GHOSTTY_UNION_PANE_HISTFILE\"\n"
-        "        'builtin' 'unset' 'GHOSTTY_UNION_PANE_HISTFILE'\n"
-        "        precmd_functions=(\"${precmd_functions[@]:#_ghostty_union_pane_history_init}\")\n"
-        "        'builtin' 'unfunction' '--' '_ghostty_union_pane_history_init' 2>/dev/null\n"
-        "        'builtin' 'unsetopt' 'SHARE_HISTORY' 2>/dev/null\n"
-        "        'builtin' 'setopt' 'INC_APPEND_HISTORY' 'APPEND_HISTORY' 2>/dev/null\n"
-        "        (( ${HISTSIZE:-0} < 1000 )) && 'builtin' 'typeset' '-gi' HISTSIZE=10000\n"
-        "        (( ${SAVEHIST:-0} < 1000 )) && 'builtin' 'typeset' '-gi' SAVEHIST=10000\n"
-        "        'builtin' 'fc' '-p' \"$_gu_hf\" \"$HISTSIZE\" \"$SAVEHIST\"\n"
-        "    }\n"
-        "    'builtin' 'typeset' '-ag' precmd_functions\n"
-        "    precmd_functions+=(_ghostty_union_pane_history_init)\n"
-        "fi\n";
-
-    if (!writeStaticScriptIfNeeded(zshenvPath, QByteArray(kZshEnvScript))) {
+    if (!writeStaticScriptIfNeeded(zshenvPath, zshEnvWrapperScript())) {
         return {};
     }
     return zshDir;
@@ -309,40 +272,7 @@ QString ensureBashRcFile() {
     const QString bashDir = QDir(shellInitDir).filePath(QStringLiteral("bash"));
     const QString bashRcPath = QDir(bashDir).filePath(QStringLiteral("bashrc"));
 
-    static constexpr const char kBashRcScript[] =
-        "# ghostty-union per-pane Bash history wrapper (Linux + macOS Bash 3.2/5.x compatible)\n"
-        "if [[ -r /etc/bash.bashrc ]]; then\n"
-        "    source /etc/bash.bashrc\n"
-        "elif [[ -r /etc/bashrc ]]; then\n"
-        "    source /etc/bashrc\n"
-        "fi\n"
-        "if [[ -r \"$HOME/.bashrc\" ]]; then\n"
-        "    source \"$HOME/.bashrc\"\n"
-        "fi\n"
-        "if [[ -n \"${GHOSTTY_UNION_PANE_HISTFILE:-}\" ]]; then\n"
-        "    export HISTFILE=\"$GHOSTTY_UNION_PANE_HISTFILE\"\n"
-        "    unset GHOSTTY_UNION_PANE_HISTFILE\n"
-        "    if [[ -z \"${HISTSIZE+x}\" || -z \"${HISTSIZE}\" ]]; then\n"
-        "        HISTSIZE=10000\n"
-        "    fi\n"
-        "    if [[ -z \"${HISTFILESIZE+x}\" || -z \"${HISTFILESIZE}\" ]]; then\n"
-        "        HISTFILESIZE=10000\n"
-        "    fi\n"
-        "    shopt -s histappend 2>/dev/null || true\n"
-        "    builtin history -c\n"
-        "    _ghostty_union_bash_hist_sync() {\n"
-        "        builtin history -a \"$HISTFILE\" 2>/dev/null || true\n"
-        "    }\n"
-        "    if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then\n"
-        "        PROMPT_COMMAND+=(_ghostty_union_bash_hist_sync)\n"
-        "    elif [[ -n \"${PROMPT_COMMAND:-}\" ]]; then\n"
-        "        PROMPT_COMMAND=\"${PROMPT_COMMAND%;}; _ghostty_union_bash_hist_sync\"\n"
-        "    else\n"
-        "        PROMPT_COMMAND=\"_ghostty_union_bash_hist_sync\"\n"
-        "    fi\n"
-        "fi\n";
-
-    if (!writeStaticScriptIfNeeded(bashRcPath, QByteArray(kBashRcScript))) {
+    if (!writeStaticScriptIfNeeded(bashRcPath, bashRcWrapperScript())) {
         return {};
     }
     return bashRcPath;

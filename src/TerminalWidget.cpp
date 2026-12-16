@@ -1,6 +1,8 @@
 #include "TerminalWidget.h"
+#include "CommandFilter.h"
 #include "ContextMenuBuilder.h"
 #include "TerminalVtConfig.h"
+#include "WorkspaceRegistry.h"
 #include "KeyMap.h"
 #include "PaneHistory.h"
 #include "SessionState.h"
@@ -71,6 +73,7 @@
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 #endif
 
@@ -1278,6 +1281,7 @@ TerminalWidget::TerminalWidget(const QString &workingDirectory,
     });
 
     ensureGhosttySysImageDecoderInstalled();
+    m_commandTracker = std::make_unique<GhosttyUnionWorkspace::CommandTracker>();
     updateFontMetrics();
     if (!initGhostty()) {
         return;
@@ -1368,6 +1372,9 @@ void TerminalWidget::stopPty() {
 
 TerminalWidget::~TerminalWidget() {
     stopPty();
+    if (m_commandTracker) {
+        m_commandTracker->clearTrackedRows();
+    }
     if (m_historyFileCreated && !m_preserveHistoryOnDestroy && !m_paneId.isEmpty() &&
         !GhosttyUnionSession::savedSessionPaneIds().contains(m_paneId)) {
         GhosttyUnionHistory::removePaneHistory(m_paneId);
@@ -1435,6 +1442,9 @@ bool TerminalWidget::switchShellProfile(const GhosttyUnionShell::ShellProfile &p
         GhosttyUnionHistory::removePaneHistory(oldPaneId);
     }
 
+    if (m_commandTracker) {
+        m_commandTracker->resetSessionTracking();
+    }
     resetTerminal();
     m_title = m_shellProfile.fallbackTitle();
     Q_EMIT titleChanged(m_title);
@@ -1697,6 +1707,11 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExi
         launchReq.terminfoOverride = m_config->terminal.terminfo;
     }
     launchReq.hasGhosttyResources = QFileInfo(QStringLiteral("/usr/share/ghostty")).isDir();
+    const QString osc133OptOut =
+        m_shellProfile.env.contains(QStringLiteral("GHOSTTY_UNION_NO_OSC133"))
+            ? m_shellProfile.env.value(QStringLiteral("GHOSTTY_UNION_NO_OSC133")).trimmed()
+            : qEnvironmentVariable("GHOSTTY_UNION_NO_OSC133").trimmed();
+    launchReq.disableOsc133Integration = (osc133OptOut == QLatin1String("1"));
     if (m_shellProfile.kind == GhosttyUnionShell::ShellKind::PosixZsh) {
         launchReq.zshWrapperDir = GhosttyUnionHistory::ensureZshWrapperDir();
         launchReq.ghosttyZshEnvPath = GhosttyUnionHistory::detectGhosttyZshEnvPath();
@@ -3686,6 +3701,9 @@ void TerminalWidget::resetTerminal() {
     m_placementsInitialized = false;
     m_kittyAnimTimer.stop();
     m_renderHoldTimer.stop();
+    if (m_commandTracker) {
+        m_commandTracker->clearTrackedRows();
+    }
     ghostty_terminal_reset(m_terminal);
     updateRenderState(true);
     update();
@@ -4827,6 +4845,77 @@ void TerminalWidget::pasteText(const QString &text,
     }
 }
 
+void TerminalWidget::setWorkspaceRegistry(GhosttyUnionWorkspace::WorkspaceRegistry *registry) {
+    m_workspaceRegistry = registry;
+}
+
+void TerminalWidget::setPresetMetadata(const QString &presetId, const QString &paneLabel) {
+    m_presetId = presetId.trimmed();
+    m_paneLabel = paneLabel.trimmed();
+}
+
+bool TerminalWidget::insertSavedCommand(const QString &command, QString *rejectReasonOut) {
+    auto fail = [&](const char *seamReason, const QString &userMsg) {
+        QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION"
+                            << " event_name=workspace.command.insert_blocked"
+                            << " reason=" << seamReason << "\n";
+        if (rejectReasonOut) {
+            *rejectReasonOut = userMsg;
+        }
+        Q_EMIT commandInsertionBlocked(userMsg);
+        return false;
+    };
+
+    if (m_startShellPending) {
+        ensureShellSpawned();
+    }
+    if (!m_terminal) {
+        return fail("no_terminal", QStringLiteral("Terminal session is not initialized."));
+    }
+    if (!hasActivePty() && !m_ptyOutputSpy) {
+        return fail("inactive_pty", QStringLiteral("No active shell is running in this pane."));
+    }
+
+    GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+    if (ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) != GHOSTTY_SUCCESS ||
+        screen != GHOSTTY_TERMINAL_SCREEN_PRIMARY) {
+        return fail("alternate_screen",
+                    QStringLiteral("Cannot insert a saved command while a full-screen application is active."));
+    }
+
+    const auto valid = GhosttyUnionWorkspace::validateSavedCommandInput(command);
+    if (!valid.valid) {
+        return fail("invalid_command", valid.reason);
+    }
+
+    constexpr GhosttyTerminalScrollViewport bottom{
+        .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM,
+        .value = {},
+    };
+    ghostty_terminal_scroll_viewport(m_terminal, bottom);
+
+    PasteContext ctx{valid.normalized.toUtf8()};
+    const char *mimeStr = "text/plain";
+    const GhosttyString mime{reinterpret_cast<const uint8_t *>(mimeStr), std::strlen(mimeStr)};
+
+    GhosttyPaste req = GHOSTTY_INIT_SIZED(GhosttyPaste);
+    req.location = GHOSTTY_CLIPBOARD_LOCATION_STANDARD;
+    req.source = GHOSTTY_PASTE_SOURCE_TEXT;
+    req.mimes = &mime;
+    req.mimes_len = 1;
+    req.reader = GhosttyMimeReader{&pasteMimeReader, &ctx};
+    req.allow_unsafe = false;
+
+    bool written = false;
+    const GhosttyResult res = ghostty_terminal_paste(m_terminal, &req, &written);
+    if (res != GHOSTTY_SUCCESS || !written) {
+        return fail("paste_rejected", QStringLiteral("Command insertion was rejected by the terminal."));
+    }
+    updateRenderState(false);
+    update();
+    return true;
+}
+
 void TerminalWidget::zoomIn() {
     const qreal step = m_config ? m_config->font.zoomStep : 1.0;
     const qreal zMin = m_config ? m_config->font.zoomMin : 6.0;
@@ -5716,9 +5805,12 @@ void TerminalWidget::onReset(GhosttyTerminal /*terminal*/, void *userdata) {
     self->m_renderHoldTimer.stop();
     self->m_blinkVisible = true;
     self->m_rowCache.clear();
+    if (self->m_commandTracker) {
+        self->m_commandTracker->clearTrackedRows();
+    }
 }
 
-void TerminalWidget::onSemanticPrompt(GhosttyTerminal /*terminal*/,
+void TerminalWidget::onSemanticPrompt(GhosttyTerminal terminal,
                                       void *userdata,
                                       const GhosttyTerminalSemanticPrompt *event) {
     auto *self = static_cast<TerminalWidget *>(userdata);
@@ -5728,6 +5820,41 @@ void TerminalWidget::onSemanticPrompt(GhosttyTerminal /*terminal*/,
     if (event->kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END) {
         self->m_pendingCommandEndSanitize = true;
     }
+    if (!self->m_commandTracker) {
+        return;
+    }
+
+    GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+    const bool isPrimary =
+        terminal &&
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS &&
+        screen == GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+
+    bool echoOffCanonical = false;
+#ifndef Q_OS_WIN
+    if (self->m_ptyMasterFd >= 0) {
+        struct termios tio{};
+        if (::tcgetattr(self->m_ptyMasterFd, &tio) != 0) {
+            echoOffCanonical = true;
+        } else {
+            echoOffCanonical = GhosttyUnionWorkspace::isPosixTermiosEchoOffCanonical(
+                static_cast<unsigned long>(tio.c_lflag));
+        }
+    }
+#endif
+
+    self->m_commandTracker->onSemanticPrompt(
+        terminal,
+        event,
+        isPrimary,
+        echoOffCanonical,
+        [self](const QString &normalized) {
+            return self->m_workspaceRegistry &&
+                   self->m_workspaceRegistry->isCommandSaved(normalized, self->m_presetId, self->m_paneLabel);
+        },
+        [self](const QString &normalized) {
+            Q_EMIT self->commandSuggestionRequested(normalized);
+        });
 }
 
 void TerminalWidget::onDesktopNotification(GhosttyTerminal /*terminal*/,
