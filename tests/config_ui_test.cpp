@@ -323,19 +323,51 @@ private Q_SLOTS:
         lcfg.argsWithLine = {QStringLiteral("--goto"), QStringLiteral("{file}:{line}")};
         lcfg.argsWithLineColumn = {QStringLiteral("--goto"), QStringLiteral("{file}:{line}:{column}")};
 
+        const QString expectedFileArg = QDir::toNativeSeparators(QFileInfo(fileWithSpaces).absoluteFilePath());
         const auto invCol = GhosttyUnionLink::buildLinkEditorInvocation(fileWithSpaces, 42, 7, lcfg);
         QVERIFY(invCol.valid);
         QCOMPARE(invCol.args, QStringList({QStringLiteral("--goto"),
-                                           QFileInfo(fileWithSpaces).absoluteFilePath() + QStringLiteral(":42:7")}));
+                                           expectedFileArg + QStringLiteral(":42:7")}));
 
         const auto invNoLine = GhosttyUnionLink::buildLinkEditorInvocation(fileWithSpaces, 0, 0, lcfg);
         QVERIFY(invNoLine.valid);
-        QCOMPARE(invNoLine.args, QStringList({QFileInfo(fileWithSpaces).absoluteFilePath()}));
+        QCOMPARE(invNoLine.args, QStringList({expectedFileArg}));
 
         LinksConfig badLinks = lcfg;
         badLinks.editor = QStringLiteral("code\n--evil");
         QVERIFY(!GhosttyUnionLink::buildLinkEditorInvocation(fileWithSpaces, 1, 1, badLinks).valid);
         QVERIFY(!GhosttyUnionLink::openLocalFile(fileWithSpaces, 1, 1, badLinks));
+
+        // Windows unassociated-file fallback resolves native backslash paths for notepad.exe
+        // while staying inert on POSIX targets and failing closed on control characters.
+        const auto winFallback = GhosttyUnionLink::buildOsFallbackInvocation(
+            QStringLiteral("C:/Users/alice/AppData/Local/ghostty-union/ghostty-union/config.toml"),
+            TargetOs::Windows,
+            QStringLiteral("C:\\Windows\\System32\\notepad.exe"));
+        QVERIFY(winFallback.valid);
+        QVERIFY(winFallback.useBuiltInFallback);
+        QCOMPARE(winFallback.program, QStringLiteral("C:\\Windows\\System32\\notepad.exe"));
+        QCOMPARE(winFallback.args,
+                 QStringList({QStringLiteral("C:\\Users\\alice\\AppData\\Local\\ghostty-union\\ghostty-union\\config.toml")}));
+
+        const auto uncFallback = GhosttyUnionLink::buildOsFallbackInvocation(
+            QStringLiteral("//server/share/config.toml"),
+            TargetOs::Windows,
+            QStringLiteral("C:\\Windows\\System32\\notepad.exe"));
+        QVERIFY(uncFallback.valid);
+        QCOMPARE(uncFallback.args, QStringList({QStringLiteral("\\\\server\\share\\config.toml")}));
+
+        const auto badFallback = GhosttyUnionLink::buildOsFallbackInvocation(
+            QStringLiteral("C:/Users/alice/config.toml\n--evil"),
+            TargetOs::Windows,
+            QStringLiteral("C:\\Windows\\System32\\notepad.exe"));
+        QVERIFY(!badFallback.valid);
+        QCOMPARE(badFallback.errorReason, QStringLiteral("control_chars"));
+
+        QVERIFY(!GhosttyUnionLink::buildOsFallbackInvocation(
+                     fileWithSpaces, TargetOs::Linux, QStringLiteral("/usr/bin/true")).valid);
+        QVERIFY(!GhosttyUnionLink::buildOsFallbackInvocation(
+                     fileWithSpaces, TargetOs::MacOS, QStringLiteral("/usr/bin/true")).valid);
 
         // StatsBarWidget disabled telemetry / public_ip issues zero HTTP requests.
         StatsBarWidget bar(nullptr, /*startSensorsImmediately=*/false);
@@ -372,6 +404,21 @@ private Q_SLOTS:
         QVERIFY(savedWinState.isValid());
         MainWindow restoredWin(savedWinState, nullptr, std::nullopt, winCfg);
         QCOMPARE(restoredWin.size(), QSize(720, 520));
+
+        // Open Config surfaces an actionable banner error instead of failing silently when launch fails.
+        const QString openFailPath = m_tempDir.filePath(QStringLiteral("open-fail/config.toml"));
+        CliConfigOverrides failCli;
+        failCli.configPath = openFailPath;
+        auto openFailCfg = std::make_shared<AppConfig>(*AppConfig::defaults(TargetOs::Linux));
+        openFailCfg->telemetry.visible = false;
+        openFailCfg->links.editor = QStringLiteral("bad\neditor");
+        MainWindow openFailWin(m_tempDir.path(), nullptr, std::nullopt, makeTestProfile(), openFailCfg, failCli);
+        openFailWin.openConfigFile();
+        QVERIFY(QFileInfo::exists(openFailPath));
+        QVERIFY(openFailWin.configBanner() != nullptr);
+        QVERIFY(!openFailWin.configBanner()->isHidden());
+        QVERIFY(openFailWin.configBanner()->summaryText().contains(QStringLiteral("Unable to open config")));
+        QVERIFY(openFailWin.configBanner()->summaryText().contains(QDir::toNativeSeparators(openFailPath)));
     }
 
 private:

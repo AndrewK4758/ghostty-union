@@ -108,7 +108,7 @@ Ghostty Union supports an optional human-editable TOML configuration file. If ab
 - `[theme]` — `name` (`"solar-forge"` or `"ollie"`)
 - `[colors]` — `#RRGGBB` overrides for `background`, `foreground`, `cursor`, `cursor_text`, `selection_bg`, `selection_fg`, and 16-color `palette` array or `[colors.palette]` slots `"0"`..`"15"`
 - `[terminal]` — `scrollback_max_bytes`, `scrollback_max_lines`, `cursor_style` (`block|bar|underline|block_hollow`), `cursor_blink`, `cursor_blink_interval_ms`, `bell` (`beep|none`), `clipboard_write` (`allow|deny`), `clipboard_read` (`deny|allow`, fail-closed by default), `clipboard_write_max_bytes`, `kitty_image_storage_limit_mb`, `kitty_image_mediums` (`["file", "temp", "shm"]`), `desktop_notifications`, `terminfo` (`"auto"` or explicit name), `confirm_unsafe_paste`, `unfocused_split_opacity`, `padding_x`, `padding_y`
-- `[links]` — `editor`, `args`, `args_with_line`, `args_with_line_column` (direct argv launch with `{file}`, `{line}`, `{column}` — zero shell interpolation; falls back to built-in `kate` / system opener)
+- `[links]` — `editor`, `args`, `args_with_line`, `args_with_line_column` (direct argv launch with `{file}`, `{line}`, `{column}` — zero shell interpolation; falls back to built-in `kate` / system opener, and on Windows automatically falls back to `notepad.exe` when an extension such as `.toml` has no registered file association)
 - `[window]` — `width`, `height` (fresh non-restored windows), `confirm_tab_close`, `confirm_window_close_session`
 - `[session]` — `auto_restore`, `pane_history_retention_hours`
 - `[telemetry]` — `visible`, `public_ip`, `public_ip_interval_sec`, `vpn_interface` (`GHOSTTY_UNION_VPN_INTERFACE` takes precedence)
@@ -140,7 +140,7 @@ gsettings set org.gnome.desktop.wm.keybindings switch-to-workspace-right "[]"
 | **`libghostty-vt` >= 1.0** | Required | Packaged directly on Arch (`libghostty-vt`). On other Linux distros, macOS, and Windows, build from [`ghostty-org/ghostty`](https://github.com/ghostty-org/ghostty) via `zig build -Demit-lib-vt -Doptimize=ReleaseFast`. |
 | **System Telemetry Bar** | Built-in per OS | **Linux:** Uses Qt6 `libksysguard` 6.0+ (`ksystemstats` over D-Bus) when available, and automatically falls back to a native Linux `/proc` & `/sys` backend (CPU, temperature, RAM, NET, NVIDIA `/proc` GPU tags) on distros without Qt6 `libksysguard` (such as Ubuntu 24.04 LTS / Debian 12). **macOS:** Native Mach/BSD (`host_statistics`, `sysctl`, `getifaddrs`) — no KDE dependencies. **Windows:** Native Win32 (`GetSystemTimes`, `GlobalMemoryStatusEx`, `GetIfTable2`) — no KDE dependencies. |
 | **Ghostty terminfo & shell integration** | Optional | Auto-used if `/usr/share/terminfo/x/xterm-ghostty` and `/usr/share/ghostty/shell-integration/zsh` exist; otherwise cleanly falls back to `TERM=xterm-256color`. |
-| **`kate`** | Optional | Used for `Ctrl+Click` on `file:line:col` links if found in `PATH`; otherwise falls back to `xdg-open` (`QDesktopServices`). |
+| **`kate`** | Optional | Used for `Ctrl+Click` on `file:line:col` links if found in `PATH`; otherwise falls back to `xdg-open` / system opener (`QDesktopServices`), with automatic `notepad.exe` fallback on Windows for unassociated files such as `.toml`. |
 | **FiraCode Nerd Font** | Optional | Preferred font (`FiraCode Nerd Font SemBd`); falls back to the system monospace font if not installed. |
 
 ### Telemetry & Network Notes
