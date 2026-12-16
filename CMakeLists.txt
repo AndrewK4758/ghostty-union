@@ -64,6 +64,12 @@ add_library(ghostty-union-core STATIC
     src/AppConfigWatcher.h
     src/ConfigBannerWidget.cpp
     src/ConfigBannerWidget.h
+    src/ConfigHelpContent.cpp
+    src/ConfigHelpContent.h
+    src/ConfigHelpWidget.cpp
+    src/ConfigHelpWidget.h
+    src/ContextMenuBuilder.cpp
+    src/ContextMenuBuilder.h
     src/MainWindow.cpp
     src/MainWindow.h
     src/PaneHistory.cpp
@@ -206,6 +212,12 @@ add_executable(ghostty-union-config-reload-tests
 target_link_libraries(ghostty-union-config-reload-tests PRIVATE ghostty-union-core Qt6::Test)
 target_compile_options(ghostty-union-config-reload-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
+add_executable(ghostty-union-help-tests
+    tests/help_guide_test.cpp
+)
+target_link_libraries(ghostty-union-help-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-help-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
 include(GNUInstallDirs)
 
 set(GHOSTTY_UNION_TEST_ISO_ENV
@@ -231,6 +243,12 @@ set_tests_properties(ghostty_union_config_ui_tests PROPERTIES
 
 add_test(NAME ghostty_union_config_reload_tests COMMAND ghostty-union-config-reload-tests)
 set_tests_properties(ghostty_union_config_reload_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
+)
+
+add_test(NAME ghostty_union_help_tests COMMAND ghostty-union-help-tests)
+set_tests_properties(ghostty_union_help_tests PROPERTIES
     TIMEOUT 120
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
 )

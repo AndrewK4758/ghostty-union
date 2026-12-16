@@ -34,6 +34,7 @@ A native Qt6 Widgets cross-platform terminal emulator (**Linux**, **WSL2**, **ma
 - **Native session & layout persistence:** Save tabs, custom tab titles, nested split trees (orientations & ratios), pane working directories (`OSC 7` + Linux `/proc/<pid>/cwd`), per-pane command history IDs, and window geometry to `~/.config/ghostty-union/session.json`. Prompts on manual window close (with single-window **Save & Close** or multi-window **Save All (N)** array support), or save anytime via `Ctrl+Shift+S` / tab bar context menu. Restores automatically on launch unless `-d`, `--no-restore`, `--profile`, or `--shell` is passed.
 - **Per-tab & per-pane shell profiles (Windows, Linux, macOS):** Auto-discovers installed shells—including **PowerShell 7**, **Windows PowerShell**, **Command Prompt**, **Git Bash**, and registered **WSL2 distributions** on Windows, plus **Zsh**, **Bash**, **Fish**, **PowerShell (`pwsh`)**, **Nushell**, and **sh** on Linux/macOS—and merges optional custom profiles from `~/.config/ghostty-union/profiles.json`. Use the tab bar `+` / `▾` split-button to launch tabs in any shell, **Switch Current Pane Shell**, or choose **Set Default Profile**; right-click any pane for **Switch Pane Shell** / **Split Right With Shell** / **Split Down With Shell** (or tabs for **New Tab With Shell** / **Switch Active Pane Shell** / **Duplicate Tab**); and plain-split panes to inherit the active pane's shell. Mixed-shell layouts persist and restore across restarts in `session.json`.
 - **Per-pane isolated shell history (Linux, macOS, Windows):** Each terminal split/tab starts with its own isolated history file under `<config>/pane-history/<paneId>.history` (`Zsh`, `Bash`, and `PowerShell`/`pwsh` `PSReadLine`), keeping Up-Arrow isolated per pane, persisting saved session panes across restarts, skipping unused history files for non-wrapped shells (`cmd.exe`, `wsl.exe`, `/bin/sh`), and automatically cleaning up unsaved/closed pane histories without disturbing concurrent windows.
+- **Compact nested context menus & dockable Config & Keymap Help guide:** Terminal right-click menus keep **Copy**, **Paste**, **Split Right**, **Split Down** (plus hovered image/link actions) 1-click at top level while nesting **Pane & Splits**, **Terminal**, **Config**, and **Help** submenus; tab-bar menus keep core tab actions top-level with **Shell**, **Layout & Session**, **Config**, and **Help** submenus. Open **Help → Config & Keymap Guide…** (or **Help → Dock Guide as Side Pane**) for a terminal-themed (`Solar Forge` / `Ollie` + `[colors]`) **Quick Guide**, searchable 47-action **Key Map**, and 12-section **TOML Reference** with 1-click snippet copying that docks cleanly beside your tabs or pops back out while preserving tab/search/scroll state and updating live on config reload or theme change.
 
 ---
 
@@ -98,7 +99,8 @@ Ghostty Union supports an optional human-editable TOML configuration file. If ab
 - **Setting precedence (highest to lowest):** `CLI flags` > `GHOSTTY_UNION_* env vars` > `config.toml` > saved UI settings (`QSettings`) > `profiles.json` > built-in defaults
 
 ### Live Reload & Error Recovery
-- Press `Ctrl+Shift+,` (`Cmd+Shift+,` on macOS) or choose **Reload Config** from the tab/terminal context menu to reload changes live across every open window without terminating running shells or losing scrollback.
+- Press `Ctrl+Shift+,` (`Cmd+Shift+,` on macOS) or choose **Config → Reload Config** from the tab/terminal context menu to reload changes live across every open window without terminating running shells or losing scrollback.
+- Open **Help → Config & Keymap Guide…** from either context menu to inspect your live resolved `config.toml` path, active OS/DE keybind preset, searchable 47-action keymap, and copyable TOML section snippets (floating or docked beside the tab workspace).
 - Enable opt-in automatic reload on save with `[config] auto_reload = true` (debounced at `200ms` with SHA-256 content-hash deduplication).
 - Syntax errors or oversized (`> 1 MiB`) files fail safely: open windows retain their last-known-good configuration and display a non-blocking dismissible Solar Forge banner showing exact line/column diagnostics until fixed and reloaded.
 
@@ -365,6 +367,8 @@ ghostty-union --help                  # Show CLI options
 │   ├── AppConfigTemplate.cpp # Commented starter config.toml generator & atomic create-exclusive scaffold
 │   ├── AppConfigWatcher.{h,cpp} # Opt-in 200ms debounced parent-dir watcher with SHA-256 dedup
 │   ├── ConfigBannerWidget.{h,cpp} # Non-blocking dismissible Solar Forge config diagnostics banner
+│   ├── ConfigHelp{Content,Widget}.{h,cpp} # Live Quick Guide, 47-action Key Map, 12-section TOML Reference, & dockable guide
+│   ├── ContextMenuBuilder.{h,cpp} # Shared Solar Forge Config & Help context submenu builders
 │   ├── KeybindRegistry.{h,cpp} # 47-action cross-platform keybind resolver, matcher, & conflict detector
 │   ├── KeybindChord.cpp     # Key chord tokenizer, shifted-key/Backtab normalization, & formatters
 │   ├── KeybindPresets.cpp   # Auto-detected conflict-free OS/DE presets (default/kde/gnome/windows/macos)
@@ -389,5 +393,6 @@ ghostty-union --help                  # Show CLI options
     ├── config_test.cpp      # TOML parsing, precedence, starter scaffolding, & watcher tests
     ├── keybinds_test.cpp    # OS/DE presets, layered overrides, macOS swap, & conflict tests
     ├── config_ui_test.cpp   # End-to-end UI dispatch, live reload, VT clipboard/cursor, & telemetry tests
+    ├── help_guide_test.cpp  # Nested context menus, dockable Help guide, live sync, & shortcut isolation tests
     └── smoke_test.cpp       # Core QtTest suite (isolated offscreen QPA)
 ```

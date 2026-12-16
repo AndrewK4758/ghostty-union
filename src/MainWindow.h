@@ -14,7 +14,10 @@
 #include "UpdateChecker.h"
 
 class ConfigBannerWidget;
+class ConfigHelpWidget;
 class QCloseEvent;
+class QDialog;
+class QSplitter;
 class QTabWidget;
 class QToolButton;
 class StatsBarWidget;
@@ -59,6 +62,14 @@ public:
     [[nodiscard]] StatsBarWidget *statsBar() const { return m_statsBar; }
     void reloadConfig();
     void openConfigFile();
+    void copyConfigPath();
+    void openHelpGuide();
+    void dockHelpGuide();
+    void popOutHelpGuide();
+    void closeHelpGuide();
+    [[nodiscard]] ConfigHelpWidget *helpWidget() const;
+    [[nodiscard]] bool isHelpVisible() const;
+    [[nodiscard]] bool isHelpDocked() const;
     void toggleTelemetryBar();
 
     void setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool persist = true);
@@ -116,6 +127,13 @@ private:
     void wireShortcuts();
     void dispatchAction(GhosttyUnionKeybinds::ActionId action);
     [[nodiscard]] bool shouldYieldShortcutDispatch() const;
+    [[nodiscard]] bool isFocusInsideDockedHelp() const;
+    [[nodiscard]] bool isWidgetInsideDockedHelp(const QWidget *widget) const;
+    void ensureHelpWidget();
+    void dockHelpGuideInternal(bool reloadPrefs);
+    void syncHelpGuide();
+    void applyClampedHelpDockWidth();
+    void teardownHelpHost();
     void ensureUpdateChecker();
     void updateWindowTitle();
     [[nodiscard]] QSet<QString> livePaneIds() const;
@@ -123,7 +141,11 @@ private:
 
     StatsBarWidget *m_statsBar = nullptr;
     ConfigBannerWidget *m_configBanner = nullptr;
+    QSplitter *m_workspaceSplitter = nullptr;
     QTabWidget *m_tabs = nullptr;
+    QWidget *m_helpDockContainer = nullptr;
+    QPointer<QDialog> m_helpDialog;
+    QPointer<ConfigHelpWidget> m_helpWidget;
     QToolButton *m_newTabButton = nullptr;
     QToolButton *m_shellProfileButton = nullptr;
     QList<QPointer<TerminalTabPane>> m_tabHistory;
@@ -143,4 +165,6 @@ private:
     bool m_telemetryVisible = true;
     bool m_bypassSavePrompt = false;
     bool m_manualUpdateCheckPending = false;
+    bool m_helpDocked = false;
+    int m_helpDockWidth = 420;
 };
