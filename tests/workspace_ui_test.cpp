@@ -192,6 +192,23 @@ void WorkspaceUiTest::testPresetLaunchSplitsFallbackCaptureAndHistoryNonRegressi
     QVERIFY(win.launchWorkspacePreset(QStringLiteral("stale")));
     QVERIFY(win.configBanner()->isVisible());
     QVERIFY(win.configBanner()->summaryText().contains(QStringLiteral("fallbacks"), Qt::CaseInsensitive));
+
+    // Secondary action: Launch in New Window preserves fallback notice and preset metadata.
+    const int winsBefore = MainWindow::openWindows().size();
+    QVERIFY(win.launchWorkspacePreset(QStringLiteral("stale"), /*openInNewWindow=*/true));
+    QCOMPARE(MainWindow::openWindows().size(), winsBefore + 1);
+    MainWindow *launchedWin = nullptr;
+    for (MainWindow *w : MainWindow::openWindows()) {
+        if (w && w != &win) {
+            launchedWin = w;
+            break;
+        }
+    }
+    QVERIFY(launchedWin != nullptr);
+    QVERIFY(QTest::qWaitForWindowExposed(launchedWin));
+    QVERIFY(launchedWin->configBanner()->isVisible());
+    launchedWin->close();
+    QCoreApplication::processEvents();
 }
 
 void WorkspaceUiTest::testSavedCommandsDialogValidationAndMultiWindowSync() {
@@ -222,6 +239,13 @@ void WorkspaceUiTest::testSavedCommandsDialogValidationAndMultiWindowSync() {
         cmdEdit->setText(QStringLiteral("  just deploy-check  "));
         saveBtn->click();
         QCOMPARE(reg2.commands().size(), 1);
+        // Editing the newly created command's label in place updates it rather than failing as duplicate.
+        auto *lblEdit = dlg->findChild<QLineEdit *>(QStringLiteral("savedCmdLabelEdit"));
+        QVERIFY(lblEdit != nullptr);
+        lblEdit->setText(QStringLiteral("Deploy Check"));
+        saveBtn->click();
+        QCOMPARE(reg2.commands().size(), 1);
+        QCOMPARE(reg2.commands()[0].label, QStringLiteral("Deploy Check"));
         dlg->dismiss();
     }
     QTRY_VERIFY_WITH_TIMEOUT(reg1.isCommandSaved(QStringLiteral("just deploy-check")), 2000);

@@ -283,7 +283,7 @@ void SavedCommandsDialog::validateLiveInput() {
 void SavedCommandsDialog::saveCommand() {
     if (!m_registry) return;
     SavedCommand cmd;
-    cmd.id = m_editingId;
+    cmd.id = m_editingId.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : m_editingId;
     cmd.command = m_commandEdit->text();
     cmd.label = m_labelEdit->text().trimmed();
     cmd.scope = static_cast<CommandScope>(m_scopeCombo->currentData().toInt());
@@ -299,6 +299,7 @@ void SavedCommandsDialog::saveCommand() {
         m_errorLabel->show();
         return;
     }
+    m_editingId = cmd.id;
     m_errorLabel->hide();
     refreshLists(m_editingId);
 }

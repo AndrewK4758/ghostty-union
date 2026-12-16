@@ -118,6 +118,15 @@ private:
     class TabRenameModalOverlay;
     class UpdatePromptModalOverlay;
 
+    explicit MainWindow(
+        const GhosttyUnionWorkspace::WorkspacePreset &preset,
+        std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride,
+        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
+        const GhosttyUnionConfig::CliConfigOverrides &cliOverrides,
+        const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics,
+        GhosttyUnionConfig::AppConfigWatcher *configWatcher,
+        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry);
+
     void initWindowChrome();
     void restoreSessionWindowState(const GhosttyUnionSession::SessionWindowState &sessionState);
     [[nodiscard]] TerminalTabPane *currentPane() const;

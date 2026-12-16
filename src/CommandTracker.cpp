@@ -303,6 +303,19 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
         }
         rawCommand = QString::fromUtf8(reinterpret_cast<const char *>(event->command.ptr),
                                        static_cast<qsizetype>(event->command.len));
+        if (!pending.ref) {
+            uint16_t curX = 0;
+            uint16_t curY = 0;
+            if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X, &curX) == GHOSTTY_SUCCESS &&
+                ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &curY) == GHOSTTY_SUCCESS) {
+                const GhosttyPoint curPt{.tag = GHOSTTY_POINT_TAG_ACTIVE,
+                                         .value = {.coordinate = {.x = curX, .y = curY}}};
+                GhosttyGridRef curRef{};
+                if (ghostty_terminal_grid_ref(terminal, curPt, &curRef) == GHOSTTY_SUCCESS) {
+                    ghostty_terminal_point_from_grid_ref(terminal, &curRef, GHOSTTY_POINT_TAG_SCREEN, &anchorCoord);
+                }
+            }
+        }
     } else {
         rawCommand = scrapeSemanticInputCluster(terminal, pending.ref, anchorCoord);
     }

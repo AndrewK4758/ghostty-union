@@ -3260,6 +3260,10 @@ bool TerminalWidget::executeTerminalAction(GhosttyUnionKeybinds::ActionId action
             };
             ghostty_terminal_scroll_viewport(m_terminal, sb);
             updateRenderState(false);
+            if (m_commandOverlay) {
+                m_commandOverlay->updateHoverRow(std::nullopt, true);
+                m_commandOverlay->syncGeometry();
+            }
             update();
         }
         return true;
@@ -3273,6 +3277,10 @@ bool TerminalWidget::executeTerminalAction(GhosttyUnionKeybinds::ActionId action
             };
             ghostty_terminal_scroll_viewport(m_terminal, sb);
             updateRenderState(false);
+            if (m_commandOverlay) {
+                m_commandOverlay->updateHoverRow(std::nullopt, true);
+                m_commandOverlay->syncGeometry();
+            }
             update();
         }
         return true;

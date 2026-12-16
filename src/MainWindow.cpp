@@ -2745,6 +2745,34 @@ MainWindow::MainWindow(const GhosttyUnionSession::SessionWindowState &sessionSta
     restoreSessionWindowState(sessionState);
 }
 
+MainWindow::MainWindow(const GhosttyUnionWorkspace::WorkspacePreset &preset,
+                       std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride,
+                       const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
+                       const GhosttyUnionConfig::CliConfigOverrides &cliOverrides,
+                       const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics,
+                       GhosttyUnionConfig::AppConfigWatcher *configWatcher,
+                       GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry)
+    : QMainWindow(nullptr),
+      m_workspaceRegistry(workspaceRegistry),
+      m_themeId(themeOverride.value_or(
+          config ? config->theme.name : GhosttyUnionTheme::loadSavedTerminalTheme())),
+      m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()),
+      m_cliOverrides(cliOverrides),
+      m_diagnostics(startupDiagnostics),
+      m_configWatcher(configWatcher),
+      m_telemetryVisible(m_config->telemetry.visible) {
+    if (!m_workspaceRegistry) {
+        m_workspaceRegistry = new GhosttyUnionWorkspace::WorkspaceRegistry(QString(), this);
+    }
+    if (themeOverride.has_value()) {
+        m_cliOverrides.themeOverride = themeOverride;
+    }
+    initWindowChrome();
+    if (!appendWorkspacePresetTabs(preset)) {
+        addNewTab(QDir::currentPath());
+    }
+}
+
 MainWindow::~MainWindow() {
     teardownHelpHost();
     if (qApp) {
@@ -4740,33 +4768,13 @@ bool MainWindow::launchWorkspacePreset(const QString &presetId, bool openInNewWi
     }
 
     if (openInNewWindow) {
-        GhosttyUnionSession::SessionWindowState winState;
-        winState.activeTabIndex = preset->activeTabIndex;
-        for (const auto &tabSpec : preset->tabs) {
-            if (tabSpec.isValid()) {
-                winState.tabs.append(GhosttyUnionWorkspace::toSessionTabState(tabSpec));
-            }
-        }
-        auto *win = new MainWindow(winState,
-                                   nullptr,
+        auto *win = new MainWindow(*preset,
                                    m_cliOverrides.themeOverride,
                                    m_config,
                                    m_cliOverrides,
                                    m_diagnostics,
                                    m_configWatcher.data(),
                                    m_workspaceRegistry.data());
-        for (int ti = 0; ti < preset->tabs.size() && ti < win->m_tabs->count(); ++ti) {
-            QList<QString> labels;
-            static_cast<void>(GhosttyUnionWorkspace::toSessionTabState(preset->tabs[ti], &labels));
-            if (auto *pane = qobject_cast<TerminalTabPane *>(win->m_tabs->widget(ti))) {
-                const QList<TerminalWidget *> terms = pane->terminals();
-                for (int li = 0; li < terms.size(); ++li) {
-                    if (terms[li]) {
-                        terms[li]->setPresetMetadata(preset->id, li < labels.size() ? labels[li] : QString());
-                    }
-                }
-            }
-        }
         win->setAttribute(Qt::WA_DeleteOnClose);
         win->show();
         return true;
