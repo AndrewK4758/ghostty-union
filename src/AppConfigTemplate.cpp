@@ -89,6 +89,8 @@ QByteArray generateStarterConfigTemplate() {
 
 [links]
 # Custom editor for clickable file links and Open Config.
+# Leave empty to use the OS default handler (on Windows, automatically falls back
+# to notepad.exe when a file extension such as .toml has no registered app).
 # Placeholders: {file} (canonical absolute path), {line}, {column}.
 # editor = ""
 # args = ["{file}"]
@@ -194,14 +196,23 @@ StarterCreateResult ensureStarterConfigExists(const QString &configPath, QString
 #ifdef Q_OS_WIN
     const std::wstring srcW = QDir::toNativeSeparators(tmpPath).toStdWString();
     const std::wstring dstW = QDir::toNativeSeparators(trimmed).toStdWString();
-    if (::MoveFileExW(srcW.c_str(), dstW.c_str(), 0) != 0) {
-        return StarterCreateResult::Created;
+    DWORD winErr = ERROR_SUCCESS;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (::MoveFileExW(srcW.c_str(), dstW.c_str(), 0) != 0) {
+            return StarterCreateResult::Created;
+        }
+        winErr = ::GetLastError();
+        if (winErr == ERROR_ALREADY_EXISTS || winErr == ERROR_FILE_EXISTS) {
+            QFile::remove(tmpPath);
+            return StarterCreateResult::AlreadyExists;
+        }
+        if ((winErr == ERROR_SHARING_VIOLATION || winErr == ERROR_ACCESS_DENIED) && attempt < 4) {
+            ::Sleep(25);
+            continue;
+        }
+        break;
     }
-    const DWORD winErr = ::GetLastError();
     QFile::remove(tmpPath);
-    if (winErr == ERROR_ALREADY_EXISTS || winErr == ERROR_FILE_EXISTS) {
-        return StarterCreateResult::AlreadyExists;
-    }
     logCreateFailed(trimmed, QStringLiteral("MoveFileExW failed (%1)").arg(winErr), errorOut);
     return StarterCreateResult::Failed;
 #else

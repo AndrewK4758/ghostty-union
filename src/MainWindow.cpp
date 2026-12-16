@@ -3248,7 +3248,16 @@ void MainWindow::openConfigFile() {
         }
         return;
     }
-    static_cast<void>(GhosttyUnionLink::openLocalFile(path, 0, 0, m_config->links));
+    if (!GhosttyUnionLink::openLocalFile(path, 0, 0, m_config->links)) {
+        if (m_configBanner) {
+            m_configBanner->setDiagnostics(path, {GhosttyUnionConfig::ConfigDiagnostic{
+                GhosttyUnionConfig::DiagnosticSeverity::Error,
+                QStringLiteral("config.open.failed"),
+                QStringLiteral("Unable to open config '%1'. Open it manually or set [links] editor in config.toml.")
+                    .arg(QDir::toNativeSeparators(path)),
+                0, 0}});
+        }
+    }
 }
 
 void MainWindow::toggleTelemetryBar() {
