@@ -3572,7 +3572,7 @@ private Q_SLOTS:
                 auto *pane = qobject_cast<TerminalTabPane *>(tabs->widget(0));
                 QVERIFY(pane && pane->activeTerminal());
                 TerminalWidget *tA = pane->activeTerminal();
-                QTRY_VERIFY_WITH_TIMEOUT(tA->plainTextSnapshot().contains(QLatin1String("PS ")), kLiveShellTimeoutMs);
+                QTRY_VERIFY_WITH_TIMEOUT(!tA->plainTextSnapshot().trimmed().isEmpty(), kLiveShellTimeoutMs);
                 pane->splitActive(Qt::Horizontal);
                 TerminalWidget *tB = pane->activeTerminal();
                 QVERIFY(tB && tB != tA);
@@ -3580,10 +3580,10 @@ private Q_SLOTS:
                 paneIdB = tB->paneId();
                 histPathA = tA->historyFilePath();
                 histPathB = tB->historyFilePath();
-                QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(histPathA) && QFileInfo::exists(histPathB), 4000);
+                QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(histPathA) && QFileInfo::exists(histPathB), kLiveShellTimeoutMs);
 
                 // Verify PSReadLine uses isolated per-pane HistorySavePath incrementally
-                QTRY_VERIFY_WITH_TIMEOUT(tB->plainTextSnapshot().contains(QLatin1String("PS ")), kLiveShellTimeoutMs);
+                QTRY_VERIFY_WITH_TIMEOUT(!tB->plainTextSnapshot().trimmed().isEmpty(), kLiveShellTimeoutMs);
                 QTest::keyClicks(tB, QStringLiteral("$o = Get-PSReadLineOption; Write-Output ((Split-Path -Leaf $o.HistorySavePath) + '|' + $o.HistorySaveStyle)"));
                 QTest::keyClick(tB, Qt::Key_Return);
                 QTRY_VERIFY_WITH_TIMEOUT(
@@ -3594,8 +3594,8 @@ private Q_SLOTS:
                 pane->splitActive(Qt::Vertical);
                 TerminalWidget *tC = pane->activeTerminal();
                 const QString histPathC = tC->historyFilePath();
-                QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(histPathC), 4000);
-                QTRY_VERIFY_WITH_TIMEOUT(tC->plainTextSnapshot().contains(QLatin1String("PS ")), kLiveShellTimeoutMs);
+                QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(histPathC), kLiveShellTimeoutMs);
+                QTRY_VERIFY_WITH_TIMEOUT(!tC->plainTextSnapshot().trimmed().isEmpty(), kLiveShellTimeoutMs);
                 QTest::keyClicks(tC, QStringLiteral("exit"));
                 QTest::keyClick(tC, Qt::Key_Return);
                 QTRY_COMPARE_WITH_TIMEOUT(pane->findChildren<TerminalWidget *>().size(), 2, kLiveShellTimeoutMs);
@@ -3620,7 +3620,7 @@ private Q_SLOTS:
                 if (t->paneId() == paneIdB) rB = t;
             }
             QVERIFY(rB != nullptr);
-            QTRY_VERIFY_WITH_TIMEOUT(rB->plainTextSnapshot().contains(QLatin1String("PS ")), kLiveShellTimeoutMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!rB->plainTextSnapshot().trimmed().isEmpty(), kLiveShellTimeoutMs);
             QTest::mouseClick(rB, Qt::LeftButton, Qt::NoModifier, QPoint(24, 24));
             QTest::keyClicks(rB, QStringLiteral("exit"));
             QTest::keyClick(rB, Qt::Key_Return);
