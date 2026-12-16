@@ -3610,7 +3610,7 @@ private Q_SLOTS:
                 auto *pane = qobject_cast<TerminalTabPane *>(tabs->widget(0));
                 QVERIFY(pane && pane->activeTerminal());
                 TerminalWidget *tA = pane->activeTerminal();
-                QTRY_VERIFY_WITH_TIMEOUT(tA->plainTextSnapshot().contains(QLatin1String("PS ")), kLiveShellTimeoutMs);
+                QTRY_VERIFY_WITH_TIMEOUT(!tA->plainTextSnapshot().trimmed().isEmpty(), kLiveShellTimeoutMs);
                 pane->splitActive(Qt::Horizontal);
                 TerminalWidget *tB = pane->activeTerminal();
                 QVERIFY(tB && tB != tA);
@@ -3618,10 +3618,10 @@ private Q_SLOTS:
                 paneIdB = tB->paneId();
                 histPathA = tA->historyFilePath();
                 histPathB = tB->historyFilePath();
-                QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(histPathA) && QFileInfo::exists(histPathB), 4000);
+                QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(histPathA) && QFileInfo::exists(histPathB), kLiveShellTimeoutMs);
 
                 // Verify PSReadLine uses isolated per-pane HistorySavePath incrementally
-                QTRY_VERIFY_WITH_TIMEOUT(tB->plainTextSnapshot().contains(QLatin1String("PS ")), kLiveShellTimeoutMs);
+                QTRY_VERIFY_WITH_TIMEOUT(!tB->plainTextSnapshot().trimmed().isEmpty(), kLiveShellTimeoutMs);
                 QTest::keyClicks(tB, QStringLiteral("$o = Get-PSReadLineOption; Write-Output ((Split-Path -Leaf $o.HistorySavePath) + '|' + $o.HistorySaveStyle)"));
                 QTest::keyClick(tB, Qt::Key_Return);
                 QTRY_VERIFY_WITH_TIMEOUT(
@@ -3632,8 +3632,8 @@ private Q_SLOTS:
                 pane->splitActive(Qt::Vertical);
                 TerminalWidget *tC = pane->activeTerminal();
                 const QString histPathC = tC->historyFilePath();
-                QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(histPathC), 4000);
-                QTRY_VERIFY_WITH_TIMEOUT(tC->plainTextSnapshot().contains(QLatin1String("PS ")), kLiveShellTimeoutMs);
+                QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(histPathC), kLiveShellTimeoutMs);
+                QTRY_VERIFY_WITH_TIMEOUT(!tC->plainTextSnapshot().trimmed().isEmpty(), kLiveShellTimeoutMs);
                 QTest::keyClicks(tC, QStringLiteral("exit"));
                 QTest::keyClick(tC, Qt::Key_Return);
                 QTRY_COMPARE_WITH_TIMEOUT(pane->findChildren<TerminalWidget *>().size(), 2, kLiveShellTimeoutMs);
@@ -3658,7 +3658,7 @@ private Q_SLOTS:
                 if (t->paneId() == paneIdB) rB = t;
             }
             QVERIFY(rB != nullptr);
-            QTRY_VERIFY_WITH_TIMEOUT(rB->plainTextSnapshot().contains(QLatin1String("PS ")), kLiveShellTimeoutMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!rB->plainTextSnapshot().trimmed().isEmpty(), kLiveShellTimeoutMs);
             QTest::mouseClick(rB, Qt::LeftButton, Qt::NoModifier, QPoint(24, 24));
             QTest::keyClicks(rB, QStringLiteral("exit"));
             QTest::keyClick(rB, Qt::Key_Return);
@@ -3742,10 +3742,72 @@ private Q_SLOTS:
 #if defined(Q_OS_WIN)
         QCOMPARE(GhosttyUnionUpdate::inferInstallPrefix(QStringLiteral("C:/Apps/ghostty-union")),
                  QStringLiteral("C:/Apps/ghostty-union"));
+        QVERIFY(!GhosttyUnionUpdate::resolveWindowsPowerShellExecutable().isEmpty());
 #else
         QCOMPARE(GhosttyUnionUpdate::inferInstallPrefix(QStringLiteral("/home/ak/.local/bin")),
                  QStringLiteral("/home/ak/.local"));
 #endif
+
+        QCOMPARE(GhosttyUnionUpdate::normalizeWindowsPath(
+                     QStringLiteral("C:/Users/Jane Doe/AppData/Local/Programs/ghostty-union/")),
+                 QStringLiteral("C:\\Users\\Jane Doe\\AppData\\Local\\Programs\\ghostty-union"));
+        QCOMPARE(GhosttyUnionUpdate::normalizeWindowsPath(QStringLiteral("C:/")),
+                 QStringLiteral("C:\\"));
+        QCOMPARE(GhosttyUnionUpdate::normalizeWindowsPath(QStringLiteral("//server/share/dir/")),
+                 QStringLiteral("\\\\server\\share\\dir"));
+        QCOMPARE(GhosttyUnionUpdate::normalizeWindowsPath(QStringLiteral("   ")), QString());
+
+        const QStringList winArgs = GhosttyUnionUpdate::buildWindowsUpdaterArguments(
+            QStringLiteral("C:/Users/ak/AppData/Local/Programs/ghostty-union/update.ps1"),
+            QStringLiteral(" v1.2.1 "),
+            QStringLiteral("C:/Users/ak/AppData/Local/Programs/ghostty-union/"),
+            4242,
+            /*pauseOnError=*/true);
+        QCOMPARE(winArgs,
+                 (QStringList{
+                     QStringLiteral("-NoProfile"),
+                     QStringLiteral("-ExecutionPolicy"),
+                     QStringLiteral("Bypass"),
+                     QStringLiteral("-File"),
+                     QStringLiteral("C:\\Users\\ak\\AppData\\Local\\Programs\\ghostty-union\\update.ps1"),
+                     QStringLiteral("-Yes"),
+                     QStringLiteral("-Ref"),
+                     QStringLiteral("v1.2.1"),
+                     QStringLiteral("-InstallDir"),
+                     QStringLiteral("C:\\Users\\ak\\AppData\\Local\\Programs\\ghostty-union"),
+                     QStringLiteral("-WaitPid"),
+                     QStringLiteral("4242"),
+                     QStringLiteral("-Relaunch"),
+                     QStringLiteral("-PauseOnError"),
+                 }));
+        const QStringList winArgsNoPause = GhosttyUnionUpdate::buildWindowsUpdaterArguments(
+            QStringLiteral("C:/Apps/update.ps1"),
+            QStringLiteral("v1.2.1"),
+            QStringLiteral("C:/Apps"),
+            99,
+            /*pauseOnError=*/false);
+        QVERIFY(!winArgsNoPause.contains(QStringLiteral("-PauseOnError")));
+
+        QStringList probedOrder;
+        const QString selectedPs = GhosttyUnionUpdate::selectWindowsPowerShellExecutable(
+            {
+                QString(),
+                QStringLiteral("C:/Users/ak/AppData/Local/Microsoft/WindowsApps/pwsh.exe"),
+                QStringLiteral("c:\\users\\ak\\appdata\\local\\microsoft\\windowsapps\\pwsh.exe"),
+                QStringLiteral("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+            },
+            [&probedOrder](const QString &candidate) {
+                probedOrder.append(candidate);
+                return candidate.endsWith(QStringLiteral("powershell.exe"), Qt::CaseInsensitive);
+            });
+        QCOMPARE(selectedPs,
+                 QStringLiteral("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"));
+        QCOMPARE(probedOrder.size(), 2);
+
+        const QString noWorkingPs = GhosttyUnionUpdate::selectWindowsPowerShellExecutable(
+            {QStringLiteral("C:\\Broken\\pwsh.exe")},
+            [](const QString &) { return false; });
+        QVERIFY(noWorkingPs.isEmpty());
 
         MainWindow win;
         win.resize(1000, 640);

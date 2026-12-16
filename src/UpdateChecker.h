@@ -3,6 +3,9 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
+
+#include <functional>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -48,6 +51,16 @@ bool saveUpdateState(const UpdateState &state, const QString &path = {});
 [[nodiscard]] QString resolveUpdateScriptPath(const QString &appDirPath = {});
 [[nodiscard]] QString inferInstallPrefix(const QString &appDirPath = {});
 [[nodiscard]] bool isDirectoryWritableForInstall(const QString &path);
+[[nodiscard]] QString normalizeWindowsPath(const QString &path);
+[[nodiscard]] QStringList buildWindowsUpdaterArguments(const QString &scriptPath,
+                                                       const QString &targetRef,
+                                                       const QString &installDir,
+                                                       qint64 waitPid,
+                                                       bool pauseOnError = true);
+[[nodiscard]] QString selectWindowsPowerShellExecutable(
+    const QStringList &candidates,
+    const std::function<bool(const QString &)> &probe);
+[[nodiscard]] QString resolveWindowsPowerShellExecutable();
 
 class UpdateCheckClient final : public QObject {
     Q_OBJECT

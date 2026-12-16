@@ -10,6 +10,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -311,6 +312,117 @@ bool isDirectoryWritableForInstall(const QString &path) {
     }
     const QFileInfo fi(probe.absolutePath());
     return fi.isDir() && fi.isWritable();
+}
+
+QString normalizeWindowsPath(const QString &path) {
+    QString out = path.trimmed();
+    if (out.isEmpty()) {
+        return {};
+    }
+    out.replace(QLatin1Char('/'), QLatin1Char('\\'));
+    const bool isUnc = out.startsWith(QLatin1String("\\\\"));
+    while (out.size() > 1 && out.endsWith(QLatin1Char('\\'))) {
+        if (out.size() == 3 && out[0].isLetter() && out[1] == QLatin1Char(':')) {
+            break;
+        }
+        if (isUnc && out.size() == 2) {
+            break;
+        }
+        out.chop(1);
+    }
+    return out;
+}
+
+QStringList buildWindowsUpdaterArguments(const QString &scriptPath,
+                                         const QString &targetRef,
+                                         const QString &installDir,
+                                         qint64 waitPid,
+                                         bool pauseOnError) {
+    QStringList args{
+        QStringLiteral("-NoProfile"),
+        QStringLiteral("-ExecutionPolicy"),
+        QStringLiteral("Bypass"),
+        QStringLiteral("-File"),
+        normalizeWindowsPath(scriptPath),
+        QStringLiteral("-Yes"),
+        QStringLiteral("-Ref"),
+        targetRef.trimmed(),
+        QStringLiteral("-InstallDir"),
+        normalizeWindowsPath(installDir),
+        QStringLiteral("-WaitPid"),
+        QString::number(waitPid),
+        QStringLiteral("-Relaunch"),
+    };
+    if (pauseOnError) {
+        args.append(QStringLiteral("-PauseOnError"));
+    }
+    return args;
+}
+
+QString selectWindowsPowerShellExecutable(
+    const QStringList &candidates,
+    const std::function<bool(const QString &)> &probe) {
+    QStringList seen;
+    for (const QString &raw : candidates) {
+        const QString trimmed = raw.trimmed();
+        if (trimmed.isEmpty()) {
+            continue;
+        }
+        const QString key = normalizeWindowsPath(trimmed).toLower();
+        if (seen.contains(key)) {
+            continue;
+        }
+        seen.append(key);
+        if (!probe || probe(trimmed)) {
+            return trimmed;
+        }
+    }
+    return {};
+}
+
+QString resolveWindowsPowerShellExecutable() {
+#if defined(Q_OS_WIN)
+    QStringList candidates;
+    const auto addIfNonEmpty = [&candidates](const QString &p) {
+        if (!p.trimmed().isEmpty()) {
+            candidates.append(normalizeWindowsPath(p));
+        }
+    };
+    const auto addIfExists = [&addIfNonEmpty](const QString &p) {
+        if (!p.isEmpty() && QFileInfo::exists(p) && QFileInfo(p).isFile()) {
+            addIfNonEmpty(p);
+        }
+    };
+
+    addIfNonEmpty(QStandardPaths::findExecutable(QStringLiteral("pwsh.exe")));
+    const QString progFiles = qEnvironmentVariable("ProgramFiles");
+    if (!progFiles.isEmpty()) {
+        addIfExists(QDir(progFiles).filePath(QStringLiteral("PowerShell/7/pwsh.exe")));
+    }
+    addIfNonEmpty(QStandardPaths::findExecutable(QStringLiteral("powershell.exe")));
+    const QString sysRoot = qEnvironmentVariable("SystemRoot");
+    if (!sysRoot.isEmpty()) {
+        addIfExists(QDir(sysRoot).filePath(
+            QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe")));
+    }
+
+    auto canExecutePowerShell = [](const QString &exe) -> bool {
+        QProcess probe;
+        probe.start(exe, {
+            QStringLiteral("-NoLogo"),
+            QStringLiteral("-NoProfile"),
+            QStringLiteral("-Command"),
+            QStringLiteral("exit 0"),
+        });
+        return probe.waitForStarted(2000) &&
+               probe.waitForFinished(4000) &&
+               probe.exitStatus() == QProcess::NormalExit &&
+               probe.exitCode() == 0;
+    };
+    return selectWindowsPowerShellExecutable(candidates, canExecutePowerShell);
+#else
+    return {};
+#endif
 }
 
 UpdateCheckClient::UpdateCheckClient(QObject *parent)

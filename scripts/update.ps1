@@ -17,11 +17,13 @@ param(
     [string]$Ref = "",
     [switch]$CheckOnly,
     [switch]$Force,
+    [switch]$RunTests,
     [switch]$SkipTests,
     [switch]$Yes,
     [switch]$DryRun,
     [int]$WaitPid = 0,
-    [switch]$Relaunch
+    [switch]$Relaunch,
+    [switch]$PauseOnError
 )
 
 Set-StrictMode -Version Latest
@@ -118,18 +120,81 @@ function Invoke-GitAllowStderr {
         [string[]]$Arguments,
         [switch]$Quiet
     )
+    $null = Get-Command -Name "git" -ErrorAction Stop
     $prevErrPref = $ErrorActionPreference
     try {
+        $global:LASTEXITCODE = 0
         $ErrorActionPreference = "Continue"
         if ($Quiet) {
             & git @Arguments 2>&1 | Out-Null
         } else {
-            & git @Arguments
+            & git @Arguments 2>&1 | ForEach-Object {
+                if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                    $msg = if ($_.Exception -and $null -ne $_.Exception.Message) { $_.Exception.Message } else { $_.ToString() }
+                    if ($msg -ne "System.Management.Automation.RemoteException") { $msg }
+                } else {
+                    $_
+                }
+            } | Out-Host
         }
-        return $LASTEXITCODE
+        return [int]$global:LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prevErrPref
     }
+}
+
+function Normalize-WinPath {
+    param([string]$PathValue)
+    if ([string]::IsNullOrWhiteSpace($PathValue)) { return "" }
+    $p = $PathValue.Trim().Replace('/', '\')
+    if ($p -match '^[A-Za-z]:\\$' -or $p -eq '\\') { return $p }
+    return $p.TrimEnd('\')
+}
+
+function Test-InteractiveConsole {
+    try {
+        if (-not [Environment]::UserInteractive) { return $false }
+        if ([Console]::IsInputRedirected) { return $false }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+if (Test-InteractiveConsole) {
+    try {
+        if ($Host.UI -and $Host.UI.RawUI) {
+            $Host.UI.RawUI.WindowTitle = "Ghostty Union Updater"
+        }
+    } catch {
+    }
+}
+
+$logPath = ""
+$transcriptStarted = $false
+if (-not $CheckOnly -and -not $DryRun) {
+    try {
+        $logDir = if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+            Join-Path $env:APPDATA "ghostty-union"
+        } elseif (-not [string]::IsNullOrWhiteSpace($env:TEMP)) {
+            Join-Path $env:TEMP "ghostty-union"
+        } else {
+            ""
+        }
+        if (-not [string]::IsNullOrWhiteSpace($logDir)) {
+            New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+            $logPath = Join-Path $logDir "update.log"
+            Start-Transcript -Path $logPath -Force | Out-Null
+            $transcriptStarted = $true
+        }
+    } catch {
+        $transcriptStarted = $false
+    }
+}
+
+try {
+if ($transcriptStarted) {
+    Write-Info "Update log: $logPath"
 }
 
 $metaPath = Join-Path $env:APPDATA "ghostty-union\install-meta.json"
@@ -161,6 +226,9 @@ if ([string]::IsNullOrWhiteSpace($DepsDir)) {
         $DepsDir = Join-Path $env:LOCALAPPDATA "ghostty-union-deps"
     }
 }
+
+$InstallDir = Normalize-WinPath $InstallDir
+$DepsDir = Normalize-WinPath $DepsDir
 
 if ([string]::IsNullOrWhiteSpace($RepoUrl)) {
     $metaRepoUrl = Get-MetaProperty -Obj $metaObj -Name "RepoUrl"
@@ -253,6 +321,7 @@ if (-not $Yes) {
 }
 
 if (-not $DryRun) {
+    Write-Info "Updating Ghostty Union ($installedVer -> $targetTag) in $InstallDir..."
     if ($WaitPid -gt 0) {
         Write-Info "Waiting for Ghostty Union (PID $WaitPid) to exit..."
         $deadline = (Get-Date).AddSeconds(30)
@@ -274,19 +343,18 @@ if (-not $DryRun) {
         Start-Sleep -Milliseconds 250
     }
 
-    $stillRunning = @(Get-Process -Name "ghostty-union" -ErrorAction SilentlyContinue)
-    if ($stillRunning.Count -gt 0) {
+    $allowInteractiveClosePrompt = ((-not $Yes) -or $PauseOnError) -and (Test-InteractiveConsole)
+    while ($true) {
+        $stillRunning = @(Get-Process -Name "ghostty-union" -ErrorAction SilentlyContinue)
+        if ($stillRunning.Count -eq 0) {
+            break
+        }
         $pids = ($stillRunning | Select-Object -ExpandProperty Id) -join ', '
-        if ($Yes) {
+        if (-not $allowInteractiveClosePrompt) {
             throw "ghostty-union.exe is still running (PID: $pids). Close all Ghostty Union windows before updating."
         }
         Write-WarnMsg "ghostty-union.exe is currently running (PID: $pids) and locks files in $InstallDir."
-        $null = Read-Host "Please close all Ghostty Union windows, then press Enter to continue (or Ctrl+C to cancel)"
-        $afterPrompt = @(Get-Process -Name "ghostty-union" -ErrorAction SilentlyContinue)
-        if ($afterPrompt.Count -gt 0) {
-            $pidsAfter = ($afterPrompt | Select-Object -ExpandProperty Id) -join ', '
-            throw "ghostty-union.exe is still running (PID: $pidsAfter)."
-        }
+        $null = Read-Host "Please close all other Ghostty Union windows, then press Enter to continue (or Ctrl+C to cancel)"
     }
 }
 
@@ -336,7 +404,9 @@ if (-not [string]::IsNullOrWhiteSpace($vtPrefixMeta)) {
 if (-not [string]::IsNullOrWhiteSpace($qtVersionMeta)) {
     $installParams["QtVersion"] = $qtVersionMeta
 }
-if ($SkipTests) {
+if ($RunTests -and -not $SkipTests) {
+    $installParams["RunTests"] = $true
+} elseif ($SkipTests) {
     $installParams["SkipTests"] = $true
 }
 
@@ -359,5 +429,36 @@ if (Test-Path -LiteralPath $installedExe) {
 
 if ($Relaunch -and (Test-Path -LiteralPath $installedExe)) {
     Write-Info "Relaunching Ghostty Union..."
-    Start-Process -FilePath $installedExe
+    $relaunchWorkDir = if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE) -and (Test-Path -LiteralPath $env:USERPROFILE)) {
+        $env:USERPROFILE
+    } else {
+        $InstallDir
+    }
+    Start-Process -FilePath $installedExe -WorkingDirectory $relaunchWorkDir
+}
+} catch {
+    $errMsg = $_.Exception.Message
+    Write-Host ""
+    Write-Host "[ghostty-union] ERROR: $errMsg" -ForegroundColor Red
+    if ($_.ScriptStackTrace) {
+        Write-Host $_.ScriptStackTrace -ForegroundColor DarkGray
+    }
+    if ($transcriptStarted) {
+        try { Stop-Transcript | Out-Null } catch {}
+        $transcriptStarted = $false
+        Write-Host "[ghostty-union] Full update log saved to: $logPath" -ForegroundColor Yellow
+    }
+    if ($PauseOnError -and (Test-InteractiveConsole)) {
+        Write-Host ""
+        try {
+            $null = Read-Host "Update failed. Press Enter to close this window"
+        } catch {
+        }
+    }
+    exit 1
+} finally {
+    if ($transcriptStarted) {
+        try { Stop-Transcript | Out-Null } catch {}
+        $transcriptStarted = $false
+    }
 }
