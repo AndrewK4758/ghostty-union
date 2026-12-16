@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPainter>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -151,21 +152,30 @@ WorkspaceSetupDialog::WorkspaceSetupDialog(WorkspaceRegistry *registry, QWidget 
     connect(m_presetList, &QListWidget::currentRowChanged, this, [this](int idx) {
         if (m_updatingUi || !m_registry || idx < 0) return;
         clearDeleteConfirmation();
-        if (const auto p = m_registry->presetById(m_presetList->item(idx)->data(Qt::UserRole).toString())) loadDraftIntoForm(*p);
+        if (const auto p = m_registry->presetById(m_presetList->item(idx)->data(Qt::UserRole).toString())) {
+            m_editingUnsavedDraft = false;
+            loadDraftIntoForm(*p);
+        }
     });
-    connect(newBtn, &QPushButton::clicked, this, [this]() {
+    auto beginUnsavedDraft = [this](const WorkspacePreset &draft) {
         clearDeleteConfirmation();
-        m_presetList->clearSelection();
-        loadDraftIntoForm(makeDefaultWorkspaceDraft());
+        m_editingUnsavedDraft = true;
+        {
+            const QSignalBlocker b(m_presetList);
+            m_presetList->setCurrentRow(-1);
+            m_presetList->clearSelection();
+        }
+        loadDraftIntoForm(draft);
         m_nameEdit->setFocus();
+    };
+    connect(newBtn, &QPushButton::clicked, this, [beginUnsavedDraft]() {
+        beginUnsavedDraft(makeDefaultWorkspaceDraft());
     });
-    connect(capBtn, &QPushButton::clicked, this, [this]() {
-        clearDeleteConfirmation();
+    connect(capBtn, &QPushButton::clicked, this, [this, beginUnsavedDraft]() {
         if (!m_captureProvider) return;
         WorkspacePreset cap = m_captureProvider();
         if (cap.name.trimmed().isEmpty()) cap.name = QStringLiteral("Captured Workspace");
-        loadDraftIntoForm(cap);
-        m_nameEdit->setFocus();
+        beginUnsavedDraft(cap);
     });
     for (const auto &[btn, newWin] : QList<std::pair<QPushButton *, bool>>{{m_launchBtn, false}, {m_launchNewWinBtn, true}}) {
         connect(btn, &QPushButton::clicked, this, [this, newWin]() {
@@ -182,6 +192,7 @@ WorkspaceSetupDialog::WorkspaceSetupDialog(WorkspaceRegistry *registry, QWidget 
         QString err;
         if (!m_registry->deletePreset(m_pendingDeleteId, &err)) { m_errorLabel->setText(err); m_errorLabel->show(); return; }
         clearDeleteConfirmation();
+        m_editingUnsavedDraft = false;
         refreshPresetList();
     });
     connect(addTabBtn, &QPushButton::clicked, this, [this]() {
@@ -214,7 +225,9 @@ WorkspaceSetupDialog::WorkspaceSetupDialog(WorkspaceRegistry *registry, QWidget 
     connect(closeBtn, &QPushButton::clicked, this, &WorkspaceSetupDialog::dismiss);
     connect(cmdBtn, &QPushButton::clicked, this, [this]() { dismiss(); Q_EMIT manageCommandsRequested(); });
     if (m_registry) {
-        connect(m_registry, &WorkspaceRegistry::documentChanged, this, [this]() { if (isVisible()) refreshPresetList(m_draft.id); });
+        connect(m_registry, &WorkspaceRegistry::documentChanged, this, [this]() {
+            if (isVisible()) refreshPresetList(m_draft.id, m_editingUnsavedDraft);
+        });
     }
 }
 
@@ -223,15 +236,16 @@ void WorkspaceSetupDialog::setCaptureProvider(std::function<WorkspacePreset()> p
 void WorkspaceSetupDialog::open(const GhosttyUnionShell::ShellCatalog &catalog,
                                 const std::optional<WorkspacePreset> &initialDraft) {
     m_catalog = catalog;
-    m_updatingUi = true;
-    m_paneProfileCombo->clear();
-    m_paneProfileCombo->addItem(QStringLiteral("(Default Shell)"), QString());
-    for (const auto &prof : m_catalog.visibleProfiles) m_paneProfileCombo->addItem(prof.displayName, prof.id);
-    m_updatingUi = false;
     clearDeleteConfirmation();
     m_errorLabel->hide();
-    refreshPresetList();
-    if (initialDraft.has_value()) loadDraftIntoForm(*initialDraft);
+    if (initialDraft.has_value()) {
+        m_editingUnsavedDraft = true;
+        refreshPresetList({}, true);
+        loadDraftIntoForm(*initialDraft);
+    } else {
+        m_editingUnsavedDraft = false;
+        refreshPresetList();
+    }
     show();
     raise();
     m_nameEdit->setFocus();
@@ -245,8 +259,9 @@ void WorkspaceSetupDialog::keyPressEvent(QKeyEvent *event) {
     QWidget::keyPressEvent(event);
 }
 
-void WorkspaceSetupDialog::refreshPresetList(const QString &selectId) {
+void WorkspaceSetupDialog::refreshPresetList(const QString &selectId, bool preserveDraft) {
     m_updatingUi = true;
+    const QSignalBlocker listBlocker(m_presetList);
     m_presetList->clear();
     const QList<WorkspacePreset> presets = m_registry ? m_registry->presets() : QList<WorkspacePreset>{};
     int targetRow = -1;
@@ -257,16 +272,17 @@ void WorkspaceSetupDialog::refreshPresetList(const QString &selectId) {
         if (!selectId.isEmpty() && presets[i].id.compare(selectId, Qt::CaseInsensitive) == 0) targetRow = i;
     }
     m_emptyHintLabel->setVisible(presets.isEmpty());
-    auto setEditActionsEnabled = [this](bool en) {
-        m_launchBtn->setEnabled(en);
-        m_launchNewWinBtn->setEnabled(en);
-        m_deleteBtn->setEnabled(en);
-    };
+    if (preserveDraft) {
+        m_presetList->setCurrentRow(-1);
+        m_presetList->clearSelection();
+        m_updatingUi = false;
+        return;
+    }
     const bool hasSaved = !presets.isEmpty();
-    setEditActionsEnabled(hasSaved);
     const int r = hasSaved ? ((targetRow >= 0) ? targetRow : 0) : -1;
-    if (r >= 0) m_presetList->setCurrentRow(r);
+    m_presetList->setCurrentRow(r);
     m_updatingUi = false;
+    if (!hasSaved) m_editingUnsavedDraft = true;
     loadDraftIntoForm(r >= 0 ? presets[r] : makeDefaultWorkspaceDraft());
 }
 
@@ -325,8 +341,7 @@ void WorkspaceSetupDialog::refreshPaneControls() {
     if (pi < panes.size()) {
         m_paneLabelEdit->setText(panes[pi]->label);
         m_paneCwdEdit->setText(panes[pi]->cwd);
-        const int profIdx = m_paneProfileCombo->findData(panes[pi]->shellProfileId);
-        m_paneProfileCombo->setCurrentIndex(profIdx >= 0 ? profIdx : 0);
+        populateWorkspacePaneProfileCombo(m_paneProfileCombo, m_catalog, *panes[pi]);
     }
     m_updatingUi = false;
 }
@@ -342,7 +357,16 @@ void WorkspaceSetupDialog::syncFormToDraft() {
     if (pi < panes.size()) {
         panes[pi]->label = m_paneLabelEdit->text().trimmed();
         panes[pi]->cwd = m_paneCwdEdit->text().trimmed();
-        panes[pi]->shellProfileId = m_paneProfileCombo->currentData().toString();
+        const QString selectedProf = m_paneProfileCombo->currentData().toString();
+        if (selectedProf != QLatin1String("__adhoc__")) {
+            const bool profileChanged = (panes[pi]->shellProfileId != selectedProf) ||
+                                        (selectedProf.isEmpty() && !panes[pi]->shellProgram.isEmpty());
+            panes[pi]->shellProfileId = selectedProf;
+            if (profileChanged) {
+                panes[pi]->shellProgram.clear();
+                panes[pi]->shellArgs.clear();
+            }
+        }
     }
 }
 
@@ -368,5 +392,6 @@ void WorkspaceSetupDialog::saveCurrentDraft() {
         m_errorLabel->show();
         return;
     }
+    m_editingUnsavedDraft = false;
     refreshPresetList(m_draft.id);
 }

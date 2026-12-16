@@ -21,6 +21,7 @@ struct TrackedRowMatch {
 class CommandTracker final {
 public:
     static constexpr int kMaxTrackedCommandRows = 256;
+    static constexpr int kMaxRepeatEntries = 512;
     static constexpr int kRepeatSuggestThreshold = 3;
 
     CommandTracker() = default;
@@ -50,6 +51,7 @@ public:
     }
 
     [[nodiscard]] int trackedRowCount() const { return static_cast<int>(m_trackedRows.size()); }
+    [[nodiscard]] int repeatEntryCount() const { return static_cast<int>(m_repeatCounts.size()); }
     [[nodiscard]] int repeatCountFor(const QString &normalizedCommand) const {
         return m_repeatCounts.value(normalizedCommand, 0);
     }
@@ -64,8 +66,11 @@ private:
 
     std::deque<TrackedEntry> m_trackedRows;
     GhosttyTrackedGridRef m_pendingInputRef = nullptr;
+    bool m_hasContinuationPrompt = false;
     QHash<QString, int> m_repeatCounts;
+    std::deque<QString> m_repeatOrder;
     QSet<QString> m_dismissedCommands;
+    std::deque<QString> m_dismissedOrder;
     std::optional<bool> m_echoOffOverrideForTesting;
 };
 

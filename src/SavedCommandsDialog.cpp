@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPainter>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 using namespace GhosttyUnionWorkspace;
@@ -65,7 +66,6 @@ SavedCommandsDialog::SavedCommandsDialog(WorkspaceRegistry *registry, QWidget *p
     auto *body = new QHBoxLayout();
     body->setSpacing(14);
 
-    // Left column: command list + reorder/delete.
     auto *leftCol = new QVBoxLayout();
     m_commandList = new QListWidget(card);
     m_commandList->setObjectName(QStringLiteral("savedCommandsList"));
@@ -85,7 +85,6 @@ SavedCommandsDialog::SavedCommandsDialog(WorkspaceRegistry *registry, QWidget *p
     leftCol->addWidget(m_commandList, 1);
     leftCol->addLayout(listBtns);
 
-    // Right column: command editor form.
     auto *rightCol = new QVBoxLayout();
     auto *form = new QGridLayout();
     form->setHorizontalSpacing(8);
@@ -156,13 +155,19 @@ SavedCommandsDialog::SavedCommandsDialog(WorkspaceRegistry *registry, QWidget *p
         const QString id = m_commandList->item(idx)->data(Qt::UserRole).toString();
         for (const auto &c : m_registry->commands()) {
             if (c.id == id) {
+                m_creatingNew = false;
                 loadCommandIntoForm(c);
                 return;
             }
         }
     });
     connect(newBtn, &QPushButton::clicked, this, [this]() {
-        m_commandList->clearSelection();
+        m_creatingNew = true;
+        {
+            const QSignalBlocker b(m_commandList);
+            m_commandList->setCurrentRow(-1);
+            m_commandList->clearSelection();
+        }
         loadCommandIntoForm(SavedCommand{});
         m_commandEdit->setFocus();
     });
@@ -175,12 +180,13 @@ SavedCommandsDialog::SavedCommandsDialog(WorkspaceRegistry *registry, QWidget *p
     connect(closeBtn, &QPushButton::clicked, this, &SavedCommandsDialog::dismiss);
     if (m_registry) {
         connect(m_registry, &WorkspaceRegistry::documentChanged, this, [this]() {
-            if (isVisible()) refreshLists(m_editingId);
+            if (isVisible()) refreshLists(m_editingId, m_creatingNew);
         });
     }
 }
 
 void SavedCommandsDialog::open() {
+    m_creatingNew = false;
     m_errorLabel->hide();
     refreshLists();
     show();
@@ -207,13 +213,19 @@ void SavedCommandsDialog::keyPressEvent(QKeyEvent *event) {
     QWidget::keyPressEvent(event);
 }
 
-void SavedCommandsDialog::refreshLists(const QString &selectId) {
+void SavedCommandsDialog::refreshLists(const QString &selectId, bool preserveDraft) {
     m_updatingUi = true;
+    const QSignalBlocker listBlocker(m_commandList);
+    const QString prevPresetId = m_presetCombo->currentData().toString();
     m_presetCombo->clear();
     if (m_registry) {
         for (const auto &p : m_registry->presets()) {
             m_presetCombo->addItem(p.name, p.id);
         }
+    }
+    if (preserveDraft) {
+        const int prevIdx = m_presetCombo->findData(prevPresetId);
+        if (prevIdx >= 0) m_presetCombo->setCurrentIndex(prevIdx);
     }
     m_commandList->clear();
     const QList<SavedCommand> cmds = m_registry ? m_registry->commands() : QList<SavedCommand>{};
@@ -230,10 +242,17 @@ void SavedCommandsDialog::refreshLists(const QString &selectId) {
             targetRow = i;
         }
     }
+    if (preserveDraft) {
+        m_commandList->setCurrentRow(-1);
+        m_commandList->clearSelection();
+        m_upBtn->setEnabled(false);
+        m_downBtn->setEnabled(false);
+        m_deleteBtn->setEnabled(false);
+        m_updatingUi = false;
+        updateScopeControls();
+        return;
+    }
     const bool hasAny = !cmds.isEmpty();
-    m_upBtn->setEnabled(hasAny);
-    m_downBtn->setEnabled(hasAny);
-    m_deleteBtn->setEnabled(hasAny);
     if (hasAny && targetRow >= 0) {
         m_commandList->setCurrentRow(targetRow);
         m_updatingUi = false;
@@ -243,8 +262,12 @@ void SavedCommandsDialog::refreshLists(const QString &selectId) {
         m_updatingUi = false;
         loadCommandIntoForm(cmds[0]);
     } else {
+        m_commandList->setCurrentRow(-1);
         m_updatingUi = false;
-        if (!hasAny) loadCommandIntoForm(SavedCommand{});
+        if (!hasAny) {
+            m_creatingNew = true;
+            loadCommandIntoForm(SavedCommand{});
+        }
     }
     updateScopeControls();
 }
@@ -259,6 +282,10 @@ void SavedCommandsDialog::loadCommandIntoForm(const SavedCommand &cmd) {
     const int presetIdx = m_presetCombo->findData(cmd.presetId);
     if (presetIdx >= 0) m_presetCombo->setCurrentIndex(presetIdx);
     m_paneLabelEdit->setText(cmd.paneLabel);
+    const bool hasPersisted = !m_editingId.isEmpty();
+    m_upBtn->setEnabled(hasPersisted);
+    m_downBtn->setEnabled(hasPersisted);
+    m_deleteBtn->setEnabled(hasPersisted);
     m_errorLabel->hide();
     m_updatingUi = false;
     updateScopeControls();
@@ -299,13 +326,14 @@ void SavedCommandsDialog::saveCommand() {
         m_errorLabel->show();
         return;
     }
+    m_creatingNew = false;
     m_editingId = cmd.id;
     m_errorLabel->hide();
     refreshLists(m_editingId);
 }
 
 void SavedCommandsDialog::moveSelected(int delta) {
-    if (!m_registry) return;
+    if (!m_registry || m_editingId.isEmpty()) return;
     const int row = m_commandList->currentRow();
     const QList<SavedCommand> cmds = m_registry->commands();
     const int target = row + delta;
@@ -325,16 +353,14 @@ void SavedCommandsDialog::moveSelected(int delta) {
 }
 
 void SavedCommandsDialog::deleteSelected() {
-    if (!m_registry) return;
-    const int row = m_commandList->currentRow();
-    if (row < 0) return;
-    const QString id = m_commandList->item(row)->data(Qt::UserRole).toString();
+    if (!m_registry || m_editingId.isEmpty()) return;
     QString err;
-    if (!m_registry->deleteCommand(id, &err)) {
+    if (!m_registry->deleteCommand(m_editingId, &err)) {
         m_errorLabel->setText(err);
         m_errorLabel->show();
         return;
     }
+    m_creatingNew = false;
     m_editingId.clear();
     refreshLists();
 }

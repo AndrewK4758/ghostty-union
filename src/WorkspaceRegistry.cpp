@@ -154,7 +154,9 @@ bool WorkspaceRegistry::applyMutation(
             return true;
         },
         m_filePath,
-        /*allowReplaceCorrupt=*/m_corruptOnDisk);
+        /*allowReplaceCorrupt=*/m_corruptOnDisk,
+        m_document.revision,
+        m_reloadEpoch + 1);
 
     if (!saveRes.ok) {
         if (errorOut) *errorOut = saveRes.diagnostic;

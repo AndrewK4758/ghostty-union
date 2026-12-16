@@ -35,6 +35,7 @@ public:
     void syncGeometry();
     void updateHoverRow(std::optional<GhosttyUnionWorkspace::TrackedRowMatch> match,
                         bool suppressOverlay);
+    void hideRowSaveButton();
     void showSuggestion(const QString &normalizedCommand);
     void hideSuggestion();
     void openEasyCommandsMenu();

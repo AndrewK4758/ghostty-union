@@ -175,8 +175,12 @@ void PaneCommandOverlay::syncGeometry() {
         const int btnW = m_rowSaveButton->sizeHint().width();
         const int rowY = padY + static_cast<int>(m_hoveredMatch->viewportRow) * cellH;
         const int clampedY = std::clamp(rowY, 2, std::max(2, h - m_rowSaveButton->height() - 2));
+        int btnX = std::max(4, w - kScrollbarHitWidth - btnW - 8);
+        if (m_easyCommandsButton->isVisible() && clampedY < 4 + kEasyButtonHeight + 2) {
+            btnX = std::max(4, m_easyCommandsButton->x() - btnW - 6);
+        }
         m_rowSaveButton->resize(btnW, m_rowSaveButton->height());
-        m_rowSaveButton->move(std::max(4, w - kScrollbarHitWidth - btnW - 8), clampedY);
+        m_rowSaveButton->move(btnX, clampedY);
         m_rowSaveButton->raise();
     }
 
@@ -196,12 +200,16 @@ void PaneCommandOverlay::syncGeometry() {
     }
 }
 
+void PaneCommandOverlay::hideRowSaveButton() {
+    m_hoveredMatch.reset();
+    m_rowSaveButton->hide();
+}
+
 void PaneCommandOverlay::updateHoverRow(std::optional<GhosttyUnionWorkspace::TrackedRowMatch> match,
                                         bool suppressOverlay) {
     if (suppressOverlay || !match.has_value() || !m_terminal ||
         m_terminal->width() < kMinPaneWidthForButton) {
-        m_hoveredMatch.reset();
-        m_rowSaveButton->hide();
+        hideRowSaveButton();
         return;
     }
     m_hoveredMatch = std::move(match);

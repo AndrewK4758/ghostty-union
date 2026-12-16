@@ -2595,6 +2595,21 @@ void TerminalWidget::updateRenderState(bool forceAllDirty) {
     m_cursor = GHOSTTY_INIT_SIZED(GhosttyRenderStateCursor);
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR, &m_cursor);
 
+    if (m_commandOverlay) {
+        GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+        bool mouseTracking = false;
+        const bool isPrimary =
+            ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS &&
+            screen == GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+        ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &mouseTracking);
+        if (!isPrimary || mouseTracking) {
+            m_commandOverlay->hideRowSaveButton();
+        }
+        if (m_commandOverlay->suggestionToast() && m_commandOverlay->suggestionToast()->isVisible()) {
+            m_commandOverlay->syncGeometry();
+        }
+    }
+
     m_colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_COLORS, &m_colors);
 

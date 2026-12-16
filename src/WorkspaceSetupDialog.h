@@ -44,7 +44,7 @@ protected:
     void keyPressEvent(QKeyEvent *event) override;
 
 private:
-    void refreshPresetList(const QString &selectId = {});
+    void refreshPresetList(const QString &selectId = {}, bool preserveDraft = false);
     void loadDraftIntoForm(const GhosttyUnionWorkspace::WorkspacePreset &preset);
     void syncFormToDraft();
     void refreshTabControls();
@@ -60,6 +60,7 @@ private:
     GhosttyUnionShell::ShellCatalog m_catalog;
     GhosttyUnionWorkspace::WorkspacePreset m_draft;
     bool m_updatingUi = false;
+    bool m_editingUnsavedDraft = false;
     QString m_pendingDeleteId;
 
     QListWidget *m_presetList = nullptr;

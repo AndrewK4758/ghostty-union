@@ -4724,7 +4724,7 @@ bool MainWindow::appendWorkspacePresetTabs(const GhosttyUnionWorkspace::Workspac
                                              &fallbacks);
             wirePaneSignals(pane);
             const int idx = m_tabs->addTab(pane, pane->title());
-            m_tabs->setTabToolTip(idx, pane->title());
+            m_tabs->setTabToolTip(idx, Qt::convertFromPlainText(pane->title()));
             ++addedCount;
         }
     }

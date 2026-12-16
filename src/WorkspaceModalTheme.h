@@ -1,9 +1,11 @@
 #pragma once
 
+#include "ShellProfile.h"
 #include "Theme.h"
 #include "WorkspaceModel.h"
 
 #include <QComboBox>
+#include <QFileInfo>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QString>
@@ -11,6 +13,30 @@
 #include <QWidget>
 
 namespace GhosttyUnionWorkspace {
+
+inline void populateWorkspacePaneProfileCombo(QComboBox *combo,
+                                              const GhosttyUnionShell::ShellCatalog &catalog,
+                                              const WorkspacePaneSpec &pane) {
+    combo->clear();
+    combo->addItem(QStringLiteral("(Default Shell)"), QString());
+    for (const auto &prof : catalog.visibleProfiles) {
+        combo->addItem(prof.displayName, prof.id);
+    }
+    if (!pane.shellProfileId.isEmpty()) {
+        int idx = combo->findData(pane.shellProfileId);
+        if (idx < 0) {
+            combo->addItem(QStringLiteral("Unavailable (%1)").arg(pane.shellProfileId), pane.shellProfileId);
+            idx = combo->count() - 1;
+        }
+        combo->setCurrentIndex(idx);
+    } else if (!pane.shellProgram.isEmpty()) {
+        combo->addItem(QStringLiteral("Custom (%1)").arg(QFileInfo(pane.shellProgram).fileName()),
+                       QStringLiteral("__adhoc__"));
+        combo->setCurrentIndex(combo->count() - 1);
+    } else {
+        combo->setCurrentIndex(0);
+    }
+}
 
 inline WorkspacePreset makeDefaultWorkspaceDraft() {
     WorkspacePreset p{QUuid::createUuid().toString(QUuid::WithoutBraces), QStringLiteral("New Workspace"), 0, {}};

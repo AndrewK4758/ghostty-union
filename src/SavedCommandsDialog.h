@@ -36,7 +36,7 @@ protected:
     void keyPressEvent(QKeyEvent *event) override;
 
 private:
-    void refreshLists(const QString &selectId = {});
+    void refreshLists(const QString &selectId = {}, bool preserveDraft = false);
     void loadCommandIntoForm(const GhosttyUnionWorkspace::SavedCommand &cmd);
     void updateScopeControls();
     void validateLiveInput();
@@ -47,6 +47,7 @@ private:
     QPointer<GhosttyUnionWorkspace::WorkspaceRegistry> m_registry;
     QString m_editingId;
     bool m_updatingUi = false;
+    bool m_creatingNew = false;
 
     QListWidget *m_commandList = nullptr;
     QLineEdit *m_commandEdit = nullptr;

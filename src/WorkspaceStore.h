@@ -26,7 +26,9 @@ inline constexpr int kCurrentWorkspacesVersion = 1;
 [[nodiscard]] WorkspaceSaveResult mutateDocumentLocked(
     const std::function<bool(WorkspaceDocument &, QString &)> &mutator,
     const QString &filePath = {},
-    bool allowReplaceCorrupt = false);
+    bool allowReplaceCorrupt = false,
+    std::optional<uint64_t> expectedRevision = std::nullopt,
+    uint64_t epoch = 0);
 
 [[nodiscard]] WorkspacePreset capturePresetFromSession(
     const QString &id,

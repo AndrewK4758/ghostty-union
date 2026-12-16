@@ -4,16 +4,15 @@
 #include "ShellIntegrationScripts.h"
 #include "ShellLauncher.h"
 #include "TerminalWidget.h"
+#include "TestStderrCapture.h"
 #include "WorkspaceRegistry.h"
 
-#include <QDir>
-#include <QFile>
-#include <QKeyEvent>
-#include <QSignalSpy>
-#include <QTemporaryDir>
+#include <QtCore>
+#include <QtGui>
 #include <QtTest/QtTest>
 
 using namespace GhosttyUnionWorkspace;
+using GhosttyUnionTest::StderrCapture;
 
 namespace {
 
@@ -24,9 +23,7 @@ void feedBareCommand(TerminalWidget &term, const QByteArray &cmd, const QByteArr
 std::optional<TrackedRowMatch> findAnyTrackedRow(CommandTracker *tracker, int maxRows = 60) {
     if (!tracker) return std::nullopt;
     for (uint16_t r = 0; r < static_cast<uint16_t>(maxRows); ++r) {
-        if (auto m = tracker->trackedCommandAtViewportRow(r); m.has_value()) {
-            return m;
-        }
+        if (auto m = tracker->trackedCommandAtViewportRow(r); m.has_value()) return m;
     }
     return std::nullopt;
 }
@@ -41,9 +38,9 @@ private Q_SLOTS:
     void testBottomRowScrollPushAndScrolledUpViewportTracking();
     void testNonOsc133ShellProducesZeroTrackedRows();
     void testRepeatThreeTimesSuggestsAndRespectsDismissAndAlreadySaved();
-    void testEchoOffAltScreenLeadingSpaceSecretsAndSpoofFailClosed();
+    void testEchoOffAltScreenLeadingSpaceSecretsContinuationAndBounds();
     void testInsertSavedCommandBracketedPlainAltScreenAndInvalid();
-    void testShellIntegrationOptOutAndRestoredCwdDiagnostic();
+    void testShellIntegrationOptOutScriptsAndRestoredCwdDiagnostic();
 };
 
 void CommandTrackerTest::testBareOsc133AfterCrLfCapturesInputRowAndTracksReflowAndReset() {
@@ -60,20 +57,17 @@ void CommandTrackerTest::testBareOsc133AfterCrLfCapturesInputRowAndTracksReflowA
     QCOMPARE(tracker->trackedRowCount(), 1);
     QCOMPARE(tracker->repeatCountFor(QStringLiteral("cargo build --release")), 1);
 
-    // Command row must be row 0 (input row), NOT row 1 (post-CRLF output row).
     const auto row0 = tracker->trackedCommandAtViewportRow(0);
     QVERIFY(row0.has_value());
     QCOMPARE(row0->normalizedCommand, QStringLiteral("cargo build --release"));
     QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value());
 
-    // Resize triggers reflow; tracked ref still resolves inside viewport.
     term.resize(420, 360);
     QCoreApplication::processEvents();
     const auto afterResize = findAnyTrackedRow(tracker);
     QVERIFY(afterResize.has_value());
     QCOMPARE(afterResize->normalizedCommand, QStringLiteral("cargo build --release"));
 
-    // Full terminal reset (RIS) frees all tracked row refs.
     term.feedVtBytes("\x1b" "c");
     QCOMPARE(tracker->trackedRowCount(), 0);
     QVERIFY(!findAnyTrackedRow(tracker).has_value());
@@ -85,7 +79,6 @@ void CommandTrackerTest::testBottomRowScrollPushAndScrolledUpViewportTracking() 
     CommandTracker *tracker = term.commandTracker();
     QVERIFY(tracker != nullptr);
 
-    // Fill active screen so the prompt sits on the bottom row and CRLF pushes it upward.
     QByteArray filler;
     for (int i = 0; i < 40; ++i) filler.append("line\r\n");
     term.feedVtBytes(filler);
@@ -95,7 +88,6 @@ void CommandTrackerTest::testBottomRowScrollPushAndScrolledUpViewportTracking() 
     QVERIFY(bottomMatch.has_value());
     QCOMPARE(bottomMatch->normalizedCommand, QStringLiteral("just check-all"));
 
-    // Scrolled-up viewport while new bare OSC 133;C arrives still extracts via active->screen coords.
     term.executeTerminalAction(GhosttyUnionKeybinds::ActionId::ScrollPageUp);
     feedBareCommand(term, "git diff --cached", "diff\r\n");
     QCOMPARE(tracker->trackedRowCount(), 2);
@@ -135,12 +127,10 @@ void CommandTrackerTest::testRepeatThreeTimesSuggestsAndRespectsDismissAndAlread
     CommandTracker *tracker = term.commandTracker();
     QSignalSpy suggestSpy(&term, &TerminalWidget::commandSuggestionRequested);
 
-    // Already saved command executes 4 times -> never suggests.
     for (int i = 0; i < 4; ++i) feedBareCommand(term, "git status");
     QCOMPARE(tracker->repeatCountFor(QStringLiteral("git status")), 4);
     QCOMPARE(suggestSpy.count(), 0);
 
-    // Trailing whitespace normalizes identically across 3 runs.
     feedBareCommand(term, "pytest -q");
     feedBareCommand(term, "pytest -q  ");
     QCOMPARE(tracker->repeatCountFor(QStringLiteral("pytest -q")), 2);
@@ -150,14 +140,13 @@ void CommandTrackerTest::testRepeatThreeTimesSuggestsAndRespectsDismissAndAlread
     QCOMPARE(suggestSpy.count(), 1);
     QCOMPARE(suggestSpy.at(0).at(0).toString(), QStringLiteral("pytest -q"));
 
-    // Dismiss suppresses future triggers for the pane session.
     tracker->dismissSuggestion(QStringLiteral("make lint"));
     for (int i = 0; i < 4; ++i) feedBareCommand(term, "make lint");
     QCOMPARE(suggestSpy.count(), 1);
     QCOMPARE(tracker->repeatCountFor(QStringLiteral("make lint")), 4);
 }
 
-void CommandTrackerTest::testEchoOffAltScreenLeadingSpaceSecretsAndSpoofFailClosed() {
+void CommandTrackerTest::testEchoOffAltScreenLeadingSpaceSecretsContinuationAndBounds() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     WorkspaceRegistry reg(dir.filePath(QStringLiteral("workspaces.json")));
@@ -166,39 +155,46 @@ void CommandTrackerTest::testEchoOffAltScreenLeadingSpaceSecretsAndSpoofFailClos
     term.setWorkspaceRegistry(&reg);
     CommandTracker *tracker = term.commandTracker();
 
-    // Echo-off canonical rejects 3 runs completely.
-    tracker->setEchoOffOverrideForTesting(true);
-    for (int i = 0; i < 3; ++i) feedBareCommand(term, "my-sudo-password");
+    QString captureLog;
+    {
+        StderrCapture cap;
+        tracker->setEchoOffOverrideForTesting(true);
+        for (int i = 0; i < 3; ++i) feedBareCommand(term, "my-sudo-password");
+        tracker->setEchoOffOverrideForTesting(false);
+
+        term.feedVtBytes("\x1b[?1049h");
+        for (int i = 0; i < 3; ++i) term.feedVtBytes("\x1b]133;A\x07$ \x1b]133;B\x07vim-cmd\r\n\x1b]133;C\x07ok\r\n");
+        term.feedVtBytes("\x1b[?1049l");
+
+        for (int i = 0; i < 3; ++i) {
+            feedBareCommand(term, " secret-private-cmd");
+            feedBareCommand(term, "export API_TOKEN=SuperSecret123");
+            feedBareCommand(term, "curl -u admin:mysecret https://example.test");
+            feedBareCommand(term, "gh auth login --with-token ghp_1234567890abcdef");
+            feedBareCommand(term, "export OPENAI=sk-test9876543210");
+        }
+
+        // Secondary PS2 continuation prompt must fail closed and drop multi-line input.
+        term.feedVtBytes("\x1b]133;A\x07$ \x1b]133;B\x07 SECRET=foo \\\r\n"
+                         "\x1b]133;P;k=s\x07> \x1b]133;B\x07" "echo safe\r\n"
+                         "\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07");
+
+        const QByteArray huge(kMaxCapturedCommandBytes + 32, 'z');
+        term.feedVtBytes("\x1b]133;C;cmdline_url=" + huge + "\x07");
+        term.feedVtBytes("\x1b]133;C;cmdline_url=echo%20%1b%5b31m\x07");
+        term.feedVtBytes("\x1b]133;C;cmdline_url=echo%0arm%20-rf\x07");
+        captureLog = cap.take();
+    }
     QCOMPARE(tracker->trackedRowCount(), 0);
     QCOMPARE(tracker->repeatCountFor(QStringLiteral("my-sudo-password")), 0);
-    tracker->setEchoOffOverrideForTesting(false);
-
-    // Alternate screen rejects 3 runs completely.
-    term.feedVtBytes("\x1b[?1049h");
-    for (int i = 0; i < 3; ++i) {
-        term.feedVtBytes("\x1b]133;A\x07$ \x1b]133;B\x07vim-cmd\r\n\x1b]133;C\x07ok\r\n");
-    }
-    term.feedVtBytes("\x1b[?1049l");
-    QCOMPARE(tracker->trackedRowCount(), 0);
-
-    // Leading-space private command rejected pre-trim.
-    for (int i = 0; i < 3; ++i) feedBareCommand(term, " secret-private-cmd");
-    QCOMPARE(tracker->trackedRowCount(), 0);
     QCOMPARE(tracker->repeatCountFor(QStringLiteral("secret-private-cmd")), 0);
-
-    // Inline visible secrets rejected.
-    for (int i = 0; i < 3; ++i) {
-        feedBareCommand(term, "export API_TOKEN=supersecret123");
-        feedBareCommand(term, "curl -u admin:hunter2 https://example.test");
-        feedBareCommand(term, "https://user:pass@db.internal");
+    QCOMPARE(tracker->repeatCountFor(QStringLiteral("echo safe")), 0);
+    QVERIFY(captureLog.contains(QStringLiteral("event_name=workspace.capture.decision")));
+    QVERIFY(captureLog.contains(QStringLiteral("branch_taken=rejected_control_or_size")));
+    for (const char *secret : {"ghp_", "SuperSecret", "mysecret", "sk-test", "my-sudo-password", "SECRET=foo"}) {
+        QVERIFY2(!captureLog.contains(QLatin1String(secret)), secret);
     }
-    QCOMPARE(tracker->trackedRowCount(), 0);
 
-    // Oversized / control-char OSC 133;C payload and raw keystrokes without OSC 133 fail closed.
-    const QByteArray huge(kMaxCapturedCommandBytes + 32, 'z');
-    term.feedVtBytes("\x1b]133;C;cmdline_url=" + huge + "\x07");
-    term.feedVtBytes("\x1b]133;C;cmdline_url=echo%20%1b%5b31m\x07");
-    term.feedVtBytes("\x1b]133;C;cmdline_url=echo%0arm%20-rf\x07");
     QByteArray ptyOut;
     term.setPtyOutputSpyForTesting([&](const QByteArray &b) { ptyOut.append(b); });
     QKeyEvent keyA(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
@@ -207,65 +203,126 @@ void CommandTrackerTest::testEchoOffAltScreenLeadingSpaceSecretsAndSpoofFailClos
     QCoreApplication::sendEvent(&term, &keyRet);
     QVERIFY(!ptyOut.isEmpty());
     QCOMPARE(tracker->trackedRowCount(), 0);
+
+    // Bounded repeat-count map against untrusted VT flooding (600 unique commands <= 512 entries).
+    for (int i = 0; i < 600; ++i) {
+        term.feedVtBytes("\x1b]133;C;cmdline_url=cmd_" + QByteArray::number(i) + "\x07\x1b]133;D;0\x07");
+    }
+    QVERIFY(tracker->repeatEntryCount() <= CommandTracker::kMaxRepeatEntries);
+    QCOMPARE(tracker->repeatEntryCount(), CommandTracker::kMaxRepeatEntries);
 }
 
 void CommandTrackerTest::testInsertSavedCommandBracketedPlainAltScreenAndInvalid() {
     TerminalWidget term(QDir::tempPath(), nullptr, /*startShell=*/false);
     term.resize(640, 360);
 
-    // Inactive PTY & no output spy fails closed with zero writes.
     QString reason;
-    QVERIFY(!term.insertSavedCommand(QStringLiteral("git status"), &reason));
-    QVERIFY(!reason.isEmpty());
+    QString blockLog;
+    {
+        StderrCapture cap;
+        QVERIFY(!term.insertSavedCommand(QStringLiteral("git status"), &reason));
+        QVERIFY(!reason.isEmpty());
+        blockLog = cap.take();
+    }
+    QVERIFY(blockLog.contains(QStringLiteral("event_name=workspace.command.insert_blocked")));
 
     QByteArray captured;
     term.setPtyOutputSpyForTesting([&](const QByteArray &b) { captured.append(b); });
 
-    // Bracketed paste mode 2004 enabled -> framed with 200~..201~ and NO CR/LF.
     term.feedVtBytes("\x1b[?2004h");
     QVERIFY(term.insertSavedCommand(QStringLiteral("cargo run --bin api"), &reason));
     QCOMPARE(captured, QByteArray("\x1b[200~cargo run --bin api\x1b[201~"));
     QVERIFY(!captured.contains('\r') && !captured.contains('\n'));
 
-    // Bracketed paste disabled -> plain bytes, NO CR/LF.
     captured.clear();
     term.feedVtBytes("\x1b[?2004l");
     QVERIFY(term.insertSavedCommand(QStringLiteral("git log --oneline -n 10"), &reason));
     QCOMPARE(captured, QByteArray("git log --oneline -n 10"));
 
-    // Control characters rejected with zero bytes written.
     captured.clear();
     QVERIFY(!term.insertSavedCommand(QStringLiteral("echo hi\nrm -rf /"), &reason));
     QVERIFY(captured.isEmpty());
     QVERIFY(!term.insertSavedCommand(QStringLiteral("echo \x1b[201~bad"), &reason));
     QVERIFY(captured.isEmpty());
 
-    // Alternate screen blocks completely with zero bytes written.
     term.feedVtBytes("\x1b[?1049h");
-    QVERIFY(!term.insertSavedCommand(QStringLiteral("git status"), &reason));
+    {
+        StderrCapture cap;
+        QVERIFY(!term.insertSavedCommand(QStringLiteral("git status"), &reason));
+        blockLog = cap.take();
+    }
     QVERIFY(captured.isEmpty());
+    QVERIFY(blockLog.contains(QStringLiteral("event_name=workspace.command.insert_blocked")));
     QVERIFY(reason.contains(QStringLiteral("full-screen"), Qt::CaseInsensitive) ||
             reason.contains(QStringLiteral("alternate"), Qt::CaseInsensitive));
 }
 
-void CommandTrackerTest::testShellIntegrationOptOutAndRestoredCwdDiagnostic() {
+void CommandTrackerTest::testShellIntegrationOptOutScriptsAndRestoredCwdDiagnostic() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     qputenv("GHOSTTY_UNION_HISTORY_DIR", dir.path().toUtf8());
 
-    // 1) Wrapper scripts preserve history isolation, real Ghostty sentinels, and zero DEBUG traps.
     const QByteArray zshScript = GhosttyUnionHistory::zshEnvWrapperScript();
     const QByteArray bashScript = GhosttyUnionHistory::bashRcWrapperScript();
-    QVERIFY(zshScript.contains("GHOSTTY_UNION_PANE_HISTFILE"));
-    QVERIFY(zshScript.contains("GHOSTTY_UNION_NO_OSC133"));
-    QVERIFY(zshScript.contains("GHOSTTY_ZSH_ZDOTDIR"));
-    QVERIFY(zshScript.contains("_ghostty_state"));
-    QVERIFY(bashScript.contains("GHOSTTY_UNION_PANE_HISTFILE"));
-    QVERIFY(bashScript.contains("GHOSTTY_UNION_NO_OSC133"));
-    QVERIFY(bashScript.contains("_ghostty_executing"));
+    QVERIFY(zshScript.contains("GHOSTTY_UNION_PANE_HISTFILE") && zshScript.contains("GHOSTTY_UNION_NO_OSC133"));
+    QVERIFY(zshScript.contains("GHOSTTY_ZSH_ZDOTDIR") && zshScript.contains("_ghostty_state"));
+    QVERIFY(zshScript.contains("PS1=\"${PS1}\"$'%{\\e]133;B\\a%}'"));
+    QVERIFY(bashScript.contains("GHOSTTY_UNION_PANE_HISTFILE") && bashScript.contains("GHOSTTY_UNION_NO_OSC133"));
+    QVERIFY(bashScript.contains("_ghostty_executing") && bashScript.contains("local _gu_rc=$?"));
     QVERIFY(!bashScript.contains("trap ") || !bashScript.contains("DEBUG"));
 
-    // 2) ShellLauncher suppresses packaged Ghostty Zsh integration when disableOsc133Integration is true.
+#ifndef Q_OS_WIN
+    if (const QString zshExe = QStandardPaths::findExecutable(QStringLiteral("zsh")); !zshExe.isEmpty()) {
+        const QString zshEnvPath = dir.filePath(QStringLiteral("check.zshenv"));
+        QFile f(zshEnvPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(zshScript), zshScript.size());
+        f.close();
+
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("HOME"), dir.path());
+        env.insert(QStringLiteral("ZDOTDIR"), dir.path());
+        env.remove(QStringLiteral("GHOSTTY_UNION_NO_OSC133"));
+        env.remove(QStringLiteral("GHOSTTY_UNION_GHOSTTY_ZSHENV"));
+        env.remove(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"));
+        proc.setProcessEnvironment(env);
+        proc.start(zshExe, {QStringLiteral("-i"), QStringLiteral("-f"), QStringLiteral("-c"),
+                            QStringLiteral("source \"$1\"; PS1='$ '; _ghostty_union_osc133_precmd >/dev/null; print -r -- \"$PS1\""),
+                            QStringLiteral("--"), zshEnvPath});
+        QVERIFY(proc.waitForFinished(5000));
+        const QByteArray out = proc.readAllStandardOutput();
+        QVERIFY2(out.contains(QByteArray("\x1b]133;B\x07")), out.toHex().constData());
+        QVERIFY(!out.contains("\\e]133;B\\a"));
+    }
+    if (const QString bashExe = QStandardPaths::findExecutable(QStringLiteral("bash")); !bashExe.isEmpty()) {
+        const QString bashRcPath = dir.filePath(QStringLiteral("check.bashrc"));
+        QFile f(bashRcPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(bashScript), bashScript.size());
+        f.close();
+
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("HOME"), dir.path());
+        env.insert(QStringLiteral("GHOSTTY_RESOURCES_DIR"), dir.filePath(QStringLiteral("no-ghostty")));
+        env.insert(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"), dir.filePath(QStringLiteral("bash.hist")));
+        env.remove(QStringLiteral("GHOSTTY_UNION_NO_OSC133"));
+        proc.setProcessEnvironment(env);
+        proc.start(bashExe, {QStringLiteral("--norc"), QStringLiteral("--noprofile"), QStringLiteral("-c"),
+                             QStringLiteral("unset _ghostty_executing; source \"$1\"; "
+                                            "if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then echo SKIP_OLD_BASH; exit 0; fi; "
+                                            "_ghostty_union_bash_osc133_prompt >/dev/null; "
+                                            "(exit 42); _ghostty_union_bash_hist_sync; _ghostty_union_bash_osc133_prompt"),
+                             QStringLiteral("--"), bashRcPath});
+        QVERIFY(proc.waitForFinished(5000));
+        const QByteArray out = proc.readAllStandardOutput();
+        if (!out.contains("SKIP_OLD_BASH")) {
+            QVERIFY2(out.contains(QByteArray("\x1b]133;D;42\x07")), out.toHex().constData());
+        }
+    }
+#endif
+
     GhosttyUnionShell::ShellProfile zshProf;
     zshProf.id = QStringLiteral("builtin:zsh");
     zshProf.displayName = QStringLiteral("Zsh");
@@ -296,17 +353,12 @@ void CommandTrackerTest::testShellIntegrationOptOutAndRestoredCwdDiagnostic() {
     QCOMPARE(nonePlan.envSet.value(QStringLiteral("ZDOTDIR")), req.origZdotDir);
     QVERIFY(nonePlan.envUnset.contains(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR")));
 
-    // 3) resolveRestoredCwdWithDiagnostic: empty savedCwd -> usedFallback == false; missing path -> true.
     const auto emptyRes = GhosttyUnionShell::resolveRestoredCwdWithDiagnostic(
         zshProf, QString(), GhosttyUnionShell::TargetOs::Linux, dir.path());
-    QVERIFY(!emptyRes.usedFallback);
-    QCOMPARE(emptyRes.path, dir.path());
-
+    QVERIFY(!emptyRes.usedFallback && emptyRes.path == dir.path());
     const auto missingRes = GhosttyUnionShell::resolveRestoredCwdWithDiagnostic(
         zshProf, dir.filePath(QStringLiteral("deleted-subdir")), GhosttyUnionShell::TargetOs::Linux, dir.path());
-    QVERIFY(missingRes.usedFallback);
-    QCOMPARE(missingRes.path, dir.path());
-    QVERIFY(!missingRes.diagnostic.isEmpty());
+    QVERIFY(missingRes.usedFallback && missingRes.path == dir.path() && !missingRes.diagnostic.isEmpty());
 }
 
 QTEST_MAIN(CommandTrackerTest)

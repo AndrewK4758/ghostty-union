@@ -10,6 +10,8 @@
 #include <QStandardPaths>
 #include <QTextStream>
 
+#include <algorithm>
+
 namespace GhosttyUnionWorkspace {
 
 namespace {
@@ -42,6 +44,10 @@ bool backupCorruptFileOnce(const QString &sourcePath) {
     if (QFileInfo::exists(backupPath)) {
         return true;
     }
+    const QFileInfo srcInfo(sourcePath);
+    if (!srcInfo.exists() || !srcInfo.isFile()) {
+        return false;
+    }
     QFile in(sourcePath);
     if (!in.open(QIODevice::ReadOnly)) {
         return false;
@@ -53,8 +59,11 @@ bool backupCorruptFileOnce(const QString &sourcePath) {
 #ifndef Q_OS_WIN
     out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 #endif
-    while (!in.atEnd()) {
-        const QByteArray chunk = in.read(65536);
+    constexpr qint64 kMaxBackupBytes = kMaxWorkspacesFileBytes * 2;
+    qint64 copied = 0;
+    while (!in.atEnd() && copied < kMaxBackupBytes) {
+        const qint64 toRead = std::min<qint64>(65536, kMaxBackupBytes - copied);
+        const QByteArray chunk = in.read(toRead);
         if (chunk.isEmpty()) {
             break;
         }
@@ -62,6 +71,11 @@ bool backupCorruptFileOnce(const QString &sourcePath) {
             out.cancelWriting();
             return false;
         }
+        copied += chunk.size();
+    }
+    if (in.error() != QFileDevice::NoError) {
+        out.cancelWriting();
+        return false;
     }
     return out.commit();
 }
@@ -72,11 +86,11 @@ void logCorruptDegraded(const QString &path, const QString &reason) {
                         << " reason=" << reason << " path=" << path << "\n";
 }
 
-void logStoreCommit(const QString &outcome, uint64_t revision) {
+void logStoreCommit(const QString &outcome, uint64_t revision, uint64_t epoch) {
     QTextStream(stderr) << "ghostty-union: seam_type=DELTA_AUDIT_GAP"
                         << " event_name=workspace.store.commit"
                         << " outcome=" << outcome << " revision=" << revision
-                        << " epoch=0\n";
+                        << " epoch=" << epoch << "\n";
 }
 
 } // namespace
@@ -152,12 +166,14 @@ WorkspaceLoadResult loadDocument(const QString &filePath) {
 WorkspaceSaveResult mutateDocumentLocked(
     const std::function<bool(WorkspaceDocument &, QString &)> &mutator,
     const QString &filePath,
-    bool allowReplaceCorrupt) {
+    bool allowReplaceCorrupt,
+    std::optional<uint64_t> expectedRevision,
+    uint64_t epoch) {
     WorkspaceSaveResult res;
     const QString path = resolveWorkspacesFilePath(filePath);
     if (!ensureParentDirectory(path)) {
         res.diagnostic = QStringLiteral("Unable to create workspace config directory.");
-        logStoreCommit(QStringLiteral("io_error"), 0);
+        logStoreCommit(QStringLiteral("io_error"), 0, epoch);
         return res;
     }
 
@@ -165,7 +181,7 @@ WorkspaceSaveResult mutateDocumentLocked(
     lock.setStaleLockTime(kLockStaleMs);
     if (!lock.tryLock(kLockTimeoutMs)) {
         res.diagnostic = QStringLiteral("Timed out acquiring lock for workspace presets file.");
-        logStoreCommit(QStringLiteral("lock_timeout"), 0);
+        logStoreCommit(QStringLiteral("lock_timeout"), 0, epoch);
         return res;
     }
 
@@ -175,12 +191,12 @@ WorkspaceSaveResult mutateDocumentLocked(
         if (!allowReplaceCorrupt) {
             res.diagnostic =
                 QStringLiteral("corrupt_on_disk: workspaces.json is corrupt; refusing silent overwrite.");
-            logStoreCommit(QStringLiteral("corrupt_on_disk"), 0);
+            logStoreCommit(QStringLiteral("corrupt_on_disk"), 0, epoch);
             return res;
         }
         if (!backupCorruptFileOnce(path)) {
             res.diagnostic = QStringLiteral("Failed to back up corrupt workspaces.json before saving.");
-            logStoreCommit(QStringLiteral("io_error"), 0);
+            logStoreCommit(QStringLiteral("io_error"), 0, epoch);
             return res;
         }
         doc = WorkspaceDocument{};
@@ -201,7 +217,7 @@ WorkspaceSaveResult mutateDocumentLocked(
     QSaveFile out(path);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         res.diagnostic = QStringLiteral("Unable to open workspaces.json for atomic write.");
-        logStoreCommit(QStringLiteral("io_error"), doc.revision);
+        logStoreCommit(QStringLiteral("io_error"), doc.revision, epoch);
         return res;
     }
 #ifndef Q_OS_WIN
@@ -210,22 +226,24 @@ WorkspaceSaveResult mutateDocumentLocked(
     if (out.write(bytes) != bytes.size()) {
         out.cancelWriting();
         res.diagnostic = QStringLiteral("Short write while saving workspaces.json.");
-        logStoreCommit(QStringLiteral("io_error"), doc.revision);
+        logStoreCommit(QStringLiteral("io_error"), doc.revision, epoch);
         return res;
     }
     if (!out.commit()) {
         res.diagnostic = QStringLiteral("Atomic commit failed while saving workspaces.json.");
-        logStoreCommit(QStringLiteral("io_error"), doc.revision);
+        logStoreCommit(QStringLiteral("io_error"), doc.revision, epoch);
         return res;
     }
 
     res.ok = true;
-    res.conflictRetried = liveLoad.existed && !liveLoad.corrupt && liveLoad.document.revision > 0;
+    res.conflictRetried = expectedRevision.has_value() && liveLoad.existed && !liveLoad.corrupt &&
+                          liveLoad.document.revision != *expectedRevision;
     res.revision = doc.revision;
     res.contentSha256 = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
     logStoreCommit(res.conflictRetried ? QStringLiteral("conflict_revalidated")
                                        : QStringLiteral("committed"),
-                   res.revision);
+                   res.revision,
+                   epoch);
     return res;
 }
 

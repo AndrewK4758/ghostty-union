@@ -212,11 +212,9 @@ void CommandTracker::clearTrackedRows() {
         ghostty_tracked_grid_ref_free(m_pendingInputRef);
         m_pendingInputRef = nullptr;
     }
+    m_hasContinuationPrompt = false;
     for (TrackedEntry &entry : m_trackedRows) {
-        if (entry.ref) {
-            ghostty_tracked_grid_ref_free(entry.ref);
-            entry.ref = nullptr;
-        }
+        if (entry.ref) ghostty_tracked_grid_ref_free(entry.ref);
     }
     m_trackedRows.clear();
 }
@@ -224,14 +222,20 @@ void CommandTracker::clearTrackedRows() {
 void CommandTracker::resetSessionTracking() {
     clearTrackedRows();
     m_repeatCounts.clear();
+    m_repeatOrder.clear();
     m_dismissedCommands.clear();
+    m_dismissedOrder.clear();
 }
 
 void CommandTracker::dismissSuggestion(const QString &normalizedCommand) {
     const QString trimmed = normalizedCommand.trimmed();
-    if (!trimmed.isEmpty()) {
-        m_dismissedCommands.insert(trimmed);
+    if (trimmed.isEmpty() || m_dismissedCommands.contains(trimmed)) return;
+    while (static_cast<int>(m_dismissedCommands.size()) >= kMaxRepeatEntries && !m_dismissedOrder.empty()) {
+        m_dismissedCommands.remove(m_dismissedOrder.front());
+        m_dismissedOrder.pop_front();
     }
+    m_dismissedCommands.insert(trimmed);
+    m_dismissedOrder.push_back(trimmed);
 }
 
 void CommandTracker::pruneDeadRows() {
@@ -251,24 +255,30 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
                                       bool isPosixEchoOffCanonical,
                                       const std::function<bool(const QString &)> &isAlreadySaved,
                                       const std::function<void(const QString &)> &onSuggest) {
-    if (!terminal || !event) {
+    if (!terminal || !event) return;
+    if (event->kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END) {
+        m_hasContinuationPrompt = false;
         return;
     }
     if (event->kind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_START) {
-        if (event->prompt_kind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY && m_pendingInputRef) {
-            ghostty_tracked_grid_ref_free(m_pendingInputRef);
-            m_pendingInputRef = nullptr;
+        if (event->prompt_kind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY) {
+            if (m_pendingInputRef) {
+                ghostty_tracked_grid_ref_free(m_pendingInputRef);
+                m_pendingInputRef = nullptr;
+            }
+            m_hasContinuationPrompt = false;
+        } else if (event->prompt_kind != GHOSTTY_SEMANTIC_PROMPT_PROMPT_RIGHT) {
+            m_hasContinuationPrompt = true;
         }
         return;
     }
     if (event->kind == GHOSTTY_SEMANTIC_PROMPT_INPUT_START) {
+        if (m_hasContinuationPrompt) return;
         if (m_pendingInputRef) {
             ghostty_tracked_grid_ref_free(m_pendingInputRef);
             m_pendingInputRef = nullptr;
         }
-        if (!isPrimaryScreen) {
-            return;
-        }
+        if (!isPrimaryScreen) return;
         uint16_t curX = 0;
         uint16_t curY = 0;
         if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X, &curX) == GHOSTTY_SUCCESS &&
@@ -279,11 +289,13 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
         }
         return;
     }
-    if (event->kind != GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START) {
-        return;
-    }
+    if (event->kind != GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START) return;
 
     ScopedTrackedRef pending{std::exchange(m_pendingInputRef, nullptr)};
+    if (std::exchange(m_hasContinuationPrompt, false)) {
+        logCaptureDecision(CaptureRejectReason::ControlChars);
+        return;
+    }
     const bool effectiveEchoOff = m_echoOffOverrideForTesting.value_or(isPosixEchoOffCanonical);
     if (!isPrimaryScreen) {
         logCaptureDecision(CaptureRejectReason::AlternateScreen);
@@ -343,12 +355,17 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
         m_trackedRows.push_back(TrackedEntry{anchorRef, filtered.normalized});
     }
 
+    if (!m_repeatCounts.contains(filtered.normalized)) {
+        while (static_cast<int>(m_repeatCounts.size()) >= kMaxRepeatEntries && !m_repeatOrder.empty()) {
+            m_repeatCounts.remove(m_repeatOrder.front());
+            m_repeatOrder.pop_front();
+        }
+        m_repeatOrder.push_back(filtered.normalized);
+    }
     const int count = ++m_repeatCounts[filtered.normalized];
     if (count == kRepeatSuggestThreshold && !m_dismissedCommands.contains(filtered.normalized) &&
-        !(isAlreadySaved && isAlreadySaved(filtered.normalized))) {
-        if (onSuggest) {
-            onSuggest(filtered.normalized);
-        }
+        !(isAlreadySaved && isAlreadySaved(filtered.normalized)) && onSuggest) {
+        onSuggest(filtered.normalized);
     }
 }
 

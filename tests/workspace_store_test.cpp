@@ -1,17 +1,11 @@
 #include "CommandFilter.h"
 #include "SessionState.h"
+#include "TestStderrCapture.h"
 #include "WorkspaceModel.h"
 #include "WorkspaceRegistry.h"
 #include "WorkspaceStore.h"
 
-#include <QCryptographicHash>
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QSignalSpy>
-#include <QTemporaryDir>
+#include <QtCore>
 #include <QtTest/QtTest>
 
 #ifndef Q_OS_WIN
@@ -19,38 +13,25 @@
 #endif
 
 using namespace GhosttyUnionWorkspace;
+using GhosttyUnionTest::StderrCapture;
 
 namespace {
 
 QByteArray fileSha256(const QString &path) {
     QFile f(path);
-    return f.open(QIODevice::ReadOnly)
-               ? QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256)
-               : QByteArray{};
+    return f.open(QIODevice::ReadOnly) ? QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256) : QByteArray{};
 }
 
 WorkspacePreset makePreset(const QString &id, const QString &name) {
-    WorkspacePreset p;
-    p.id = id;
-    p.name = name;
-    WorkspaceTabSpec tab;
-    tab.title = QStringLiteral("Main");
-    tab.root.pane.label = QStringLiteral("API");
-    tab.root.pane.active = true;
-    p.tabs.append(tab);
+    WorkspacePreset p{id, name, 0, {WorkspaceTabSpec{QStringLiteral("Main"), false, {}}}};
+    p.tabs[0].root.pane.label = QStringLiteral("API");
+    p.tabs[0].root.pane.active = true;
     return p;
 }
 
-SavedCommand makeCmd(const QString &text,
-                     CommandScope scope = CommandScope::Global,
-                     const QString &presetId = {},
-                     const QString &paneLabel = {}) {
-    SavedCommand c;
-    c.command = text;
-    c.scope = scope;
-    c.presetId = presetId;
-    c.paneLabel = paneLabel;
-    return c;
+SavedCommand makeCmd(const QString &text, CommandScope scope = CommandScope::Global,
+                     const QString &presetId = {}, const QString &paneLabel = {}) {
+    return SavedCommand{{}, {}, text, scope, presetId, paneLabel, 0};
 }
 
 } // namespace
@@ -87,7 +68,15 @@ void WorkspaceStoreTest::testAtomicSavePermissionsAndReadOnlySiblingFiles() {
 
     WorkspaceRegistry reg(wsPath);
     QVERIFY(!reg.hasCorruptFileOnDisk());
-    QVERIFY(reg.upsertPreset(makePreset(QStringLiteral("backend"), QStringLiteral("Backend Dev"))));
+    QString commitLog;
+    {
+        StderrCapture cap;
+        QVERIFY(reg.upsertPreset(makePreset(QStringLiteral("backend"), QStringLiteral("Backend Dev"))));
+        commitLog = cap.take();
+    }
+    QVERIFY(commitLog.contains(QStringLiteral("event_name=workspace.store.commit")));
+    QVERIFY(commitLog.contains(QStringLiteral("outcome=committed")));
+    QVERIFY(commitLog.contains(QStringLiteral("epoch=1")));
     QVERIFY(reg.upsertCommand(makeCmd(QStringLiteral("git status -sb"))));
     QVERIFY(QFileInfo::exists(wsPath));
 #ifndef Q_OS_WIN
@@ -164,12 +153,8 @@ void WorkspaceStoreTest::testCommandCrudScopingReorderAndCascadeDelete() {
     WorkspaceRegistry reg(wsPath);
     QVERIFY(reg.upsertPreset(makePreset(QStringLiteral("backend-dev"), QStringLiteral("Backend Dev"))));
     QVERIFY(reg.upsertCommand(makeCmd(QStringLiteral("  git status -sb  "))));
-    QVERIFY(reg.upsertCommand(
-        makeCmd(QStringLiteral("cargo test"), CommandScope::Preset, QStringLiteral("backend-dev"))));
-    QVERIFY(reg.upsertCommand(makeCmd(QStringLiteral("cargo run --bin api"),
-                                      CommandScope::Pane,
-                                      QStringLiteral("backend-dev"),
-                                      QStringLiteral("API"))));
+    QVERIFY(reg.upsertCommand(makeCmd(QStringLiteral("cargo test"), CommandScope::Preset, QStringLiteral("backend-dev"))));
+    QVERIFY(reg.upsertCommand(makeCmd(QStringLiteral("cargo run --bin api"), CommandScope::Pane, QStringLiteral("backend-dev"), QStringLiteral("API"))));
     QVERIFY(reg.upsertCommand(makeCmd(QStringLiteral("git diff --stat"))));
 
     const QList<SavedCommand> init = reg.commands();
@@ -208,26 +193,27 @@ void WorkspaceStoreTest::testCommandValidationAndSameScopeDuplicates() {
         QStringLiteral("echo \x1b[201~evil"), QStringLiteral("echo ") + QChar(0x7F),
         QStringLiteral("echo ") + QChar(0x9B) + QStringLiteral("201~"),
     };
-    for (const QString &bad : badInputs) {
-        QString err;
-        QVERIFY2(!reg.upsertCommand(makeCmd(bad), &err), qPrintable(bad));
-        QVERIFY(!err.isEmpty());
+    QString valLog;
+    {
+        StderrCapture cap;
+        for (const QString &bad : badInputs) {
+            QString err;
+            QVERIFY2(!reg.upsertCommand(makeCmd(bad), &err), qPrintable(bad));
+            QVERIFY(!err.isEmpty());
+        }
+        valLog = cap.take();
     }
+    QVERIFY(valLog.contains(QStringLiteral("event_name=workspace.command.validation_rejected")));
     QVERIFY(reg.commands().isEmpty());
 
     QVERIFY(reg.upsertCommand(makeCmd(QStringLiteral("docker compose ps"))));
-    QVERIFY(reg.upsertCommand(makeCmd(QStringLiteral("tail -f api.log"),
-                                      CommandScope::Pane, QStringLiteral("backend-dev"), QStringLiteral("API"))));
+    QVERIFY(reg.upsertCommand(makeCmd(QStringLiteral("tail -f api.log"), CommandScope::Pane, QStringLiteral("backend-dev"), QStringLiteral("API"))));
     QString dupErr;
     QVERIFY(!reg.upsertCommand(makeCmd(QStringLiteral("  docker compose ps  ")), &dupErr));
     QVERIFY(dupErr.contains(QStringLiteral("already"), Qt::CaseInsensitive));
-    QVERIFY(!reg.upsertCommand(makeCmd(QStringLiteral("  tail -f api.log  "),
-                                       CommandScope::Pane, QStringLiteral("BACKEND-DEV"), QStringLiteral("API")),
-                               &dupErr));
-    QVERIFY(reg.upsertCommand(
-        makeCmd(QStringLiteral("docker compose ps"), CommandScope::Preset, QStringLiteral("backend-dev"))));
-    QVERIFY(reg.upsertCommand(makeCmd(QStringLiteral("tail -f api.log"),
-                                      CommandScope::Pane, QStringLiteral("backend-dev"), QStringLiteral("Logs"))));
+    QVERIFY(!reg.upsertCommand(makeCmd(QStringLiteral("  tail -f api.log  "), CommandScope::Pane, QStringLiteral("BACKEND-DEV"), QStringLiteral("API")), &dupErr));
+    QVERIFY(reg.upsertCommand(makeCmd(QStringLiteral("docker compose ps"), CommandScope::Preset, QStringLiteral("backend-dev"))));
+    QVERIFY(reg.upsertCommand(makeCmd(QStringLiteral("tail -f api.log"), CommandScope::Pane, QStringLiteral("backend-dev"), QStringLiteral("Logs"))));
     QCOMPARE(reg.commands().size(), 4);
 }
 
@@ -241,12 +227,19 @@ void WorkspaceStoreTest::testCorruptWrongVersionAndOversizedNonClobbering() {
         QVERIFY(f.open(QIODevice::WriteOnly));
         QCOMPARE(f.write(broken), broken.size());
     }
-    WorkspaceRegistry reg(corruptPath);
-    QVERIFY(reg.hasCorruptFileOnDisk() && reg.presets().isEmpty() && !reg.lastDiagnostic().isEmpty());
+    QString corruptLog;
+    std::unique_ptr<WorkspaceRegistry> reg;
+    {
+        StderrCapture cap;
+        reg = std::make_unique<WorkspaceRegistry>(corruptPath);
+        corruptLog = cap.take();
+    }
+    QVERIFY(corruptLog.contains(QStringLiteral("event_name=workspace.store.corrupt_degraded")));
+    QVERIFY(reg->hasCorruptFileOnDisk() && reg->presets().isEmpty() && !reg->lastDiagnostic().isEmpty());
     QCOMPARE(fileSha256(corruptPath), QCryptographicHash::hash(broken, QCryptographicHash::Sha256));
 
-    QVERIFY(reg.upsertPreset(makePreset(QStringLiteral("recovered"), QStringLiteral("Recovered"))));
-    QVERIFY(!reg.hasCorruptFileOnDisk());
+    QVERIFY(reg->upsertPreset(makePreset(QStringLiteral("recovered"), QStringLiteral("Recovered"))));
+    QVERIFY(!reg->hasCorruptFileOnDisk());
     const QString backupPath = corruptPath + QStringLiteral(".corrupt");
     QCOMPARE(fileSha256(backupPath), QCryptographicHash::hash(broken, QCryptographicHash::Sha256));
 #ifndef Q_OS_WIN
@@ -280,7 +273,15 @@ void WorkspaceStoreTest::testConcurrentWritesAndPostLockRevalidation() {
     QVERIFY(regA.upsertPreset(makePreset(QStringLiteral("backend-dev"), QStringLiteral("Backend Dev"))));
     WorkspaceRegistry regB(wsPath);
     QVERIFY(regA.upsertPreset(makePreset(QStringLiteral("frontend"), QStringLiteral("Frontend"))));
-    QVERIFY(regB.upsertCommand(makeCmd(QStringLiteral("just test"))));
+    QString conflictLog;
+    {
+        StderrCapture cap;
+        QVERIFY(regB.upsertCommand(makeCmd(QStringLiteral("just test"))));
+        conflictLog = cap.take();
+    }
+    QVERIFY(conflictLog.contains(QStringLiteral("event_name=workspace.store.commit")));
+    QVERIFY(conflictLog.contains(QStringLiteral("outcome=conflict_revalidated")));
+    QVERIFY(conflictLog.contains(QStringLiteral("epoch=1")));
     const WorkspaceLoadResult merged = loadDocument(wsPath);
     QVERIFY(!merged.corrupt && merged.document.presets.size() == 2 && merged.document.commands.size() == 1);
 
@@ -292,8 +293,7 @@ void WorkspaceStoreTest::testConcurrentWritesAndPostLockRevalidation() {
 
     QVERIFY(regA.deletePreset(QStringLiteral("backend-dev")));
     const uint64_t revAfterDel = loadDocument(wsPath).document.revision;
-    QVERIFY(!regB.upsertCommand(
-        makeCmd(QStringLiteral("cargo check"), CommandScope::Preset, QStringLiteral("backend-dev")), &err));
+    QVERIFY(!regB.upsertCommand(makeCmd(QStringLiteral("cargo check"), CommandScope::Preset, QStringLiteral("backend-dev")), &err));
     QCOMPARE(loadDocument(wsPath).document.revision, revAfterDel);
 
     const QByteArray newlyCorrupt("<<<corrupt-mid-session>>>");
@@ -345,31 +345,22 @@ void WorkspaceStoreTest::testCommandFilterPrivacyEchoOffAndSensitiveCatalog() {
     QVERIFY(!isPosixTermiosEchoOffCanonical(static_cast<unsigned long>(ICANON | ECHO)));
     QVERIFY(!isPosixTermiosEchoOffCanonical(0UL));
 #endif
-    QCOMPARE(filterCapturedCommand(QStringLiteral("git status"), false, false).reason,
-             CaptureRejectReason::AlternateScreen);
-    QCOMPARE(filterCapturedCommand(QStringLiteral("git status"), true, true).reason,
-             CaptureRejectReason::EchoOffCanonical);
-    QCOMPARE(filterCapturedCommand(QStringLiteral(" secret-cmd"), true, false).reason,
-             CaptureRejectReason::LeadingWhitespace);
-    QCOMPARE(filterCapturedCommand(QStringLiteral("\tsecret-cmd"), true, false).reason,
-             CaptureRejectReason::LeadingWhitespace);
-    QCOMPARE(filterCapturedCommand(QStringLiteral("echo \x1b[31m"), true, false).reason,
-             CaptureRejectReason::ControlChars);
-    QCOMPARE(filterCapturedCommand(QString(kMaxCapturedCommandBytes + 5, QLatin1Char('x')), true, false).reason,
-             CaptureRejectReason::Oversized);
+    QCOMPARE(filterCapturedCommand(QStringLiteral("git status"), false, false).reason, CaptureRejectReason::AlternateScreen);
+    QCOMPARE(filterCapturedCommand(QStringLiteral("git status"), true, true).reason, CaptureRejectReason::EchoOffCanonical);
+    QCOMPARE(filterCapturedCommand(QStringLiteral(" secret-cmd"), true, false).reason, CaptureRejectReason::LeadingWhitespace);
+    QCOMPARE(filterCapturedCommand(QStringLiteral("\tsecret-cmd"), true, false).reason, CaptureRejectReason::LeadingWhitespace);
+    QCOMPARE(filterCapturedCommand(QStringLiteral("echo \x1b[31m"), true, false).reason, CaptureRejectReason::ControlChars);
+    QCOMPARE(filterCapturedCommand(QString(kMaxCapturedCommandBytes + 5, QLatin1Char('x')), true, false).reason, CaptureRejectReason::Oversized);
 
     const QList<QString> sensitive = {
         QStringLiteral("export API_TOKEN=supersecret123"), QStringLiteral("PGPASSWORD=hunter2 psql -h db.internal"),
-        QStringLiteral("psql postgresql://user:pass@db.internal/app"),
-        QStringLiteral("curl -u admin:hunter2 https://example.test"),
+        QStringLiteral("psql postgresql://user:pass@db.internal/app"), QStringLiteral("curl -u admin:hunter2 https://example.test"),
         QStringLiteral("curl -H 'Authorization: Bearer tok_abc' https://example.test"),
         QStringLiteral("curl -H 'Authorization: Basic dXNlcjpwYXNz' https://example.test"),
         QStringLiteral("mysql -u root -psecret db"), QStringLiteral("sshpass -p secret ssh user@host"),
         QStringLiteral("echo pw | sudo -S id"), QStringLiteral("https://user:pass@db.internal/resource"),
-        QStringLiteral("echo '-----BEGIN RSA PRIVATE KEY-----'"),
-        QStringLiteral("gh auth login --with-token ghp_1234567890abcdef"),
-        QStringLiteral("export OPENAI=sk-proj1234567890"), QStringLiteral("echo AKIAIOSFODNN7EXAMPLE"),
-        QStringLiteral("echo xoxb-12345-67890"),
+        QStringLiteral("echo '-----BEGIN RSA PRIVATE KEY-----'"), QStringLiteral("gh auth login --with-token ghp_1234567890abcdef"),
+        QStringLiteral("export OPENAI=sk-proj1234567890"), QStringLiteral("echo AKIAIOSFODNN7EXAMPLE"), QStringLiteral("echo xoxb-12345-67890"),
     };
     for (const QString &cmd : sensitive) {
         const auto res = filterCapturedCommand(cmd, true, false);
@@ -377,8 +368,7 @@ void WorkspaceStoreTest::testCommandFilterPrivacyEchoOffAndSensitiveCatalog() {
     }
     const QList<QString> safe = {
         QStringLiteral("git status -sb  "), QStringLiteral("psql -p 5432 -h localhost -U postgres mydb"),
-        QStringLiteral("cargo test --workspace"), QStringLiteral("curl https://example.test/health"),
-        QStringLiteral("ssh deploy@prod.example.test"),
+        QStringLiteral("cargo test --workspace"), QStringLiteral("curl https://example.test/health"), QStringLiteral("ssh deploy@prod.example.test"),
     };
     for (const QString &cmd : safe) {
         const auto res = filterCapturedCommand(cmd, true, false);
