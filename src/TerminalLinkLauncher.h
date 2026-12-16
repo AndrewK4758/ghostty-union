@@ -26,6 +26,11 @@ struct LinkEditorInvocation {
     int column,
     const GhosttyUnionConfig::LinksConfig &linksConfig);
 
+[[nodiscard]] LinkEditorInvocation buildOsFallbackInvocation(
+    const QString &filePath,
+    GhosttyUnionShell::TargetOs targetOs = GhosttyUnionShell::currentTargetOs(),
+    const QString &fallbackProgramOverride = {});
+
 bool openLocalFile(const QString &filePath,
                    int line,
                    int column,

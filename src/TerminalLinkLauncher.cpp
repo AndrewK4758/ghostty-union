@@ -3,6 +3,7 @@
 #include "ShellProfile.h"
 
 #include <QDesktopServices>
+#include <QDir>
 #include <QFileInfo>
 #include <QProcess>
 #include <QStandardPaths>
@@ -53,6 +54,40 @@ QStringList selectArgTemplate(int line, int column, const GhosttyUnionConfig::Li
     return {QStringLiteral("{file}")};
 }
 
+bool isWindowsAbsolutePath(const QString &path) {
+    if (path.size() >= 3 && path.at(0).isLetter() && path.at(1) == QLatin1Char(':')
+        && (path.at(2) == QLatin1Char('\\') || path.at(2) == QLatin1Char('/'))) {
+        return true;
+    }
+    return path.startsWith(QStringLiteral("\\\\")) || path.startsWith(QStringLiteral("//"));
+}
+
+QString formatFilePathForOs(const QString &filePath, GhosttyUnionShell::TargetOs targetOs) {
+    if (targetOs == GhosttyUnionShell::TargetOs::Windows) {
+        QString out = isWindowsAbsolutePath(filePath) ? filePath : QFileInfo(filePath).absoluteFilePath();
+        out.replace(QLatin1Char('/'), QLatin1Char('\\'));
+        return out;
+    }
+    return QFileInfo(filePath).absoluteFilePath();
+}
+
+QString resolveWindowsFallbackNotepad() {
+    const QString fromPath = QStandardPaths::findExecutable(QStringLiteral("notepad.exe"));
+    if (!fromPath.isEmpty()) {
+        return QDir::toNativeSeparators(fromPath);
+    }
+    QString sysRoot = qEnvironmentVariable("SystemRoot").trimmed();
+    if (sysRoot.isEmpty()) {
+        sysRoot = QStringLiteral("C:\\Windows");
+    }
+    const QString candidate = QDir(sysRoot).filePath(QStringLiteral("System32/notepad.exe"));
+    const QFileInfo fi(candidate);
+    if (fi.exists() && fi.isFile()) {
+        return QDir::toNativeSeparators(fi.absoluteFilePath());
+    }
+    return {};
+}
+
 } // namespace
 
 QStringList buildEditorArgv(const QString &absPath,
@@ -90,7 +125,7 @@ LinkEditorInvocation buildLinkEditorInvocation(const QString &filePath,
     }
 
     const QFileInfo fi(filePath);
-    const QString absPath = fi.absoluteFilePath();
+    const QString absPath = QDir::toNativeSeparators(fi.absoluteFilePath());
 
     const QString editor = linksConfig.editor.trimmed();
     if (editor.isEmpty()) {
@@ -124,6 +159,37 @@ LinkEditorInvocation buildLinkEditorInvocation(const QString &filePath,
     return inv;
 }
 
+LinkEditorInvocation buildOsFallbackInvocation(const QString &filePath,
+                                               GhosttyUnionShell::TargetOs targetOs,
+                                               const QString &fallbackProgramOverride) {
+    LinkEditorInvocation inv;
+    if (filePath.trimmed().isEmpty()
+        || GhosttyUnionShell::hasInvalidControlChars(filePath)
+        || GhosttyUnionShell::hasInvalidControlChars(fallbackProgramOverride)) {
+        inv.errorReason = QStringLiteral("control_chars");
+        return inv;
+    }
+
+    if (targetOs != GhosttyUnionShell::TargetOs::Windows) {
+        return inv;
+    }
+
+    QString program = fallbackProgramOverride.trimmed();
+    if (program.isEmpty()) {
+        program = resolveWindowsFallbackNotepad();
+    }
+    if (program.isEmpty()) {
+        inv.errorReason = QStringLiteral("windows_fallback_editor_not_found");
+        return inv;
+    }
+
+    inv.valid = true;
+    inv.useBuiltInFallback = true;
+    inv.program = program;
+    inv.args = {formatFilePathForOs(filePath, targetOs)};
+    return inv;
+}
+
 bool openLocalFile(const QString &filePath,
                    int line,
                    int column,
@@ -154,7 +220,26 @@ bool openLocalFile(const QString &filePath,
             logLaunchFault(inv.errorReason, absPath);
         }
     }
-    return QDesktopServices::openUrl(QUrl::fromLocalFile(absPath));
+    if (QDesktopServices::openUrl(QUrl::fromLocalFile(absPath))) {
+        return true;
+    }
+#ifdef Q_OS_WIN
+    if (fi.isFile()) {
+        const LinkEditorInvocation fallback =
+            buildOsFallbackInvocation(absPath, GhosttyUnionShell::TargetOs::Windows);
+        if (fallback.valid && !fallback.program.isEmpty()) {
+            if (QProcess::startDetached(fallback.program, fallback.args)) {
+                logLaunchFault(QStringLiteral("os_open_fallback_notepad"), absPath);
+                return true;
+            }
+            logLaunchFault(QStringLiteral("windows_fallback_start_detached_failed"), absPath);
+        } else if (!fallback.errorReason.isEmpty()) {
+            logLaunchFault(fallback.errorReason, absPath);
+        }
+    }
+#endif
+    logLaunchFault(QStringLiteral("os_open_failed"), absPath);
+    return false;
 }
 
 } // namespace GhosttyUnionLink
