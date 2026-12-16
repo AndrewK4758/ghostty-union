@@ -3809,7 +3809,6 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
 
     menu->addSeparator();
 
-    // Pane & Splits submenu
     QMenu *paneSplitsMenu = menu->addMenu(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Rearrange, amberCol),
         QStringLiteral("Pane & Splits"));
@@ -3905,7 +3904,6 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
         kbLabel(QStringLiteral("Rename Tab…"), GhosttyUnionKeybinds::ActionId::RenameTab));
     connect(renameTabAct, &QAction::triggered, this, &TerminalWidget::renameTabRequested);
 
-    // Terminal submenu
     QMenu *terminalMenu = menu->addMenu(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Palette, goldCol),
         QStringLiteral("Terminal"));
@@ -3943,7 +3941,6 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
         QStringLiteral("Clear / Reset Terminal"));
     connect(resetAct, &QAction::triggered, this, &TerminalWidget::resetTerminal);
 
-    // Shared Config & Help submenus
     const QPointer<TerminalWidget> selfGuard(this);
     GhosttyUnionMenus::SharedMenuCallbacks sharedCbs;
     sharedCbs.onOpenConfig = [selfGuard]() { if (selfGuard) Q_EMIT selfGuard->openConfigRequested(); };

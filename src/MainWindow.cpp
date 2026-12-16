@@ -3326,6 +3326,7 @@ void MainWindow::openHelpGuide() {
     if (isHelpVisible()) {
         syncHelpGuide();
         if (!m_helpDocked && m_helpDialog) {
+            m_helpDialog->showNormal();
             m_helpDialog->raise();
             m_helpDialog->activateWindow();
         }
@@ -3390,12 +3391,14 @@ void MainWindow::popOutHelpGuide() {
         return;
     }
     ensureHelpWidget();
-    if (m_helpDockContainer && m_helpDockContainer->isVisible()) {
-        const int totalW = m_workspaceSplitter ? m_workspaceSplitter->width() : width();
-        if (totalW >= GhosttyUnionHelp::kMinWorkspaceWidth + GhosttyUnionHelp::kMinHelpDockWidth) {
-            const int curW = m_helpDockContainer->width();
-            if (curW >= GhosttyUnionHelp::kMinHelpDockWidth && curW <= GhosttyUnionHelp::kMaxHelpDockWidth) {
-                m_helpDockWidth = curW;
+    if (m_helpDockContainer) {
+        if (m_helpDockContainer->isVisible()) {
+            const int totalW = m_workspaceSplitter ? m_workspaceSplitter->width() : width();
+            if (totalW >= GhosttyUnionHelp::kMinWorkspaceWidth + GhosttyUnionHelp::kMinHelpDockWidth) {
+                const int curW = m_helpDockContainer->width();
+                if (curW >= GhosttyUnionHelp::kMinHelpDockWidth && curW <= GhosttyUnionHelp::kMaxHelpDockWidth) {
+                    m_helpDockWidth = curW;
+                }
             }
         }
         if (m_helpDockContainer->layout()) {

@@ -18,6 +18,7 @@
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTextBrowser>
+#include <QTextDocument>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -29,6 +30,8 @@ QPushButton *makeCompactButton(const QString &label, const QString &objName, QWi
         btn->setObjectName(objName);
     }
     btn->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    btn->setAutoDefault(false);
+    btn->setDefault(false);
     btn->setCursor(Qt::PointingHandCursor);
     return btn;
 }
@@ -187,7 +190,8 @@ void ConfigHelpWidget::buildKeymapTab() {
         QStringLiteral("Copy Selected Action TOML"), QStringLiteral("helpCopyActionSnippetButton"), page);
     connect(m_copyActionSnippetButton, &QPushButton::clicked, this, [this]() {
         int row = m_keymapTable->currentRow();
-        if (row < 0 || row >= m_keymapRows.size()) {
+        if (row < 0 || row >= m_keymapRows.size() || m_keymapTable->isRowHidden(row)) {
+            row = -1;
             for (int i = 0; i < m_keymapTable->rowCount(); ++i) {
                 if (!m_keymapTable->isRowHidden(i)) {
                     row = i;
@@ -232,6 +236,7 @@ void ConfigHelpWidget::buildTomlReferenceTab() {
     m_tomlScrollArea->setFrameShape(QFrame::NoFrame);
 
     auto *container = new QWidget(m_tomlScrollArea);
+    container->setObjectName(QStringLiteral("helpTomlContainer"));
     m_tomlListLayout = new QVBoxLayout(container);
     m_tomlListLayout->setContentsMargins(2, 2, 2, 2);
     m_tomlListLayout->setSpacing(8);
@@ -288,7 +293,7 @@ void ConfigHelpWidget::updateContent(const QString &configPath,
     m_configPath = configPath;
     const QString nativePath = QDir::toNativeSeparators(configPath);
     m_pathLabel->setText(nativePath);
-    m_pathLabel->setToolTip(nativePath);
+    m_pathLabel->setToolTip(Qt::convertFromPlainText(nativePath));
 
     m_presetName = GhosttyUnionKeybinds::desktopPresetName(effectiveCfg->keybinds.activePreset());
     m_presetBadge->setText(m_presetName);

@@ -8,6 +8,7 @@
 #include <QtCore>
 #include <QtGui>
 #include <QtTest/QtTest>
+#include <QtTest/qtestspontaneevent.h>
 #include <QtWidgets>
 #include <cstdio>
 #include <memory>
@@ -72,7 +73,7 @@ class HelpGuideTest final : public QObject {
 
 private:
     std::unique_ptr<MainWindow> makeWin(const QString &cfgPath, const QByteArray &toml, int w = 1000, int h = 640) {
-        if (!toml.isEmpty()) Q_ASSERT(writeFile(cfgPath, toml));
+        if (!toml.isEmpty() && !writeFile(cfgPath, toml)) qFatal("Failed to write test config: %s", qPrintable(cfgPath));
         CliConfigOverrides cli;
         cli.configPath = cfgPath;
         auto win = std::make_unique<MainWindow>(
@@ -99,6 +100,7 @@ private Q_SLOTS:
         const QString xssPath = m_dir.filePath(QStringLiteral("<b>cfg&1</b>.toml"));
         const QString html = buildQuickGuideHtml(xssPath, cfg->keybinds, resolvePalette(TerminalThemeId::SolarForge, cfg->theme.colors));
         QVERIFY(html.contains(QLatin1String("&lt;b&gt;cfg&amp;1&lt;/b&gt;.toml")) && !html.contains(QLatin1String("<b>cfg&1</b>")));
+        QVERIFY(html.contains(QLatin1String("width:100%;")) && !html.contains(QLatin1String("width:100%%;")));
         QVERIFY(html.contains(QLatin1String("Precedence")) && html.contains(QLatin1String("default"))
                 && html.contains(QLatin1String("unbind")) && html.contains(QLatin1String("Alt+Left")));
         QCOMPARE(buildKeymapRows(cfg->keybinds).size(), 47);
@@ -110,14 +112,29 @@ private Q_SLOTS:
         w.updateContent(xssPath, cfg, TerminalThemeId::SolarForge);
         QVERIFY(w.totalKeymapRowCount() == 47 && w.visibleKeymapRowCount() == 47 && w.tomlSectionCount() == 12);
         QVERIFY(w.displayedPresetBadge() == QLatin1String("gnome") && w.displayedConfigPath() == QDir::toNativeSeparators(xssPath));
-        QVERIFY(w.minimumSizeHint().width() <= 240);
+        QVERIFY(w.minimumSizeHint().width() <= 240 && byName<QWidget>(&w, "helpTomlContainer") != nullptr);
+        QVERIFY(w.styleSheet().contains(QLatin1String("QWidget#helpTomlContainer")));
         auto *pathLbl = byName<QLabel>(&w, "helpConfigPathLabel");
         auto *browser = byName<QTextBrowser>(&w, "helpQuickGuideBrowser");
-        QVERIFY(pathLbl && pathLbl->textFormat() == Qt::PlainText && browser && !browser->openExternalLinks());
+        QVERIFY(pathLbl && pathLbl->textFormat() == Qt::PlainText
+                && pathLbl->toolTip().contains(QLatin1String("&lt;b&gt;cfg&amp;1&lt;/b&gt;.toml"))
+                && !pathLbl->toolTip().contains(QLatin1String("<b>cfg&1</b>")));
+        QVERIFY(browser && !browser->openExternalLinks() && !browser->openLinks());
+        auto *tbl = byName<QTableWidget>(&w, "helpKeymapTable");
+        auto *copyActBtn = byName<QPushButton>(&w, "helpCopyActionSnippetButton");
+        tbl->selectRow(0);
+        w.setSearchFilterText(QStringLiteral("split_right"));
+        copyActBtn->click();
+        QVERIFY(QApplication::clipboard()->text().contains(QLatin1String("split_right"))
+                && !QApplication::clipboard()->text().contains(QLatin1String("new_window")));
+        w.setSearchFilterText(QStringLiteral("zzz_no_such_action"));
+        QVERIFY(w.visibleKeymapRowCount() == 0 && w.totalKeymapRowCount() == 47);
+        QApplication::clipboard()->setText(QStringLiteral("__SENTINEL__"), QClipboard::Clipboard);
+        copyActBtn->setText(QStringLiteral("Copy Selected Action TOML"));
+        copyActBtn->click();
+        QVERIFY(QApplication::clipboard()->text() == QLatin1String("__SENTINEL__") && copyActBtn->text() != QLatin1String("Copied!"));
         w.setSearchFilterText(QStringLiteral("navigate_split"));
         QCOMPARE(w.visibleKeymapRowCount(), 4);
-        w.setSearchFilterText(QStringLiteral("no_such_action_xyz"));
-        QVERIFY(w.visibleKeymapRowCount() == 0 && w.totalKeymapRowCount() == 47);
         w.setSearchFilterText(QString());
         QCOMPARE(w.visibleKeymapRowCount(), 47);
 
@@ -169,6 +186,7 @@ private Q_SLOTS:
         QMenu *tm = nullptr;
         QTRY_VERIFY_WITH_TIMEOUT((tm = byName<QMenu>(term, "terminalContextMenu")) && tm->isVisible(), 2000);
         QCOMPARE(nonSepTexts(tm).size(), 8);
+        QVERIFY(findAct(tm, "Copy") && findAct(tm, "Paste") && findAct(tm, "Split Right") && findAct(tm, "Split Down"));
         for (const char *s : {"paneSplitsSubMenu", "terminalSubMenu", "switchShellMenu",
                               "splitRightWithShellMenu", "splitDownWithShellMenu", "terminalThemeMenu"}) {
             QVERIFY2(byName<QMenu>(tm, s) != nullptr, s);
@@ -212,6 +230,10 @@ private Q_SLOTS:
         QVERIFY(hw && win->isHelpVisible() && !win->isHelpDocked());
         hw->setCurrentTabIndex(1);
         hw->setSearchFilterText(QStringLiteral("split"));
+        auto *searchBox = byName<QLineEdit>(hw, "helpKeymapSearchInput");
+        searchBox->setFocus();
+        QTest::keyClick(searchBox, Qt::Key_Return);
+        QVERIFY(!win->isHelpDocked() && win->isHelpVisible() && !loadHelpDockPreferences().docked);
         auto *tbl = byName<QTableWidget>(hw, "helpKeymapTable");
         QApplication::processEvents();
         tbl->verticalScrollBar()->setValue(4);
@@ -299,7 +321,9 @@ private Q_SLOTS:
             QVERIFY(win->configBanner() && win->configBanner()->isVisible());
 
             const QString starterCfg = m_dir.filePath(QStringLiteral("starter-auto.toml"));
-            makeWin(starterCfg, {})->openConfigFile();
+            CliConfigOverrides sCli;
+            sCli.configPath = starterCfg;
+            MainWindow(m_dir.path(), nullptr, std::nullopt, testProf(), AppConfig::defaults(), sCli).openConfigFile();
             QVERIFY(QFile::exists(starterCfg));
 
             auto *tabs = win->findChild<QTabWidget *>();
@@ -341,9 +365,11 @@ private Q_SLOTS:
             auto cw = makeWin(m_dir.filePath(QStringLiteral("close.toml")), "[window]\nconfirm_window_close_session=true\n", 900, 600);
             cw->openHelpGuide();
             QVERIFY(cw->isHelpVisible() && !cw->isHelpDocked());
-            cw->requestCloseWithSessionPrompt();
+            QCloseEvent closeEv;
+            QSpontaneKeyEvent::setSpontaneous(&closeEv);
+            qApp->notify(cw.get(), &closeEv);
             auto *modal = byName<QWidget>(cw.get(), "sessionSaveModal");
-            QVERIFY(modal && modal->isVisible() && cw->isHelpVisible());
+            QVERIFY(!closeEv.isAccepted() && modal && modal->isVisible() && cw->isHelpVisible());
             byName<QPushButton>(modal, "sessionSaveCancelButton")->click();
             QCoreApplication::processEvents();
             QVERIFY(!modal->isVisible() && cw->isVisible() && cw->isHelpVisible());

@@ -127,7 +127,7 @@ QString buildQuickGuideHtml(const QString &configPath,
                 ".card{background:%4;border:1px solid %5;border-radius:6px;padding:8px 10px;margin:6px 0;}"
                 "code,pre{background:%6;color:%7;border-radius:4px;font-family:monospace;}"
                 "code{padding:1px 4px;} pre{padding:7px 9px;margin:5px 0;white-space:pre-wrap;}"
-                "table{width:100%%;border-collapse:collapse;margin-top:4px;}"
+                "table{width:100%;border-collapse:collapse;margin-top:4px;}"
                 "td{padding:3px 6px;border-bottom:1px solid %5;}"
                 "</style></head><body>")
                 .arg(fg, accent, muted, cardBg, border, codeBg, cyan);
@@ -305,7 +305,7 @@ QString buildHelpStyleSheet(const GhosttyUnionTheme::TerminalPalette &palette) {
                "QTableWidget#helpKeymapTable { background:%1; color:%2; gridline-color:%4; border:none; font-size:12px; }"
                "QTableWidget#helpKeymapTable::item:selected { background:%8; color:%5; }"
                "QHeaderView::section { background:%3; color:%9; border:none; border-bottom:1px solid %4; padding:4px 6px; font-size:11.5px; font-weight:600; }"
-               "QScrollArea#helpTomlScrollArea { background:%1; border:none; }"
+               "QScrollArea#helpTomlScrollArea, QWidget#helpTomlContainer { background:%1; border:none; }"
                "QFrame.tomlCard { background:%3; border:1px solid %4; border-radius:7px; }"
                "QLabel.tomlHeader { color:%5; font-family:monospace; font-weight:700; font-size:12.5px; background:transparent; }"
                "QLabel.tomlSummary { color:%7; font-size:11.5px; background:transparent; }"
