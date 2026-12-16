@@ -34,7 +34,8 @@ A native Qt6 Widgets cross-platform terminal emulator (**Linux**, **WSL2**, **ma
 - **Native session & layout persistence:** Save tabs, custom tab titles, nested split trees (orientations & ratios), pane working directories (`OSC 7` + Linux `/proc/<pid>/cwd`), per-pane command history IDs, and window geometry to `~/.config/ghostty-union/session.json`. Prompts on manual window close (with single-window **Save & Close** or multi-window **Save All (N)** array support), or save anytime via `Ctrl+Shift+S` / tab bar context menu. Restores automatically on launch unless `-d`, `--no-restore`, `--profile`, or `--shell` is passed.
 - **Per-tab & per-pane shell profiles (Windows, Linux, macOS):** Auto-discovers installed shells—including **PowerShell 7**, **Windows PowerShell**, **Command Prompt**, **Git Bash**, and registered **WSL2 distributions** on Windows, plus **Zsh**, **Bash**, **Fish**, **PowerShell (`pwsh`)**, **Nushell**, and **sh** on Linux/macOS—and merges optional custom profiles from `~/.config/ghostty-union/profiles.json`. Use the tab bar `+` / `▾` split-button to launch tabs in any shell, **Switch Current Pane Shell**, or choose **Set Default Profile**; right-click any pane for **Switch Pane Shell** / **Split Right With Shell** / **Split Down With Shell** (or tabs for **New Tab With Shell** / **Switch Active Pane Shell** / **Duplicate Tab**); and plain-split panes to inherit the active pane's shell. Mixed-shell layouts persist and restore across restarts in `session.json`.
 - **Per-pane isolated shell history (Linux, macOS, Windows):** Each terminal split/tab starts with its own isolated history file under `<config>/pane-history/<paneId>.history` (`Zsh`, `Bash`, and `PowerShell`/`pwsh` `PSReadLine`), keeping Up-Arrow isolated per pane, persisting saved session panes across restarts, skipping unused history files for non-wrapped shells (`cmd.exe`, `wsl.exe`, `/bin/sh`), and automatically cleaning up unsaved/closed pane histories without disturbing concurrent windows.
-- **Compact nested context menus & dockable Config & Keymap Help guide:** Terminal right-click menus keep **Copy**, **Paste**, **Split Right**, **Split Down** (plus hovered image/link actions) 1-click at top level while nesting **Pane & Splits**, **Terminal**, **Config**, and **Help** submenus; tab-bar menus keep core tab actions top-level with **Shell**, **Layout & Session**, **Config**, and **Help** submenus. Open **Help → Config & Keymap Guide…** (or **Help → Dock Guide as Side Pane**) for a terminal-themed (`Solar Forge` / `Ollie` + `[colors]`) **Quick Guide**, searchable 47-action **Key Map**, and 12-section **TOML Reference** with 1-click snippet copying that docks cleanly beside your tabs or pops back out while preserving tab/search/scroll state and updating live on config reload or theme change.
+- **Workspace Setup presets & Easy Commands:** Click the tab-bar **Workspace Setup** button to capture, create, edit, delete, or launch named multi-tab/multi-pane layouts (with per-pane shell profiles, working directories, and labels) stored atomically (`0600`) in `workspaces.json` (override via `GHOSTTY_UNION_WORKSPACES_PATH`; opt out of managed Zsh/Bash OSC 133 hooks via `GHOSTTY_UNION_NO_OSC133=1`). Manage Global, Preset, or Pane-scoped **Common Commands**, append them into any primary-screen pane without running Enter via the per-pane Easy Commands trigger, bookmark executed OSC 133 command rows on hover, and save or dismiss non-blocking 3x repeat suggestions (excluding echo-off prompts, alt-screen TUIs, leading-space commands, and inline secrets).
+- **Compact nested context menus & dockable Help guide:** Terminal right-click menus keep **Copy**, **Paste**, **Split Right**, **Split Down** top-level with **Pane & Splits**, **Terminal**, **Config**, and **Help** submenus; tab-bar menus keep core tab actions top-level with **Shell**, **Layout & Session**, **Config**, and **Help** submenus. Open **Help → Config & Keymap Guide…** (or **Dock Guide as Side Pane**) for a themed **Quick Guide**, searchable 47-action **Key Map**, and 12-section **TOML Reference** with 1-click snippet copying.
 
 ---
 
@@ -383,16 +384,12 @@ ghostty-union --help                  # Show CLI options
 │   ├── TerminalTabPane.{h,cpp} # Dynamic split tree, drag-and-drop swap/dock/detach, zoom
 │   ├── TerminalWidget.{h,cpp}  # libghostty-vt surface, PTY, renderer, OSC 133;D sanitization
 │   ├── TerminalVtConfig.{h,cpp} # libghostty-vt options, bounded OSC 52/5522 clipboard, & terminfo probe
-│   ├── TerminalLink.{h,cpp} # OSC 8 & regex URL/file:line:col resolver
-│   ├── TerminalLinkLauncher.{h,cpp} # Configurable direct-argv editor launcher & system fallback
-│   ├── KeyMap.{h,cpp}       # Qt QKeyEvent -> GhosttyKeyEvent mapping (with macOS Ctrl/Cmd inversion)
+│   ├── Workspace{Model,Store,Codec,Registry}.* # Locked 0600 workspaces.json store, codec, & live multi-window sync
+│   ├── WorkspaceSetupDialog.{h,cpp} & SavedCommandsDialog.{h,cpp} # Solar Forge preset & Common Commands modals
+│   ├── Command{Filter,Tracker}.{h,cpp} & PaneCommandOverlay.{h,cpp} # Fail-closed OSC 133 capture & per-pane overlays
+│   ├── ShellIntegrationScripts.{h,cpp} # Opt-out Zsh/Bash OSC 133 & per-pane history wrapper scripts
+│   ├── TerminalLink{,Launcher}.{h,cpp} & KeyMap.{h,cpp} # Links, direct-argv opener, & Qt->Ghostty key mapping
 │   └── Theme.h              # Solar Forge chrome & terminal palettes (Solar Forge, Ollie)
-├── third_party/
-│   └── tomlplusplus/        # Vendored MIT-licensed toml++ v3.4.0 single-header parser
-└── tests/
-    ├── config_test.cpp      # TOML parsing, precedence, starter scaffolding, & watcher tests
-    ├── keybinds_test.cpp    # OS/DE presets, layered overrides, macOS swap, & conflict tests
-    ├── config_ui_test.cpp   # End-to-end UI dispatch, live reload, VT clipboard/cursor, & telemetry tests
-    ├── help_guide_test.cpp  # Nested context menus, dockable Help guide, live sync, & shortcut isolation tests
-    └── smoke_test.cpp       # Core QtTest suite (isolated offscreen QPA)
+├── third_party/tomlplusplus/ # Vendored MIT-licensed toml++ v3.4.0 single-header parser
+└── tests/                   # QtTest suites: config, keybinds, config_ui, config_reload, help_guide, workspace_{store,ui}, command_tracker, smoke
 ```

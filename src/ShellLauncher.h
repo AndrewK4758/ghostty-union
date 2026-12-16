@@ -36,8 +36,15 @@ struct ShellLaunchRequest {
     QString bashRcPath;
     bool hasGhosttyTerminfo = false;
     bool hasGhosttyResources = false;
+    bool disableOsc133Integration = false;
     QString terminfoOverride;
     QString ghosttyTerminfoDir;
+};
+
+struct RestoredCwdResult {
+    QString path;
+    bool usedFallback = false;
+    QString diagnostic;
 };
 
 struct ShellLaunchPlan {
@@ -60,6 +67,12 @@ struct ShellLaunchPlan {
 [[nodiscard]] bool isValidWslGuestPath(const QString &path);
 [[nodiscard]] QString quoteWin32Arg(const QString &arg);
 [[nodiscard]] QString buildWin32CommandLine(const QString &program, const QStringList &args);
+
+[[nodiscard]] RestoredCwdResult resolveRestoredCwdWithDiagnostic(
+    const ShellProfile &profile,
+    const QString &savedCwd,
+    TargetOs os = currentTargetOs(),
+    const QString &fallbackHome = {});
 
 [[nodiscard]] QString resolveRestoredCwd(const ShellProfile &profile,
                                          const QString &savedCwd,

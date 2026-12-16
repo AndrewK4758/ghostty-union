@@ -130,28 +130,45 @@ QString buildWin32CommandLine(const QString &program, const QStringList &args) {
     return cmdLine;
 }
 
+RestoredCwdResult resolveRestoredCwdWithDiagnostic(const ShellProfile &profile,
+                                                     const QString &savedCwd,
+                                                     TargetOs os,
+                                                     const QString &fallbackHome) {
+    const QString trimmed = savedCwd.trimmed();
+    if (profile.kind == ShellKind::WindowsWsl && os == TargetOs::Windows) {
+        if (isValidWslGuestPath(trimmed)) {
+            return {trimmed, false, {}};
+        }
+        if (isValidNativeCwdForOs(trimmed, os)) {
+            return {toWindowsSeparators(trimmed), false, {}};
+        }
+        if (trimmed.isEmpty()) {
+            return {QStringLiteral("~"), false, {}};
+        }
+        return {QStringLiteral("~"),
+                true,
+                QStringLiteral("Working directory unavailable (%1); fell back to ~").arg(trimmed)};
+    }
+
+    if (isValidNativeCwdForOs(trimmed, os)) {
+        const QString resolved =
+            (os == currentTargetOs()) ? QFileInfo(trimmed).absoluteFilePath() : trimmed;
+        return {resolved, false, {}};
+    }
+    const QString home = defaultFallbackHome(fallbackHome);
+    if (trimmed.isEmpty()) {
+        return {home, false, {}};
+    }
+    return {home,
+            true,
+            QStringLiteral("Working directory unavailable (%1); fell back to %2").arg(trimmed, home)};
+}
+
 QString resolveRestoredCwd(const ShellProfile &profile,
                            const QString &savedCwd,
                            TargetOs os,
                            const QString &fallbackHome) {
-    const QString trimmed = savedCwd.trimmed();
-    if (profile.kind == ShellKind::WindowsWsl && os == TargetOs::Windows) {
-        if (isValidWslGuestPath(trimmed)) {
-            return trimmed;
-        }
-        if (isValidNativeCwdForOs(trimmed, os)) {
-            return toWindowsSeparators(trimmed);
-        }
-        return QStringLiteral("~");
-    }
-
-    if (isValidNativeCwdForOs(trimmed, os)) {
-        if (os == currentTargetOs()) {
-            return QFileInfo(trimmed).absoluteFilePath();
-        }
-        return trimmed;
-    }
-    return defaultFallbackHome(fallbackHome);
+    return resolveRestoredCwdWithDiagnostic(profile, savedCwd, os, fallbackHome).path;
 }
 
 QString resolveInitialCwd(const ShellProfile &targetProfile,

@@ -62,6 +62,10 @@ add_library(ghostty-union-core STATIC
     src/AppConfigTemplate.cpp
     src/AppConfigWatcher.cpp
     src/AppConfigWatcher.h
+    src/CommandFilter.cpp
+    src/CommandFilter.h
+    src/CommandTracker.cpp
+    src/CommandTracker.h
     src/ConfigBannerWidget.cpp
     src/ConfigBannerWidget.h
     src/ConfigHelpContent.cpp
@@ -72,10 +76,16 @@ add_library(ghostty-union-core STATIC
     src/ContextMenuBuilder.h
     src/MainWindow.cpp
     src/MainWindow.h
+    src/PaneCommandOverlay.cpp
+    src/PaneCommandOverlay.h
     src/PaneHistory.cpp
     src/PaneHistory.h
+    src/SavedCommandsDialog.cpp
+    src/SavedCommandsDialog.h
     src/SessionState.cpp
     src/SessionState.h
+    src/ShellIntegrationScripts.cpp
+    src/ShellIntegrationScripts.h
     src/ShellLauncher.cpp
     src/ShellLauncher.h
     src/ShellLauncherCwd.cpp
@@ -104,6 +114,15 @@ add_library(ghostty-union-core STATIC
     src/Theme.h
     src/UpdateChecker.cpp
     src/UpdateChecker.h
+    src/WorkspaceCodec.cpp
+    src/WorkspaceModalTheme.h
+    src/WorkspaceModel.h
+    src/WorkspaceRegistry.cpp
+    src/WorkspaceRegistry.h
+    src/WorkspaceSetupDialog.cpp
+    src/WorkspaceSetupDialog.h
+    src/WorkspaceStore.cpp
+    src/WorkspaceStore.h
 )
 
 target_include_directories(ghostty-union-core PUBLIC
@@ -218,10 +237,28 @@ add_executable(ghostty-union-help-tests
 target_link_libraries(ghostty-union-help-tests PRIVATE ghostty-union-core Qt6::Test)
 target_compile_options(ghostty-union-help-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
+add_executable(ghostty-union-workspace-store-tests
+    tests/workspace_store_test.cpp
+)
+target_link_libraries(ghostty-union-workspace-store-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-workspace-store-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
+add_executable(ghostty-union-command-tracker-tests
+    tests/command_tracker_test.cpp
+)
+target_link_libraries(ghostty-union-command-tracker-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-command-tracker-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
+add_executable(ghostty-union-workspace-ui-tests
+    tests/workspace_ui_test.cpp
+)
+target_link_libraries(ghostty-union-workspace-ui-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-workspace-ui-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
 include(GNUInstallDirs)
 
 set(GHOSTTY_UNION_TEST_ISO_ENV
-    "GHOSTTY_UNION_CONFIG_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-isolated/no-config.toml;GHOSTTY_UNION_PROFILES_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-isolated/no-profiles.json;XDG_CURRENT_DESKTOP=;XDG_SESSION_DESKTOP=")
+    "GHOSTTY_UNION_CONFIG_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-isolated/no-config.toml;GHOSTTY_UNION_PROFILES_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-isolated/no-profiles.json;GHOSTTY_UNION_WORKSPACES_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-isolated/no-workspaces.json;XDG_CURRENT_DESKTOP=;XDG_SESSION_DESKTOP=")
 
 add_test(NAME ghostty_union_config_tests COMMAND ghostty-union-config-tests)
 set_tests_properties(ghostty_union_config_tests PROPERTIES
@@ -249,6 +286,24 @@ set_tests_properties(ghostty_union_config_reload_tests PROPERTIES
 
 add_test(NAME ghostty_union_help_tests COMMAND ghostty-union-help-tests)
 set_tests_properties(ghostty_union_help_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
+)
+
+add_test(NAME ghostty_union_workspace_store_tests COMMAND ghostty-union-workspace-store-tests)
+set_tests_properties(ghostty_union_workspace_store_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
+)
+
+add_test(NAME ghostty_union_command_tracker_tests COMMAND ghostty-union-command-tracker-tests)
+set_tests_properties(ghostty_union_command_tracker_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
+)
+
+add_test(NAME ghostty_union_workspace_ui_tests COMMAND ghostty-union-workspace-ui-tests)
+set_tests_properties(ghostty_union_workspace_ui_tests PROPERTIES
     TIMEOUT 120
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
 )

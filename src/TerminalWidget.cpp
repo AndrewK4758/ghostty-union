@@ -1,6 +1,9 @@
 #include "TerminalWidget.h"
+#include "CommandFilter.h"
 #include "ContextMenuBuilder.h"
+#include "PaneCommandOverlay.h"
 #include "TerminalVtConfig.h"
+#include "WorkspaceRegistry.h"
 #include "KeyMap.h"
 #include "PaneHistory.h"
 #include "SessionState.h"
@@ -71,6 +74,7 @@
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 #endif
 
@@ -1278,6 +1282,13 @@ TerminalWidget::TerminalWidget(const QString &workingDirectory,
     });
 
     ensureGhosttySysImageDecoderInstalled();
+    m_commandTracker = std::make_unique<GhosttyUnionWorkspace::CommandTracker>();
+    m_commandOverlay = new PaneCommandOverlay(this, m_workspaceRegistry.data());
+    connect(this, &TerminalWidget::commandSuggestionRequested, this, [this](const QString &cmd) {
+        if (m_commandOverlay) {
+            m_commandOverlay->showSuggestion(cmd);
+        }
+    });
     updateFontMetrics();
     if (!initGhostty()) {
         return;
@@ -1368,6 +1379,9 @@ void TerminalWidget::stopPty() {
 
 TerminalWidget::~TerminalWidget() {
     stopPty();
+    if (m_commandTracker) {
+        m_commandTracker->clearTrackedRows();
+    }
     if (m_historyFileCreated && !m_preserveHistoryOnDestroy && !m_paneId.isEmpty() &&
         !GhosttyUnionSession::savedSessionPaneIds().contains(m_paneId)) {
         GhosttyUnionHistory::removePaneHistory(m_paneId);
@@ -1435,6 +1449,13 @@ bool TerminalWidget::switchShellProfile(const GhosttyUnionShell::ShellProfile &p
         GhosttyUnionHistory::removePaneHistory(oldPaneId);
     }
 
+    if (m_commandTracker) {
+        m_commandTracker->resetSessionTracking();
+    }
+    if (m_commandOverlay) {
+        m_commandOverlay->hideSuggestion();
+        m_commandOverlay->updateHoverRow(std::nullopt, true);
+    }
     resetTerminal();
     m_title = m_shellProfile.fallbackTitle();
     Q_EMIT titleChanged(m_title);
@@ -1697,6 +1718,11 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExi
         launchReq.terminfoOverride = m_config->terminal.terminfo;
     }
     launchReq.hasGhosttyResources = QFileInfo(QStringLiteral("/usr/share/ghostty")).isDir();
+    const QString osc133OptOut =
+        m_shellProfile.env.contains(QStringLiteral("GHOSTTY_UNION_NO_OSC133"))
+            ? m_shellProfile.env.value(QStringLiteral("GHOSTTY_UNION_NO_OSC133")).trimmed()
+            : qEnvironmentVariable("GHOSTTY_UNION_NO_OSC133").trimmed();
+    launchReq.disableOsc133Integration = (osc133OptOut == QLatin1String("1"));
     if (m_shellProfile.kind == GhosttyUnionShell::ShellKind::PosixZsh) {
         launchReq.zshWrapperDir = GhosttyUnionHistory::ensureZshWrapperDir();
         launchReq.ghosttyZshEnvPath = GhosttyUnionHistory::detectGhosttyZshEnvPath();
@@ -2436,6 +2462,9 @@ void TerminalWidget::feedVtBytes(const QByteArray &bytes) {
 
 void TerminalWidget::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
+    if (m_commandOverlay) {
+        m_commandOverlay->syncGeometry();
+    }
     if (hasActivePty()) {
         // Coalesce transient reparent/layout geometries so zsh ZLE doesn't receive a SIGWINCH storm.
         m_resizeCoalesceTimer.start();
@@ -2565,6 +2594,21 @@ void TerminalWidget::updateRenderState(bool forceAllDirty) {
 
     m_cursor = GHOSTTY_INIT_SIZED(GhosttyRenderStateCursor);
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR, &m_cursor);
+
+    if (m_commandOverlay) {
+        GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+        bool mouseTracking = false;
+        const bool isPrimary =
+            ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS &&
+            screen == GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+        ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &mouseTracking);
+        if (!isPrimary || mouseTracking) {
+            m_commandOverlay->hideRowSaveButton();
+        }
+        if (m_commandOverlay->suggestionToast() && m_commandOverlay->suggestionToast()->isVisible()) {
+            m_commandOverlay->syncGeometry();
+        }
+    }
 
     m_colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_COLORS, &m_colors);
@@ -3231,6 +3275,10 @@ bool TerminalWidget::executeTerminalAction(GhosttyUnionKeybinds::ActionId action
             };
             ghostty_terminal_scroll_viewport(m_terminal, sb);
             updateRenderState(false);
+            if (m_commandOverlay) {
+                m_commandOverlay->updateHoverRow(std::nullopt, true);
+                m_commandOverlay->syncGeometry();
+            }
             update();
         }
         return true;
@@ -3244,6 +3292,10 @@ bool TerminalWidget::executeTerminalAction(GhosttyUnionKeybinds::ActionId action
             };
             ghostty_terminal_scroll_viewport(m_terminal, sb);
             updateRenderState(false);
+            if (m_commandOverlay) {
+                m_commandOverlay->updateHoverRow(std::nullopt, true);
+                m_commandOverlay->syncGeometry();
+            }
             update();
         }
         return true;
@@ -3488,6 +3540,10 @@ void TerminalWidget::scrollViewportToThumbTop(qreal desiredThumbTop) {
 
     ghostty_terminal_scroll_viewport(m_terminal, sb);
     updateRenderState(false);
+    if (m_commandOverlay) {
+        m_commandOverlay->updateHoverRow(std::nullopt, true);
+        m_commandOverlay->syncGeometry();
+    }
     update();
 }
 
@@ -3686,6 +3742,12 @@ void TerminalWidget::resetTerminal() {
     m_placementsInitialized = false;
     m_kittyAnimTimer.stop();
     m_renderHoldTimer.stop();
+    if (m_commandTracker) {
+        m_commandTracker->clearTrackedRows();
+    }
+    if (m_commandOverlay) {
+        m_commandOverlay->updateHoverRow(std::nullopt, true);
+    }
     ghostty_terminal_reset(m_terminal);
     updateRenderState(true);
     update();
@@ -3962,6 +4024,9 @@ void TerminalWidget::mousePressEvent(QMouseEvent *event) {
 
     m_lastMousePos = event->position();
     m_mouseInside = true;
+    if (m_commandOverlay) {
+        m_commandOverlay->updateHoverRow(std::nullopt, true);
+    }
 
     if (isInScrollbarZone(event->position())) {
         if (event->button() == Qt::LeftButton) {
@@ -4205,6 +4270,9 @@ void TerminalWidget::mouseMoveEvent(QMouseEvent *event) {
     updateScrollbarHoverState(event->position());
     if (m_scrollbarHovered && !m_selecting && event->buttons() == Qt::NoButton) {
         clearHoveredLink();
+        if (m_commandOverlay) {
+            m_commandOverlay->updateHoverRow(std::nullopt, true);
+        }
         event->accept();
         return;
     }
@@ -4215,6 +4283,23 @@ void TerminalWidget::mouseMoveEvent(QMouseEvent *event) {
     bool tracking = false;
     if (!shiftBypass && m_terminal) {
         ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
+    }
+
+    if (m_commandOverlay && m_commandTracker) {
+        GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+        const bool isPrimary =
+            m_terminal &&
+            ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS &&
+            screen == GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+        const bool suppress = m_selecting || m_scrollbarDragging || m_splitDragging ||
+                              m_scrollbarHovered || tracking || !isPrimary;
+        std::optional<GhosttyUnionWorkspace::TrackedRowMatch> match;
+        uint16_t hoverCol = 0;
+        uint16_t hoverRow = 0;
+        if (!suppress && strictCellAt(event->position(), hoverCol, hoverRow)) {
+            match = m_commandTracker->trackedCommandAtViewportRow(hoverRow);
+        }
+        m_commandOverlay->updateHoverRow(std::move(match), suppress);
     }
 
     if (tracking && !m_selecting) {
@@ -4247,6 +4332,9 @@ void TerminalWidget::leaveEvent(QEvent *event) {
         animateSplitGrip(m_splitDragging ? 1.0 : 0.0);
     }
     clearHoveredLink();
+    if (m_commandOverlay && !rect().contains(mapFromGlobal(QCursor::pos()))) {
+        m_commandOverlay->updateHoverRow(std::nullopt, true);
+    }
     refreshMouseCursor();
     QWidget::leaveEvent(event);
 }
@@ -4286,6 +4374,10 @@ void TerminalWidget::wheelEvent(QWheelEvent *event) {
     };
     ghostty_terminal_scroll_viewport(m_terminal, sb);
     updateRenderState(false);
+    if (m_commandOverlay) {
+        m_commandOverlay->updateHoverRow(std::nullopt, true);
+        m_commandOverlay->syncGeometry();
+    }
     update();
 }
 
@@ -4825,6 +4917,83 @@ void TerminalWidget::pasteText(const QString &text,
             ghostty_terminal_paste(m_terminal, &req, &written);
         }
     }
+}
+
+void TerminalWidget::setWorkspaceRegistry(GhosttyUnionWorkspace::WorkspaceRegistry *registry) {
+    m_workspaceRegistry = registry;
+    if (m_commandOverlay) {
+        m_commandOverlay->setWorkspaceRegistry(registry);
+    }
+}
+
+void TerminalWidget::setPresetMetadata(const QString &presetId, const QString &paneLabel) {
+    m_presetId = presetId.trimmed();
+    m_paneLabel = paneLabel.trimmed();
+    if (m_commandOverlay) {
+        m_commandOverlay->syncGeometry();
+    }
+}
+
+bool TerminalWidget::insertSavedCommand(const QString &command, QString *rejectReasonOut) {
+    auto fail = [&](const char *seamReason, const QString &userMsg) {
+        QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION"
+                            << " event_name=workspace.command.insert_blocked"
+                            << " reason=" << seamReason << "\n";
+        if (rejectReasonOut) {
+            *rejectReasonOut = userMsg;
+        }
+        Q_EMIT commandInsertionBlocked(userMsg);
+        return false;
+    };
+
+    if (m_startShellPending) {
+        ensureShellSpawned();
+    }
+    if (!m_terminal) {
+        return fail("no_terminal", QStringLiteral("Terminal session is not initialized."));
+    }
+    if (!hasActivePty() && !m_ptyOutputSpy) {
+        return fail("inactive_pty", QStringLiteral("No active shell is running in this pane."));
+    }
+
+    GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+    if (ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) != GHOSTTY_SUCCESS ||
+        screen != GHOSTTY_TERMINAL_SCREEN_PRIMARY) {
+        return fail("alternate_screen",
+                    QStringLiteral("Cannot insert a saved command while a full-screen application is active."));
+    }
+
+    const auto valid = GhosttyUnionWorkspace::validateSavedCommandInput(command);
+    if (!valid.valid) {
+        return fail("invalid_command", valid.reason);
+    }
+
+    constexpr GhosttyTerminalScrollViewport bottom{
+        .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM,
+        .value = {},
+    };
+    ghostty_terminal_scroll_viewport(m_terminal, bottom);
+
+    PasteContext ctx{valid.normalized.toUtf8()};
+    const char *mimeStr = "text/plain";
+    const GhosttyString mime{reinterpret_cast<const uint8_t *>(mimeStr), std::strlen(mimeStr)};
+
+    GhosttyPaste req = GHOSTTY_INIT_SIZED(GhosttyPaste);
+    req.location = GHOSTTY_CLIPBOARD_LOCATION_STANDARD;
+    req.source = GHOSTTY_PASTE_SOURCE_TEXT;
+    req.mimes = &mime;
+    req.mimes_len = 1;
+    req.reader = GhosttyMimeReader{&pasteMimeReader, &ctx};
+    req.allow_unsafe = false;
+
+    bool written = false;
+    const GhosttyResult res = ghostty_terminal_paste(m_terminal, &req, &written);
+    if (res != GHOSTTY_SUCCESS || !written) {
+        return fail("paste_rejected", QStringLiteral("Command insertion was rejected by the terminal."));
+    }
+    updateRenderState(false);
+    update();
+    return true;
 }
 
 void TerminalWidget::zoomIn() {
@@ -5716,9 +5885,15 @@ void TerminalWidget::onReset(GhosttyTerminal /*terminal*/, void *userdata) {
     self->m_renderHoldTimer.stop();
     self->m_blinkVisible = true;
     self->m_rowCache.clear();
+    if (self->m_commandTracker) {
+        self->m_commandTracker->clearTrackedRows();
+    }
+    if (self->m_commandOverlay) {
+        self->m_commandOverlay->updateHoverRow(std::nullopt, true);
+    }
 }
 
-void TerminalWidget::onSemanticPrompt(GhosttyTerminal /*terminal*/,
+void TerminalWidget::onSemanticPrompt(GhosttyTerminal terminal,
                                       void *userdata,
                                       const GhosttyTerminalSemanticPrompt *event) {
     auto *self = static_cast<TerminalWidget *>(userdata);
@@ -5728,6 +5903,41 @@ void TerminalWidget::onSemanticPrompt(GhosttyTerminal /*terminal*/,
     if (event->kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END) {
         self->m_pendingCommandEndSanitize = true;
     }
+    if (!self->m_commandTracker) {
+        return;
+    }
+
+    GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+    const bool isPrimary =
+        terminal &&
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS &&
+        screen == GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+
+    bool echoOffCanonical = false;
+#ifndef Q_OS_WIN
+    if (self->m_ptyMasterFd >= 0) {
+        struct termios tio{};
+        if (::tcgetattr(self->m_ptyMasterFd, &tio) != 0) {
+            echoOffCanonical = true;
+        } else {
+            echoOffCanonical = GhosttyUnionWorkspace::isPosixTermiosEchoOffCanonical(
+                static_cast<unsigned long>(tio.c_lflag));
+        }
+    }
+#endif
+
+    self->m_commandTracker->onSemanticPrompt(
+        terminal,
+        event,
+        isPrimary,
+        echoOffCanonical,
+        [self](const QString &normalized) {
+            return self->m_workspaceRegistry &&
+                   self->m_workspaceRegistry->isCommandSaved(normalized, self->m_presetId, self->m_paneLabel);
+        },
+        [self](const QString &normalized) {
+            Q_EMIT self->commandSuggestionRequested(normalized);
+        });
 }
 
 void TerminalWidget::onDesktopNotification(GhosttyTerminal /*terminal*/,
