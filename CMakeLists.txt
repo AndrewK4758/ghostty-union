@@ -257,73 +257,69 @@ target_compile_options(ghostty-union-workspace-ui-tests PRIVATE ${GHOSTTY_UNION_
 
 include(GNUInstallDirs)
 
-set(GHOSTTY_UNION_TEST_ISO_ENV
-    "GHOSTTY_UNION_CONFIG_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-isolated/no-config.toml;GHOSTTY_UNION_PROFILES_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-isolated/no-profiles.json;GHOSTTY_UNION_WORKSPACES_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-isolated/no-workspaces.json;XDG_CURRENT_DESKTOP=;XDG_SESSION_DESKTOP=")
+function(ghostty_union_add_test test_name target_name)
+    add_test(NAME "${test_name}" COMMAND "${target_name}")
+    set(_iso_root "${CMAKE_CURRENT_BINARY_DIR}/test-isolated/${test_name}")
+    set(_env
+        "QT_QPA_PLATFORM=offscreen"
+        "GHOSTTY_UNION_NO_UPDATE_CHECK=1"
+        "GHOSTTY_UNION_CONFIG_PATH=${_iso_root}/no-config.toml"
+        "GHOSTTY_UNION_PROFILES_PATH=${_iso_root}/no-profiles.json"
+        "GHOSTTY_UNION_WORKSPACES_PATH=${_iso_root}/no-workspaces.json"
+        "GHOSTTY_UNION_SESSION_PATH=${_iso_root}/session.json"
+        "GHOSTTY_UNION_UPDATE_STATE_PATH=${_iso_root}/update-state.json"
+        "GHOSTTY_UNION_HISTORY_DIR=${_iso_root}/history"
+        "XDG_CURRENT_DESKTOP="
+        "XDG_SESSION_DESKTOP="
+    )
+    set(_env_mod)
+    if(UNIX)
+        file(MAKE_DIRECTORY "${_iso_root}/home")
+        list(APPEND _env
+            "HOME=${_iso_root}/home"
+            "ZDOTDIR=${_iso_root}/home"
+            "XDG_CONFIG_HOME=${_iso_root}/xdg-config"
+            "XDG_DATA_HOME=${_iso_root}/xdg-data"
+            "XDG_CACHE_HOME=${_iso_root}/xdg-cache"
+            "XDG_STATE_HOME=${_iso_root}/xdg-state"
+        )
+        list(APPEND _env_mod
+            "HISTFILE=unset:"
+            "ENV=unset:"
+            "BASH_ENV=unset:"
+            "ZSH_COMPDUMP=unset:"
+            "GHOSTTY_UNION_ORIG_ZDOTDIR=unset:"
+            "GHOSTTY_ZSH_ZDOTDIR=unset:"
+            "GHOSTTY_UNION_GHOSTTY_ZSHENV=unset:"
+            "GHOSTTY_UNION_PANE_HISTFILE=unset:"
+        )
+    endif()
+    list(APPEND _env ${ARGN})
+    set_tests_properties("${test_name}" PROPERTIES
+        TIMEOUT 120
+        ENVIRONMENT "${_env}"
+    )
+    if(_env_mod)
+        set_tests_properties("${test_name}" PROPERTIES ENVIRONMENT_MODIFICATION "${_env_mod}")
+    endif()
+endfunction()
 
-add_test(NAME ghostty_union_config_tests COMMAND ghostty-union-config-tests)
-set_tests_properties(ghostty_union_config_tests PROPERTIES
-    TIMEOUT 120
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${GHOSTTY_UNION_TEST_ISO_ENV}"
-)
-
-add_test(NAME ghostty_union_keybinds_tests COMMAND ghostty-union-keybinds-tests)
-set_tests_properties(ghostty_union_keybinds_tests PROPERTIES
-    TIMEOUT 120
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${GHOSTTY_UNION_TEST_ISO_ENV}"
-)
-
-add_test(NAME ghostty_union_config_ui_tests COMMAND ghostty-union-config-ui-tests)
-set_tests_properties(ghostty_union_config_ui_tests PROPERTIES
-    TIMEOUT 120
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
-)
-
-add_test(NAME ghostty_union_config_reload_tests COMMAND ghostty-union-config-reload-tests)
-set_tests_properties(ghostty_union_config_reload_tests PROPERTIES
-    TIMEOUT 120
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
-)
-
-add_test(NAME ghostty_union_help_tests COMMAND ghostty-union-help-tests)
-set_tests_properties(ghostty_union_help_tests PROPERTIES
-    TIMEOUT 120
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
-)
-
-add_test(NAME ghostty_union_workspace_store_tests COMMAND ghostty-union-workspace-store-tests)
-set_tests_properties(ghostty_union_workspace_store_tests PROPERTIES
-    TIMEOUT 120
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
-)
-
-add_test(NAME ghostty_union_command_tracker_tests COMMAND ghostty-union-command-tracker-tests)
-set_tests_properties(ghostty_union_command_tracker_tests PROPERTIES
-    TIMEOUT 120
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
-)
-
-add_test(NAME ghostty_union_workspace_ui_tests COMMAND ghostty-union-workspace-ui-tests)
-set_tests_properties(ghostty_union_workspace_ui_tests PROPERTIES
-    TIMEOUT 120
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
-)
-
-add_test(NAME ghostty_union_smoke COMMAND ghostty-union-tests)
+ghostty_union_add_test(ghostty_union_config_tests ghostty-union-config-tests)
+ghostty_union_add_test(ghostty_union_keybinds_tests ghostty-union-keybinds-tests)
+ghostty_union_add_test(ghostty_union_config_ui_tests ghostty-union-config-ui-tests)
+ghostty_union_add_test(ghostty_union_config_reload_tests ghostty-union-config-reload-tests)
+ghostty_union_add_test(ghostty_union_help_tests ghostty-union-help-tests)
+ghostty_union_add_test(ghostty_union_workspace_store_tests ghostty-union-workspace-store-tests)
+ghostty_union_add_test(ghostty_union_command_tracker_tests ghostty-union-command-tracker-tests)
+ghostty_union_add_test(ghostty_union_workspace_ui_tests ghostty-union-workspace-ui-tests)
 if(GHOSTTY_UNION_LINUX)
-    set_tests_properties(ghostty_union_smoke PROPERTIES
-        TIMEOUT 120
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_BUILD_DESKTOP=${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop;${GHOSTTY_UNION_TEST_ISO_ENV}"
-    )
+    ghostty_union_add_test(ghostty_union_smoke ghostty-union-tests
+        "GHOSTTY_UNION_BUILD_DESKTOP=${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop")
 elseif(WIN32)
-    set_tests_properties(ghostty_union_smoke PROPERTIES
-        TIMEOUT 120
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_SHELL=cmd.exe;${GHOSTTY_UNION_TEST_ISO_ENV}"
-    )
+    ghostty_union_add_test(ghostty_union_smoke ghostty-union-tests
+        "GHOSTTY_UNION_SHELL=cmd.exe")
 else()
-    set_tests_properties(ghostty_union_smoke PROPERTIES
-        TIMEOUT 120
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${GHOSTTY_UNION_TEST_ISO_ENV}"
-    )
+    ghostty_union_add_test(ghostty_union_smoke ghostty-union-tests)
 endif()
 
 install(TARGETS ghostty-union RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")

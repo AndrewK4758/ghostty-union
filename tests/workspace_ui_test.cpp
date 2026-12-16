@@ -5,6 +5,7 @@
 #include "SessionState.h"
 #include "TerminalTabPane.h"
 #include "TerminalWidget.h"
+#include "TestShellIsolation.h"
 #include "TestStderrCapture.h"
 #include "WorkspaceModel.h"
 #include "WorkspaceRegistry.h"
@@ -48,6 +49,8 @@ class WorkspaceUiTest final : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
+    void initTestCase() { QVERIFY(m_iso.activate()); }
+    void cleanupTestCase() { m_iso.restore(); }
     void testSetupButtonChromeEmptyPopulatedMenusAndModalShortcutYield();
     void testPresetLaunchSplitsFallbackCaptureAndHistoryNonRegression();
     void testSavedCommandsDialogValidationAndMultiWindowSync();
@@ -55,9 +58,16 @@ private Q_SLOTS:
     void testOverlayGeometryDisjointnessAndNarrowThreshold();
     void testOverlayEasyCommandsMenuRowHoverSaveAndThreeRepeatToast();
     void testSuggestionToastSaveFailureAndFatalConfigBannerPreservation();
+
+private:
+    GhosttyUnionTest::ShellTestIsolation m_iso;
 };
 
 void WorkspaceUiTest::testSetupButtonChromeEmptyPopulatedMenusAndModalShortcutYield() {
+    QVERIFY(QStandardPaths::isTestModeEnabled() && qEnvironmentVariable("GHOSTTY_UNION_HISTORY_DIR").startsWith(m_iso.rootPath()));
+#ifndef Q_OS_WIN
+    QVERIFY(QDir::cleanPath(qEnvironmentVariable("HOME")) == QDir::cleanPath(m_iso.homePath()) && QDir::cleanPath(qEnvironmentVariable("ZDOTDIR")) == QDir::cleanPath(m_iso.homePath()));
+#endif
     QTemporaryDir dir; QVERIFY(dir.isValid());
     WorkspaceRegistry reg(dir.filePath(qs("workspaces.json")));
     MainWindow win(dir.path(), nullptr, std::nullopt, std::nullopt, nullptr, {}, {}, nullptr, &reg);
@@ -98,6 +108,9 @@ void WorkspaceUiTest::testPresetLaunchSplitsFallbackCaptureAndHistoryNonRegressi
     const QString d1 = dir.filePath(qs("api")), d2 = dir.filePath(qs("logs"));
     QVERIFY(QDir().mkpath(d1) && QDir().mkpath(d2));
     const QString sessPath = dir.filePath(qs("session.json"));
+    const QByteArray prevSess = qgetenv("GHOSTTY_UNION_SESSION_PATH"), prevHist = qgetenv("GHOSTTY_UNION_HISTORY_DIR");
+    const bool hadSess = qEnvironmentVariableIsSet("GHOSTTY_UNION_SESSION_PATH"), hadHist = qEnvironmentVariableIsSet("GHOSTTY_UNION_HISTORY_DIR");
+    const auto restoreEnv = qScopeGuard([&]() { if (hadSess) qputenv("GHOSTTY_UNION_SESSION_PATH", prevSess); else qunsetenv("GHOSTTY_UNION_SESSION_PATH"); if (hadHist) qputenv("GHOSTTY_UNION_HISTORY_DIR", prevHist); else qunsetenv("GHOSTTY_UNION_HISTORY_DIR"); });
     qputenv("GHOSTTY_UNION_SESSION_PATH", sessPath.toUtf8());
     qputenv("GHOSTTY_UNION_HISTORY_DIR", dir.filePath(qs("hist")).toUtf8());
 

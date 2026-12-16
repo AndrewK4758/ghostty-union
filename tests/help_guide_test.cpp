@@ -4,6 +4,7 @@
 #include "MainWindow.h"
 #include "StatsBarWidget.h"
 #include "TerminalTabPane.h"
+#include "TestShellIsolation.h"
 
 #include <QtCore>
 #include <QtGui>
@@ -86,14 +87,8 @@ private:
     }
 
 private Q_SLOTS:
-    void initTestCase() {
-        QVERIFY(m_dir.isValid());
-        QStandardPaths::setTestModeEnabled(true);
-        QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_dir.path());
-        qputenv("GHOSTTY_UNION_HISTORY_DIR", m_dir.filePath(QStringLiteral("hist")).toUtf8());
-        qputenv("GHOSTTY_UNION_NO_UPDATE_CHECK", "1");
-    }
+    void initTestCase() { QVERIFY(m_dir.isValid()); QVERIFY(m_iso.activate()); }
+    void cleanupTestCase() { m_iso.restore(); }
 
     void testContentEscapingFilteringAndQSettings() {
         const auto cfg = AppConfig::defaults(TargetOs::Linux, DesktopPreset::Gnome);
@@ -383,6 +378,7 @@ private Q_SLOTS:
 
 private:
     QTemporaryDir m_dir;
+    GhosttyUnionTest::ShellTestIsolation m_iso;
 };
 
 QTEST_MAIN(HelpGuideTest)

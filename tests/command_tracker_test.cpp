@@ -4,6 +4,7 @@
 #include "ShellIntegrationScripts.h"
 #include "ShellLauncher.h"
 #include "TerminalWidget.h"
+#include "TestShellIsolation.h"
 #include "TestStderrCapture.h"
 #include "WorkspaceRegistry.h"
 
@@ -34,6 +35,8 @@ class CommandTrackerTest final : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
+    void initTestCase() { QVERIFY(m_iso.activate()); }
+    void cleanupTestCase() { m_iso.restore(); }
     void testBareOsc133AfterCrLfCapturesInputRowAndTracksReflowAndReset();
     void testBottomRowScrollPushAndScrolledUpViewportTracking();
     void testNonOsc133ShellProducesZeroTrackedRows();
@@ -41,6 +44,9 @@ private Q_SLOTS:
     void testEchoOffAltScreenLeadingSpaceSecretsContinuationAndBounds();
     void testInsertSavedCommandBracketedPlainAltScreenAndInvalid();
     void testShellIntegrationOptOutScriptsAndRestoredCwdDiagnostic();
+
+private:
+    GhosttyUnionTest::ShellTestIsolation m_iso;
 };
 
 void CommandTrackerTest::testBareOsc133AfterCrLfCapturesInputRowAndTracksReflowAndReset() {
@@ -271,6 +277,12 @@ void CommandTrackerTest::testInsertSavedCommandBracketedPlainAltScreenAndInvalid
 void CommandTrackerTest::testShellIntegrationOptOutScriptsAndRestoredCwdDiagnostic() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
+    const bool hadHist = qEnvironmentVariableIsSet("GHOSTTY_UNION_HISTORY_DIR");
+    const QByteArray prevHist = qgetenv("GHOSTTY_UNION_HISTORY_DIR");
+    const auto restoreHist = qScopeGuard([&]() {
+        if (hadHist) qputenv("GHOSTTY_UNION_HISTORY_DIR", prevHist);
+        else qunsetenv("GHOSTTY_UNION_HISTORY_DIR");
+    });
     qputenv("GHOSTTY_UNION_HISTORY_DIR", dir.path().toUtf8());
 
     const QByteArray zshScript = GhosttyUnionHistory::zshEnvWrapperScript();
@@ -296,6 +308,8 @@ void CommandTrackerTest::testShellIntegrationOptOutScriptsAndRestoredCwdDiagnost
         env.insert(QStringLiteral("ZDOTDIR"), dir.path());
         env.remove(QStringLiteral("GHOSTTY_UNION_NO_OSC133"));
         env.remove(QStringLiteral("GHOSTTY_UNION_GHOSTTY_ZSHENV"));
+        env.remove(QStringLiteral("GHOSTTY_UNION_ORIG_ZDOTDIR"));
+        env.remove(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"));
         env.remove(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"));
         proc.setProcessEnvironment(env);
         proc.start(zshExe, {QStringLiteral("-i"), QStringLiteral("-f"), QStringLiteral("-c"),
@@ -319,6 +333,7 @@ void CommandTrackerTest::testShellIntegrationOptOutScriptsAndRestoredCwdDiagnost
         env.insert(QStringLiteral("GHOSTTY_RESOURCES_DIR"), dir.filePath(QStringLiteral("no-ghostty")));
         env.insert(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"), dir.filePath(QStringLiteral("bash.hist")));
         env.remove(QStringLiteral("GHOSTTY_UNION_NO_OSC133"));
+        env.remove(QStringLiteral("BASH_ENV"));
         proc.setProcessEnvironment(env);
         proc.start(bashExe, {QStringLiteral("--norc"), QStringLiteral("--noprofile"), QStringLiteral("-c"),
                              QStringLiteral("unset _ghostty_executing; source \"$1\"; "
