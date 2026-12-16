@@ -7,6 +7,7 @@
 #include <QPainterPath>
 #include <QPixmap>
 #include <QPoint>
+#include <QPointer>
 #include <QRectF>
 #include <QSize>
 #include <QTimer>
@@ -24,6 +25,7 @@
 #include <ghostty/vt.h>
 
 #include "AppConfig.h"
+#include "CommandTracker.h"
 #include "ShellLauncher.h"
 #include "ShellProfile.h"
 #include "TerminalLink.h"
@@ -37,6 +39,11 @@ class QEvent;
 class QShowEvent;
 class QSocketNotifier;
 class QVariantAnimation;
+class PaneCommandOverlay;
+
+namespace GhosttyUnionWorkspace {
+class WorkspaceRegistry;
+}
 
 /**
  * Qt terminal surface widget powered by libghostty-vt (`1.0.1`) and a Linux PTY.
@@ -123,6 +130,16 @@ public:
     void setLinkOpenHandlerForTesting(LinkOpenHandler handler);
     void setPtyOutputSpyForTesting(std::function<void(const QByteArray &)> spy);
 
+    void setWorkspaceRegistry(GhosttyUnionWorkspace::WorkspaceRegistry *registry);
+    void setPresetMetadata(const QString &presetId, const QString &paneLabel);
+    [[nodiscard]] QString presetId() const { return m_presetId; }
+    [[nodiscard]] QString paneLabel() const { return m_paneLabel; }
+    bool insertSavedCommand(const QString &command, QString *rejectReasonOut = nullptr);
+    [[nodiscard]] GhosttyUnionWorkspace::CommandTracker *commandTracker() const {
+        return m_commandTracker.get();
+    }
+    [[nodiscard]] PaneCommandOverlay *commandOverlay() const { return m_commandOverlay; }
+
 Q_SIGNALS:
     void titleChanged(const QString &title);
     void pwdChanged(const QString &pwd);
@@ -143,7 +160,13 @@ Q_SIGNALS:
     void terminalThemeRequested(GhosttyUnionTheme::TerminalThemeId id);
     void checkForUpdatesRequested();
     void openConfigRequested();
+    void manageSavedCommandsRequested();
+    void commandInsertionBlocked(const QString &reason);
+    void commandSuggestionRequested(const QString &normalizedCommand);
     void reloadConfigRequested();
+    void copyConfigPathRequested();
+    void openHelpGuideRequested();
+    void dockHelpGuideRequested();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -445,4 +468,9 @@ private:
     GhosttyUnionTheme::TerminalThemeId m_themeId = GhosttyUnionTheme::TerminalThemeId::SolarForge;
     LinkOpenHandler m_linkOpenHandler;
     std::function<void(const QByteArray &)> m_ptyOutputSpy;
+    QPointer<GhosttyUnionWorkspace::WorkspaceRegistry> m_workspaceRegistry;
+    QString m_presetId;
+    QString m_paneLabel;
+    std::unique_ptr<GhosttyUnionWorkspace::CommandTracker> m_commandTracker;
+    PaneCommandOverlay *m_commandOverlay = nullptr;
 };

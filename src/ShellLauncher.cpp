@@ -222,10 +222,18 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
         unsetInternalEnv(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"));
     }
 
+    const bool osc133Disabled =
+        request.disableOsc133Integration ||
+        (request.profile.env.value(QStringLiteral("GHOSTTY_UNION_NO_OSC133")).trimmed() ==
+         QLatin1String("1"));
+    if (osc133Disabled) {
+        setInternalEnv(QStringLiteral("GHOSTTY_UNION_NO_OSC133"), QStringLiteral("1"));
+    }
+
     if (request.profile.kind == ShellKind::PosixZsh) {
         if (plan.historyMode == HistoryMode::ZshWrapper && !request.zshWrapperDir.isEmpty()) {
             setInternalEnv(QStringLiteral("ZDOTDIR"), request.zshWrapperDir);
-            if (!request.ghosttyZshEnvPath.isEmpty()) {
+            if (!osc133Disabled && !request.ghosttyZshEnvPath.isEmpty()) {
                 setInternalEnv(QStringLiteral("GHOSTTY_UNION_GHOSTTY_ZSHENV"), request.ghosttyZshEnvPath);
                 if (!request.origZdotDir.isEmpty()) {
                     setInternalEnv(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"), request.origZdotDir);
@@ -242,13 +250,19 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
                     unsetInternalEnv(QStringLiteral("GHOSTTY_UNION_ORIG_ZDOTDIR"));
                 }
             }
-        } else if (!request.ghosttyZshDir.isEmpty()) {
+        } else if (!osc133Disabled && !request.ghosttyZshDir.isEmpty()) {
             if (!request.origZdotDir.isEmpty()) {
                 setInternalEnv(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"), request.origZdotDir);
             } else {
                 unsetInternalEnv(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"));
             }
             setInternalEnv(QStringLiteral("ZDOTDIR"), request.ghosttyZshDir);
+        } else if (osc133Disabled) {
+            unsetInternalEnv(QStringLiteral("GHOSTTY_UNION_GHOSTTY_ZSHENV"));
+            unsetInternalEnv(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR"));
+            if (!request.origZdotDir.isEmpty()) {
+                setInternalEnv(QStringLiteral("ZDOTDIR"), request.origZdotDir);
+            }
         }
     }
 

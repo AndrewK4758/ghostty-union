@@ -14,14 +14,24 @@
 #include "UpdateChecker.h"
 
 class ConfigBannerWidget;
+class ConfigHelpWidget;
 class QCloseEvent;
+class QDialog;
+class QMenu;
+class QSplitter;
 class QTabWidget;
 class QToolButton;
+class SavedCommandsDialog;
 class StatsBarWidget;
 class TerminalTabPane;
+class WorkspaceSetupDialog;
 
 namespace GhosttyUnionConfig {
 class AppConfigWatcher;
+}
+namespace GhosttyUnionWorkspace {
+struct WorkspacePreset;
+class WorkspaceRegistry;
 }
 
 /**
@@ -40,7 +50,8 @@ public:
         const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr,
         const GhosttyUnionConfig::CliConfigOverrides &cliOverrides = {},
         const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics = {},
-        GhosttyUnionConfig::AppConfigWatcher *configWatcher = nullptr);
+        GhosttyUnionConfig::AppConfigWatcher *configWatcher = nullptr,
+        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr);
     explicit MainWindow(
         const GhosttyUnionSession::SessionWindowState &sessionState,
         QWidget *parent = nullptr,
@@ -48,7 +59,8 @@ public:
         const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr,
         const GhosttyUnionConfig::CliConfigOverrides &cliOverrides = {},
         const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics = {},
-        GhosttyUnionConfig::AppConfigWatcher *configWatcher = nullptr);
+        GhosttyUnionConfig::AppConfigWatcher *configWatcher = nullptr,
+        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr);
     ~MainWindow() override;
 
     void applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
@@ -57,8 +69,23 @@ public:
     [[nodiscard]] std::shared_ptr<const GhosttyUnionConfig::AppConfig> activeConfig() const { return m_config; }
     [[nodiscard]] ConfigBannerWidget *configBanner() const { return m_configBanner; }
     [[nodiscard]] StatsBarWidget *statsBar() const { return m_statsBar; }
+    [[nodiscard]] GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry() const;
+    void showWorkspaceSetupMenu();
+    void openWorkspaceSetupDialog(bool captureCurrent = false);
+    void openSavedCommandsDialog();
+    bool launchWorkspacePreset(const QString &presetId, bool openInNewWindow = false);
+    [[nodiscard]] bool isAnyModalVisible() const;
+    [[nodiscard]] bool shouldYieldShortcutDispatch() const;
     void reloadConfig();
     void openConfigFile();
+    void copyConfigPath();
+    void openHelpGuide();
+    void dockHelpGuide();
+    void popOutHelpGuide();
+    void closeHelpGuide();
+    [[nodiscard]] ConfigHelpWidget *helpWidget() const;
+    [[nodiscard]] bool isHelpVisible() const;
+    [[nodiscard]] bool isHelpDocked() const;
     void toggleTelemetryBar();
 
     void setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool persist = true);
@@ -91,13 +118,22 @@ private:
     class TabRenameModalOverlay;
     class UpdatePromptModalOverlay;
 
+    explicit MainWindow(
+        const GhosttyUnionWorkspace::WorkspacePreset &preset,
+        std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride,
+        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
+        const GhosttyUnionConfig::CliConfigOverrides &cliOverrides,
+        const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics,
+        GhosttyUnionConfig::AppConfigWatcher *configWatcher,
+        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry);
+
     void initWindowChrome();
     void restoreSessionWindowState(const GhosttyUnionSession::SessionWindowState &sessionState);
     [[nodiscard]] TerminalTabPane *currentPane() const;
     [[nodiscard]] bool isTabCloseModalVisible() const;
     [[nodiscard]] bool isTabRenameModalVisible() const;
     [[nodiscard]] bool isSessionSaveModalVisible() const;
-    [[nodiscard]] bool isAnyModalVisible() const;
+    bool appendWorkspacePresetTabs(const GhosttyUnionWorkspace::WorkspacePreset &preset);
     void showShellProfileMenu();
     void adoptTerminalInNewTab(TerminalWidget *term);
     void wirePaneSignals(TerminalTabPane *pane);
@@ -115,7 +151,13 @@ private:
     void closeTabAt(int index);
     void wireShortcuts();
     void dispatchAction(GhosttyUnionKeybinds::ActionId action);
-    [[nodiscard]] bool shouldYieldShortcutDispatch() const;
+    [[nodiscard]] bool isFocusInsideDockedHelp() const;
+    [[nodiscard]] bool isWidgetInsideDockedHelp(const QWidget *widget) const;
+    void ensureHelpWidget();
+    void dockHelpGuideInternal(bool reloadPrefs);
+    void syncHelpGuide();
+    void applyClampedHelpDockWidth();
+    void teardownHelpHost();
     void ensureUpdateChecker();
     void updateWindowTitle();
     [[nodiscard]] QSet<QString> livePaneIds() const;
@@ -123,14 +165,23 @@ private:
 
     StatsBarWidget *m_statsBar = nullptr;
     ConfigBannerWidget *m_configBanner = nullptr;
+    QSplitter *m_workspaceSplitter = nullptr;
     QTabWidget *m_tabs = nullptr;
+    QWidget *m_helpDockContainer = nullptr;
+    QPointer<QDialog> m_helpDialog;
+    QPointer<ConfigHelpWidget> m_helpWidget;
     QToolButton *m_newTabButton = nullptr;
     QToolButton *m_shellProfileButton = nullptr;
+    QToolButton *m_setupButton = nullptr;
+    QPointer<QMenu> m_workspaceSetupMenu;
     QList<QPointer<TerminalTabPane>> m_tabHistory;
     TabCloseModalOverlay *m_closeModal = nullptr;
     TabRenameModalOverlay *m_renameModal = nullptr;
     SessionSaveModalOverlay *m_sessionSaveModal = nullptr;
     UpdatePromptModalOverlay *m_updateModal = nullptr;
+    WorkspaceSetupDialog *m_workspaceSetupModal = nullptr;
+    SavedCommandsDialog *m_savedCommandsModal = nullptr;
+    QPointer<GhosttyUnionWorkspace::WorkspaceRegistry> m_workspaceRegistry;
     GhosttyUnionUpdate::UpdateCheckClient *m_updateChecker = nullptr;
     QPointer<TerminalTabPane> m_pendingClosePane;
     QPointer<TerminalTabPane> m_pendingRenamePane;
@@ -143,4 +194,6 @@ private:
     bool m_telemetryVisible = true;
     bool m_bypassSavePrompt = false;
     bool m_manualUpdateCheckPending = false;
+    bool m_helpDocked = false;
+    int m_helpDockWidth = 420;
 };

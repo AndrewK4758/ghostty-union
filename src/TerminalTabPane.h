@@ -15,6 +15,10 @@
 class QResizeEvent;
 class TerminalWidget;
 
+namespace GhosttyUnionWorkspace {
+class WorkspaceRegistry;
+}
+
 /**
  * Container managing a dynamic split tree of TerminalWidget panes inside one tab.
  *
@@ -44,16 +48,22 @@ public:
         const QString &workingDirectory = {},
         QWidget *parent = nullptr,
         const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile = std::nullopt,
-        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr);
+        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr,
+        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr);
     explicit TerminalTabPane(
         TerminalWidget *adoptedTerminal,
         QWidget *parent = nullptr,
-        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr);
+        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr,
+        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr);
     explicit TerminalTabPane(
         const GhosttyUnionSession::SessionTabState &sessionState,
         GhosttyUnionTheme::TerminalThemeId themeId,
         QWidget *parent = nullptr,
-        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr);
+        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr,
+        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr,
+        const QString &presetId = {},
+        const QList<QString> &leafLabels = {},
+        QStringList *fallbackDiagnosticsOut = nullptr);
     ~TerminalTabPane() override = default;
 
     void applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config);
@@ -63,6 +73,7 @@ public:
     [[nodiscard]] bool isZoomed() const { return m_zoomed; }
 
     [[nodiscard]] TerminalWidget *activeTerminal() const { return m_active; }
+    [[nodiscard]] QList<TerminalWidget *> terminals() const;
     [[nodiscard]] std::optional<GhosttyUnionShell::ShellProfile> activeShellProfile() const;
     bool switchActiveShellProfile(const GhosttyUnionShell::ShellProfile &profile);
     [[nodiscard]] int terminalCount() const;
@@ -103,6 +114,11 @@ Q_SIGNALS:
     void checkForUpdatesRequested();
     void openConfigRequested();
     void reloadConfigRequested();
+    void copyConfigPathRequested();
+    void openHelpGuideRequested();
+    void dockHelpGuideRequested();
+    void manageSavedCommandsRequested();
+    void commandInsertionBlocked(const QString &reason);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -145,5 +161,6 @@ private:
     QString m_customTitle;
     GhosttyUnionTheme::TerminalThemeId m_themeId = GhosttyUnionTheme::TerminalThemeId::SolarForge;
     std::shared_ptr<const GhosttyUnionConfig::AppConfig> m_config;
+    QPointer<GhosttyUnionWorkspace::WorkspaceRegistry> m_workspaceRegistry;
     DropOverlayWidget *m_dropOverlay = nullptr;
 };

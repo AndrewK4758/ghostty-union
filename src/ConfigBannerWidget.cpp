@@ -23,6 +23,7 @@ ConfigBannerWidget::ConfigBannerWidget(QWidget *parent)
 
     m_summaryLabel = new QLabel(this);
     m_summaryLabel->setObjectName(QStringLiteral("configBannerSummary"));
+    m_summaryLabel->setTextFormat(Qt::PlainText);
     m_summaryLabel->setFocusPolicy(Qt::NoFocus);
     m_summaryLabel->setWordWrap(false);
     m_summaryLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -108,6 +109,9 @@ void ConfigBannerWidget::setDiagnostics(const QString &configPath,
 }
 
 void ConfigBannerWidget::showInfoNotice(const QString &message) {
+    if (isVisible() && m_severity == GhosttyUnionConfig::DiagnosticSeverity::Error) {
+        return;
+    }
     if (message.trimmed().isEmpty()) {
         clear();
         return;
@@ -115,8 +119,9 @@ void ConfigBannerWidget::showInfoNotice(const QString &message) {
     m_severity = GhosttyUnionConfig::DiagnosticSeverity::Info;
     applySeverityStyle(m_severity);
     m_summaryLabel->setText(message);
-    setToolTip(message);
-    m_summaryLabel->setToolTip(message);
+    const QString escapedTip = Qt::convertFromPlainText(message);
+    setToolTip(escapedTip);
+    m_summaryLabel->setToolTip(escapedTip);
     setVisible(true);
 }
 

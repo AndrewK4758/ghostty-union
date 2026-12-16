@@ -7,6 +7,7 @@
 #include "TerminalLink.h"
 #include "TerminalTabPane.h"
 #include "TerminalWidget.h"
+#include "TestShellIsolation.h"
 #include "UpdateChecker.h"
 
 #include <QAbstractButton>
@@ -77,8 +78,7 @@ constexpr int kLiveShellTimeoutMs = 8000;
 constexpr int kLiveShellTimeoutMs = 5000;
 #endif
 
-std::unique_ptr<QTemporaryDir> g_testHistoryDir;
-QByteArray g_prevHistoryDirEnv;
+std::unique_ptr<GhosttyUnionTest::ShellTestIsolation> g_shellIsolation;
 
 #if GHOSTTY_UNION_USE_KSYSGUARD
 class FakeKSystemStatsDaemon;
@@ -266,86 +266,22 @@ KSysGuard::SensorDataList FakeKSystemStatsAdaptor::sensorData(const QStringList 
     return m_daemon ? m_daemon->sensorData(sensorIds) : KSysGuard::SensorDataList{};
 }
 #endif
-bool g_hadHistoryDirEnv = false;
-bool g_hadNoUpdateCheckEnv = false;
-QByteArray g_prevNoUpdateCheckEnv;
-std::unique_ptr<QTemporaryDir> g_testIsoDir;
-bool g_hadConfigPathEnv = false;
-QByteArray g_prevConfigPathEnv;
-bool g_hadProfilesPathEnv = false;
-QByteArray g_prevProfilesPathEnv;
-bool g_hadXdgCurrentEnv = false;
-QByteArray g_prevXdgCurrentEnv;
-bool g_hadXdgSessionEnv = false;
-QByteArray g_prevXdgSessionEnv;
-
 class GhosttyUnionSmokeTest final : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
     [[maybe_unused]] static void initTestCase() {
-        g_testIsoDir = std::make_unique<QTemporaryDir>();
-        QVERIFY(g_testIsoDir->isValid());
-        QStandardPaths::setTestModeEnabled(true);
-        QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, g_testIsoDir->path());
-
-        auto isolateVar = [](const char *name, bool &had, QByteArray &prev, const QByteArray &val) {
-            had = qEnvironmentVariableIsSet(name);
-            if (had) prev = qgetenv(name);
-            if (val.isEmpty()) qunsetenv(name);
-            else qputenv(name, val);
-        };
-        isolateVar("GHOSTTY_UNION_CONFIG_PATH", g_hadConfigPathEnv, g_prevConfigPathEnv,
-                   g_testIsoDir->filePath(QStringLiteral("no-config.toml")).toUtf8());
-        isolateVar("GHOSTTY_UNION_PROFILES_PATH", g_hadProfilesPathEnv, g_prevProfilesPathEnv,
-                   g_testIsoDir->filePath(QStringLiteral("no-profiles.json")).toUtf8());
-        isolateVar("XDG_CURRENT_DESKTOP", g_hadXdgCurrentEnv, g_prevXdgCurrentEnv, {});
-        isolateVar("XDG_SESSION_DESKTOP", g_hadXdgSessionEnv, g_prevXdgSessionEnv, {});
-
-        g_hadNoUpdateCheckEnv = qEnvironmentVariableIsSet("GHOSTTY_UNION_NO_UPDATE_CHECK");
-        if (g_hadNoUpdateCheckEnv) {
-            g_prevNoUpdateCheckEnv = qgetenv("GHOSTTY_UNION_NO_UPDATE_CHECK");
-        }
-        qputenv("GHOSTTY_UNION_NO_UPDATE_CHECK", "1");
-
-        g_hadHistoryDirEnv = qEnvironmentVariableIsSet("GHOSTTY_UNION_HISTORY_DIR");
-        if (g_hadHistoryDirEnv) {
-            g_prevHistoryDirEnv = qgetenv("GHOSTTY_UNION_HISTORY_DIR");
-        } else {
-            g_testHistoryDir = std::make_unique<QTemporaryDir>();
-            QVERIFY(g_testHistoryDir->isValid());
-            qputenv("GHOSTTY_UNION_HISTORY_DIR", g_testHistoryDir->path().toUtf8());
-        }
+        g_shellIsolation = std::make_unique<GhosttyUnionTest::ShellTestIsolation>();
+        QVERIFY(g_shellIsolation->activate());
 #if defined(Q_OS_WIN)
         ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-        if (qEnvironmentVariableIsEmpty("GHOSTTY_UNION_SHELL")) {
-            qputenv("GHOSTTY_UNION_SHELL", "cmd.exe");
-        }
 #endif
     }
 
     [[maybe_unused]] static void cleanupTestCase() {
-        auto restoreVar = [](const char *name, bool had, const QByteArray &prev) {
-            if (had) qputenv(name, prev);
-            else qunsetenv(name);
-        };
-        restoreVar("GHOSTTY_UNION_CONFIG_PATH", g_hadConfigPathEnv, g_prevConfigPathEnv);
-        restoreVar("GHOSTTY_UNION_PROFILES_PATH", g_hadProfilesPathEnv, g_prevProfilesPathEnv);
-        restoreVar("XDG_CURRENT_DESKTOP", g_hadXdgCurrentEnv, g_prevXdgCurrentEnv);
-        restoreVar("XDG_SESSION_DESKTOP", g_hadXdgSessionEnv, g_prevXdgSessionEnv);
-        g_testIsoDir.reset();
-
-        if (!g_hadNoUpdateCheckEnv) {
-            qunsetenv("GHOSTTY_UNION_NO_UPDATE_CHECK");
-        } else {
-            qputenv("GHOSTTY_UNION_NO_UPDATE_CHECK", g_prevNoUpdateCheckEnv);
-        }
-        if (!g_hadHistoryDirEnv) {
-            qunsetenv("GHOSTTY_UNION_HISTORY_DIR");
-            g_testHistoryDir.reset();
-        } else {
-            qputenv("GHOSTTY_UNION_HISTORY_DIR", g_prevHistoryDirEnv);
+        if (g_shellIsolation) {
+            g_shellIsolation->restore();
+            g_shellIsolation.reset();
         }
     }
 
@@ -2536,8 +2472,10 @@ private Q_SLOTS:
                                      termMenu->isVisible(),
                                  2000);
         QVERIFY(termMenu->styleSheet().contains(QLatin1String("#FFD300")));
+        auto *paneSplitsMenu = termMenu->findChild<QMenu *>(QStringLiteral("paneSplitsSubMenu"));
+        QVERIFY(paneSplitsMenu != nullptr);
         QAction *termRenameAct = nullptr;
-        for (QAction *act : termMenu->actions()) {
+        for (QAction *act : paneSplitsMenu->actions()) {
             if (act->text().contains(QLatin1String("Rename Tab"))) {
                 termRenameAct = act;
                 break;
@@ -2659,8 +2597,10 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT((termMenu = term.findChild<QMenu *>(QStringLiteral("terminalContextMenu"))) != nullptr &&
                                      termMenu->isVisible(),
                                  2000);
+        auto *terminalSubMenu = termMenu->findChild<QMenu *>(QStringLiteral("terminalSubMenu"));
+        QVERIFY(terminalSubMenu != nullptr);
         bool hasSoftReset = false;
-        for (QAction *act : termMenu->actions()) {
+        for (QAction *act : terminalSubMenu->actions()) {
             if (act->text().contains(QLatin1String("Reset Input Modes"))) {
                 hasSoftReset = true;
                 break;
@@ -2888,9 +2828,13 @@ private Q_SLOTS:
 #if !defined(Q_OS_LINUX)
         QSKIP("FreeDesktop .desktop launcher check is Linux-only");
 #endif
-        const QByteArray desktopPathBytes = qgetenv("GHOSTTY_UNION_BUILD_DESKTOP");
-        QVERIFY(!desktopPathBytes.isEmpty());
-        QFile f(QString::fromLocal8Bit(desktopPathBytes));
+        QString desktopPath = QString::fromLocal8Bit(qgetenv("GHOSTTY_UNION_BUILD_DESKTOP"));
+        if (desktopPath.isEmpty()) {
+            desktopPath = QDir(QCoreApplication::applicationDirPath())
+                              .filePath(QStringLiteral("ghostty-union.desktop"));
+        }
+        QVERIFY(!desktopPath.isEmpty());
+        QFile f(desktopPath);
         QVERIFY2(f.open(QIODevice::ReadOnly | QIODevice::Text), "Configured ghostty-union.desktop missing");
         const QString content = QString::fromUtf8(f.readAll());
         QVERIFY(!content.contains(QLatin1String("@GHOSTTY_UNION_")));
@@ -3971,8 +3915,10 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT((tabMenu = win.findChild<QMenu *>(QStringLiteral("tabBarContextMenu"))) != nullptr &&
                                      tabMenu->isVisible(),
                                  2000);
+        auto *tabHelpMenu = tabMenu->findChild<QMenu *>(QStringLiteral("helpSubMenu"));
+        QVERIFY(tabHelpMenu != nullptr);
         bool hasCheckInTabMenu = false;
-        for (QAction *act : tabMenu->actions()) {
+        for (QAction *act : tabHelpMenu->actions()) {
             if (act->text().contains(QLatin1String("Check for Updates"))) {
                 hasCheckInTabMenu = true;
                 break;
@@ -3990,8 +3936,10 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT((termMenu = term0->findChild<QMenu *>(QStringLiteral("terminalContextMenu"))) != nullptr &&
                                      termMenu->isVisible(),
                                  2000);
+        auto *termHelpMenu = termMenu->findChild<QMenu *>(QStringLiteral("helpSubMenu"));
+        QVERIFY(termHelpMenu != nullptr);
         QAction *termCheckAct = nullptr;
-        for (QAction *act : termMenu->actions()) {
+        for (QAction *act : termHelpMenu->actions()) {
             if (act->text().contains(QLatin1String("Check for Updates"))) {
                 termCheckAct = act;
                 break;
@@ -5036,6 +4984,129 @@ private Q_SLOTS:
         TerminalWidget envTerm(rootTmp.path(), nullptr, /*startShell=*/false);
         QCOMPARE(envTerm.shellProfile().kind, ShellKind::PosixSh);
         QCOMPARE(envTerm.shellProfile().program, shExe);
+#endif
+    }
+
+    [[maybe_unused]] static void testLiveShellEnvironmentIsolationAndHostHomeProtection() {
+        QVERIFY(g_shellIsolation && g_shellIsolation->isActive());
+        QVERIFY(QStandardPaths::isTestModeEnabled());
+        const QString sandboxRoot = QDir::cleanPath(g_shellIsolation->rootPath());
+        auto verifyUnderSandbox = [&](const char *varName) {
+            const QString val = QDir::cleanPath(qEnvironmentVariable(varName));
+            QVERIFY2(!val.isEmpty(), varName);
+            QVERIFY2(val.startsWith(sandboxRoot),
+                     qPrintable(QStringLiteral("%1=%2").arg(QLatin1String(varName), val)));
+        };
+        verifyUnderSandbox("GHOSTTY_UNION_HISTORY_DIR");
+        verifyUnderSandbox("GHOSTTY_UNION_CONFIG_PATH");
+        verifyUnderSandbox("GHOSTTY_UNION_PROFILES_PATH");
+        verifyUnderSandbox("GHOSTTY_UNION_WORKSPACES_PATH");
+        verifyUnderSandbox("GHOSTTY_UNION_SESSION_PATH");
+        verifyUnderSandbox("GHOSTTY_UNION_UPDATE_STATE_PATH");
+#ifndef Q_OS_WIN
+        verifyUnderSandbox("HOME");
+        verifyUnderSandbox("ZDOTDIR");
+        verifyUnderSandbox("XDG_CONFIG_HOME");
+        verifyUnderSandbox("XDG_DATA_HOME");
+        verifyUnderSandbox("XDG_CACHE_HOME");
+        verifyUnderSandbox("XDG_STATE_HOME");
+        const QString isoHome = QDir::cleanPath(qEnvironmentVariable("HOME"));
+        QCOMPARE(isoHome, QDir::cleanPath(g_shellIsolation->homePath()));
+        QCOMPARE(QDir::cleanPath(qEnvironmentVariable("ZDOTDIR")), isoHome);
+        QCOMPARE(QDir::cleanPath(QDir::homePath()), isoHome);
+        QVERIFY(QFileInfo::exists(QDir(isoHome).filePath(QStringLiteral(".zshenv"))));
+        QVERIFY(QFileInfo::exists(QDir(isoHome).filePath(QStringLiteral(".zshrc"))));
+        QVERIFY(!qEnvironmentVariableIsSet("HISTFILE"));
+        QVERIFY(!qEnvironmentVariableIsSet("ENV"));
+        QVERIFY(!qEnvironmentVariableIsSet("BASH_ENV"));
+        QVERIFY(!qEnvironmentVariableIsSet("ZSH_COMPDUMP"));
+
+        // Verify ShellTestIsolation defeats a hostile external host HOME with a pre-existing
+        // .zsh_history.LOCK and blocking .zshrc/.zshenv, spawns a live shell within timeout,
+        // leaves hostile dotfiles untouched, and cleans up + restores env on teardown.
+        QTemporaryDir hostileHome;
+        QVERIFY(hostileHome.isValid());
+        const QString hostileMarker = hostileHome.filePath(QStringLiteral("hostile-rc-ran"));
+        const QString hostileHist = hostileHome.filePath(QStringLiteral(".zsh_history"));
+        const QString hostileLock = hostileHome.filePath(QStringLiteral(".zsh_history.LOCK"));
+        const QString hostilePaneHist = hostileHome.filePath(QStringLiteral(".config/ghostty-union/pane-history"));
+        auto writeHostile = [](const QString &path, const QByteArray &data) -> bool {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+                   f.write(data) == static_cast<qint64>(data.size()) && f.flush();
+        };
+        QVERIFY(writeHostile(hostileHist, QByteArrayLiteral("echo host_history\n")));
+        QVERIFY(writeHostile(hostileLock, QByteArrayLiteral("stale-lock\n")));
+        const QByteArray hostileRc =
+            QStringLiteral("touch \"%1\"; sleep 10; exit 99\n").arg(hostileMarker).toUtf8();
+        QVERIFY(writeHostile(hostileHome.filePath(QStringLiteral(".zshrc")), hostileRc));
+        QVERIFY(writeHostile(hostileHome.filePath(QStringLiteral(".zshenv")), hostileRc));
+
+        const QByteArray savedHome = qgetenv("HOME");
+        const QByteArray savedZdot = qgetenv("ZDOTDIR");
+        const QByteArray savedHistDir = qgetenv("GHOSTTY_UNION_HISTORY_DIR");
+        const auto restoreOuter = qScopeGuard([&]() {
+            qputenv("HOME", savedHome);
+            qputenv("ZDOTDIR", savedZdot);
+            qputenv("GHOSTTY_UNION_HISTORY_DIR", savedHistDir);
+            qunsetenv("HISTFILE");
+        });
+
+        qputenv("HOME", hostileHome.path().toUtf8());
+        qputenv("ZDOTDIR", hostileHome.path().toUtf8());
+        qputenv("HISTFILE", hostileHist.toUtf8());
+        qputenv("GHOSTTY_UNION_HISTORY_DIR", hostilePaneHist.toUtf8());
+
+        QString innerRoot;
+        {
+            GhosttyUnionTest::ShellTestIsolation innerIso;
+            QVERIFY(innerIso.activate(/*isolateQtGlobals=*/false));
+            innerRoot = innerIso.rootPath();
+            QCOMPARE(QDir::cleanPath(qEnvironmentVariable("HOME")), QDir::cleanPath(innerIso.homePath()));
+            QCOMPARE(QDir::cleanPath(qEnvironmentVariable("ZDOTDIR")), QDir::cleanPath(innerIso.homePath()));
+            QCOMPARE(QDir::cleanPath(qEnvironmentVariable("GHOSTTY_UNION_HISTORY_DIR")),
+                     QDir::cleanPath(innerIso.historyPath()));
+            QVERIFY(!qEnvironmentVariableIsSet("HISTFILE"));
+
+            GhosttyUnionShell::ShellProfile prof;
+            const QString zshExe = QStandardPaths::findExecutable(QStringLiteral("zsh"));
+            if (!zshExe.isEmpty()) {
+                prof.id = QStringLiteral("zsh");
+                prof.displayName = QStringLiteral("Zsh");
+                prof.program = zshExe;
+                prof.kind = GhosttyUnionShell::ShellKind::PosixZsh;
+            } else {
+                prof.id = QStringLiteral("sh");
+                prof.displayName = QStringLiteral("sh");
+                prof.program = QStringLiteral("/bin/sh");
+                prof.kind = GhosttyUnionShell::ShellKind::PosixSh;
+            }
+            TerminalWidget term(innerIso.homePath(), nullptr, /*startShell=*/true, {}, prof);
+            term.resize(640, 360);
+            term.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&term));
+            term.setFocus();
+            QTest::keyClicks(&term, QStringLiteral("echo __ISOLATED_LIVE_OK__"));
+            QTest::keyClick(&term, Qt::Key_Return);
+            QTRY_VERIFY_WITH_TIMEOUT(
+                term.plainTextSnapshot().contains(QLatin1String("__ISOLATED_LIVE_OK__")),
+                kLiveShellTimeoutMs);
+        }
+
+        QVERIFY(!QDir(innerRoot).exists());
+        QCOMPARE(QDir::cleanPath(qEnvironmentVariable("HOME")), QDir::cleanPath(hostileHome.path()));
+        QCOMPARE(QDir::cleanPath(qEnvironmentVariable("ZDOTDIR")), QDir::cleanPath(hostileHome.path()));
+        QCOMPARE(QDir::cleanPath(qEnvironmentVariable("HISTFILE")), QDir::cleanPath(hostileHist));
+        QCOMPARE(QDir::cleanPath(qEnvironmentVariable("GHOSTTY_UNION_HISTORY_DIR")),
+                 QDir::cleanPath(hostilePaneHist));
+        QVERIFY(!QFileInfo::exists(hostileMarker));
+        QVERIFY(!QFileInfo::exists(hostilePaneHist));
+        QFile lockCheck(hostileLock);
+        QVERIFY(lockCheck.open(QIODevice::ReadOnly));
+        QCOMPARE(lockCheck.readAll(), QByteArrayLiteral("stale-lock\n"));
+        QFile histCheck(hostileHist);
+        QVERIFY(histCheck.open(QIODevice::ReadOnly));
+        QCOMPARE(histCheck.readAll(), QByteArrayLiteral("echo host_history\n"));
 #endif
     }
 };

@@ -6,6 +6,7 @@
 #include "TerminalTabPane.h"
 #include "TerminalVtConfig.h"
 #include "TerminalWidget.h"
+#include "TestShellIsolation.h"
 #include "UpdateChecker.h"
 
 #include <QApplication>
@@ -59,12 +60,10 @@ class ConfigUiTest final : public QObject {
 private Q_SLOTS:
     void initTestCase() {
         QVERIFY(m_tempDir.isValid());
-        QStandardPaths::setTestModeEnabled(true);
-        QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_tempDir.path());
-        qputenv("GHOSTTY_UNION_HISTORY_DIR", m_tempDir.filePath(QStringLiteral("hist")).toUtf8());
-        qputenv("GHOSTTY_UNION_NO_UPDATE_CHECK", "1");
+        QVERIFY(m_iso.activate());
     }
+
+    void cleanupTestCase() { m_iso.restore(); }
 
     void testUnifiedDispatchModalLightboxAndPtyUnbind() {
         const QString cfgPath = m_tempDir.filePath(QStringLiteral("dispatch.toml"));
@@ -423,6 +422,7 @@ private Q_SLOTS:
 
 private:
     QTemporaryDir m_tempDir;
+    GhosttyUnionTest::ShellTestIsolation m_iso;
 };
 
 QTEST_MAIN(ConfigUiTest)

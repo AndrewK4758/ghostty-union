@@ -5,6 +5,7 @@
 #include "SessionState.h"
 #include "ShellProfile.h"
 #include "Theme.h"
+#include "WorkspaceRegistry.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -169,6 +170,7 @@ int main(int argc, char *argv[]) {
         GhosttyUnionConfig::loadAppConfig(cliOverrides);
 
     auto *configWatcher = new GhosttyUnionConfig::AppConfigWatcher(cliOverrides, &app);
+    auto *workspaceRegistry = new GhosttyUnionWorkspace::WorkspaceRegistry(QString(), &app);
     configWatcher->configure(cfgResult.resolvedPath,
                              cfgResult.config->config.autoReload,
                              cfgResult.contentSha256,
@@ -226,7 +228,8 @@ int main(int argc, char *argv[]) {
             MainWindow *primaryWin = nullptr;
             for (const GhosttyUnionSession::SessionWindowState &winState : savedSession->windows) {
                 auto *win = new MainWindow(winState, nullptr, themeOverride,
-                                           cfgResult.config, cliOverrides, cfgResult.diagnostics, configWatcher);
+                                           cfgResult.config, cliOverrides, cfgResult.diagnostics,
+                                           configWatcher, workspaceRegistry);
                 win->setAttribute(Qt::WA_DeleteOnClose);
                 win->setWindowIcon(appIcon);
                 if (winState.maximized) {
@@ -246,7 +249,7 @@ int main(int argc, char *argv[]) {
     }
 
     MainWindow win(parser.value(cwdOpt), nullptr, themeOverride, cliProfile.profile,
-                   cfgResult.config, cliOverrides, cfgResult.diagnostics, configWatcher);
+                   cfgResult.config, cliOverrides, cfgResult.diagnostics, configWatcher, workspaceRegistry);
     win.setWindowIcon(appIcon);
     win.show();
     if (cfgResult.config->updates.checkOnStartup) {
