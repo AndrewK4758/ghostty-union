@@ -267,6 +267,7 @@ function(ghostty_union_add_test test_name target_name)
         "GHOSTTY_UNION_PROFILES_PATH=${_iso_root}/no-profiles.json"
         "GHOSTTY_UNION_WORKSPACES_PATH=${_iso_root}/no-workspaces.json"
         "GHOSTTY_UNION_SESSION_PATH=${_iso_root}/session.json"
+        "GHOSTTY_UNION_UPDATE_STATE_PATH=${_iso_root}/update-state.json"
         "GHOSTTY_UNION_HISTORY_DIR=${_iso_root}/history"
         "XDG_CURRENT_DESKTOP="
         "XDG_SESSION_DESKTOP="
@@ -287,6 +288,10 @@ function(ghostty_union_add_test test_name target_name)
             "ENV=unset:"
             "BASH_ENV=unset:"
             "ZSH_COMPDUMP=unset:"
+            "GHOSTTY_UNION_ORIG_ZDOTDIR=unset:"
+            "GHOSTTY_ZSH_ZDOTDIR=unset:"
+            "GHOSTTY_UNION_GHOSTTY_ZSHENV=unset:"
+            "GHOSTTY_UNION_PANE_HISTFILE=unset:"
         )
     endif()
     list(APPEND _env ${ARGN})

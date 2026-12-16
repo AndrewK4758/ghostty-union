@@ -46,11 +46,18 @@ public:
         const QString xdgCache = rootDir.filePath(QStringLiteral("xdg-cache"));
         const QString xdgState = rootDir.filePath(QStringLiteral("xdg-state"));
 
+        auto abortSetup = [&]() -> bool {
+            m_root.reset();
+            m_homePath.clear();
+            m_historyPath.clear();
+            m_settingsPath.clear();
+            return false;
+        };
+
         for (const QString &dir : {m_homePath, m_historyPath, m_settingsPath,
                                    xdgConfig, xdgData, xdgCache, xdgState}) {
             if (!QDir().mkpath(dir)) {
-                m_root.reset();
-                return false;
+                return abortSetup();
             }
         }
 
@@ -63,8 +70,7 @@ public:
             !writeMinimalRc(QStringLiteral(".zshrc"), QByteArrayLiteral("# isolated test zshrc\nPS1='%# '\n")) ||
             !writeMinimalRc(QStringLiteral(".bashrc"), QByteArrayLiteral("# isolated test bashrc\nPS1='$ '\n")) ||
             !writeMinimalRc(QStringLiteral(".profile"), QByteArrayLiteral("# isolated test profile\n"))) {
-            m_root.reset();
-            return false;
+            return abortSetup();
         }
 
         m_isolatedQtGlobals = isolateQtGlobals;
@@ -96,6 +102,10 @@ public:
         unsetEnv("ENV");
         unsetEnv("BASH_ENV");
         unsetEnv("ZSH_COMPDUMP");
+        unsetEnv("GHOSTTY_UNION_ORIG_ZDOTDIR");
+        unsetEnv("GHOSTTY_ZSH_ZDOTDIR");
+        unsetEnv("GHOSTTY_UNION_GHOSTTY_ZSHENV");
+        unsetEnv("GHOSTTY_UNION_PANE_HISTFILE");
 #else
         if (qEnvironmentVariableIsEmpty("GHOSTTY_UNION_SHELL")) {
             setEnv("GHOSTTY_UNION_SHELL", QByteArrayLiteral("cmd.exe"));
