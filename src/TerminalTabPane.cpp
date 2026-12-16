@@ -2,6 +2,7 @@
 #include "ShellLauncher.h"
 #include "TerminalWidget.h"
 #include "Theme.h"
+#include "WorkspaceRegistry.h"
 
 #include <QDir>
 #include <QEasingCurve>
@@ -180,24 +181,31 @@ private:
 TerminalTabPane::TerminalTabPane(const QString &workingDirectory,
                                  QWidget *parent,
                                  const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile,
-                                 const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config)
+                                 const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
+                                 GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry)
     : QWidget(parent),
-      m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()) {
+      m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()),
+      m_workspaceRegistry(workspaceRegistry) {
     m_themeId = m_config->theme.name;
     initLayout(createTerminal(workingDirectory, {}, shellProfile));
 }
 
 TerminalTabPane::TerminalTabPane(TerminalWidget *adoptedTerminal,
                                  QWidget *parent,
-                                 const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config)
+                                 const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
+                                 GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry)
     : QWidget(parent),
       m_config(config ? config
                       : (adoptedTerminal && adoptedTerminal->activeConfig()
                              ? adoptedTerminal->activeConfig()
-                             : GhosttyUnionConfig::AppConfig::defaults())) {
+                             : GhosttyUnionConfig::AppConfig::defaults())),
+      m_workspaceRegistry(workspaceRegistry) {
     m_themeId = m_config->theme.name;
     TerminalWidget *first = adoptedTerminal ? adoptedTerminal : createTerminal({});
     if (adoptedTerminal) {
+        if (m_workspaceRegistry) {
+            adoptedTerminal->setWorkspaceRegistry(m_workspaceRegistry.data());
+        }
         wireTerminal(adoptedTerminal);
     }
     initLayout(first);
@@ -206,11 +214,16 @@ TerminalTabPane::TerminalTabPane(TerminalWidget *adoptedTerminal,
 TerminalTabPane::TerminalTabPane(const GhosttyUnionSession::SessionTabState &sessionState,
                                  GhosttyUnionTheme::TerminalThemeId themeId,
                                  QWidget *parent,
-                                 const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config)
+                                 const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
+                                 GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry,
+                                 const QString &presetId,
+                                 const QList<QString> &leafLabels,
+                                 QStringList *fallbackDiagnosticsOut)
     : QWidget(parent),
       m_customTitle(sessionState.customTitle.trimmed()),
       m_themeId(themeId),
-      m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()) {
+      m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()),
+      m_workspaceRegistry(workspaceRegistry) {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -252,11 +265,24 @@ TerminalTabPane::TerminalTabPane(const GhosttyUnionSession::SessionTabState &ses
 
     const GhosttyUnionShell::ShellCatalog restoreCatalog = GhosttyUnionShell::discoverProfiles(
         GhosttyUnionConfig::buildShellDiscoveryContext(*m_config));
+    int leafIdx = 0;
     auto createRestoredTerminal = [&](const GhosttyUnionSession::SessionSplitNode &leaf) -> TerminalWidget * {
         const auto resolved = GhosttyUnionShell::resolveProfileForRestore(
             leaf.shellProfileId, leaf.shellProgram, leaf.shellArgs, restoreCatalog);
-        const QString restoredCwd = GhosttyUnionShell::resolveRestoredCwd(resolved.profile, leaf.cwd);
-        return createTerminal(restoredCwd, leaf.paneId, resolved.profile);
+        if (resolved.usedFallback && fallbackDiagnosticsOut && !resolved.diagnostic.isEmpty()) {
+            fallbackDiagnosticsOut->append(resolved.diagnostic);
+        }
+        const auto cwdRes = GhosttyUnionShell::resolveRestoredCwdWithDiagnostic(resolved.profile, leaf.cwd);
+        if (cwdRes.usedFallback && fallbackDiagnosticsOut && !cwdRes.diagnostic.isEmpty()) {
+            fallbackDiagnosticsOut->append(cwdRes.diagnostic);
+        }
+        TerminalWidget *term = createTerminal(cwdRes.path, leaf.paneId, resolved.profile);
+        const QString label = (leafIdx < leafLabels.size()) ? leafLabels[leafIdx] : QString();
+        ++leafIdx;
+        if (!presetId.isEmpty() || !label.isEmpty()) {
+            term->setPresetMetadata(presetId, label);
+        }
+        return term;
     };
 
     std::function<void(QSplitter *, const GhosttyUnionSession::SessionSplitNode &)> buildSplitChildren;
@@ -448,6 +474,9 @@ TerminalWidget *TerminalTabPane::createTerminal(
     const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile) {
     auto *term = new TerminalWidget(cwd, this, /*startShell=*/true, paneId, shellProfile, m_config);
     term->setTerminalTheme(m_themeId);
+    if (m_workspaceRegistry) {
+        term->setWorkspaceRegistry(m_workspaceRegistry.data());
+    }
     wireTerminal(term);
     return term;
 }
@@ -564,6 +593,10 @@ void TerminalTabPane::wireTerminal(TerminalWidget *term) {
     connect(term, &TerminalWidget::copyConfigPathRequested, this, &TerminalTabPane::copyConfigPathRequested);
     connect(term, &TerminalWidget::openHelpGuideRequested, this, &TerminalTabPane::openHelpGuideRequested);
     connect(term, &TerminalWidget::dockHelpGuideRequested, this, &TerminalTabPane::dockHelpGuideRequested);
+    connect(term, &TerminalWidget::manageSavedCommandsRequested,
+            this, &TerminalTabPane::manageSavedCommandsRequested);
+    connect(term, &TerminalWidget::commandInsertionBlocked,
+            this, &TerminalTabPane::commandInsertionBlocked);
 }
 
 void TerminalTabPane::recordFocusedTerminal(TerminalWidget *term) {
@@ -634,10 +667,14 @@ void TerminalTabPane::setCustomTitle(const QString &name) {
     Q_EMIT titleChanged(title());
 }
 
-int TerminalTabPane::terminalCount() const {
+QList<TerminalWidget *> TerminalTabPane::terminals() const {
     QList<TerminalWidget *> all;
     collectTerminals(m_rootSplitter, all);
-    return static_cast<int>(all.size());
+    return all;
+}
+
+int TerminalTabPane::terminalCount() const {
+    return static_cast<int>(terminals().size());
 }
 
 QString TerminalTabPane::currentWorkingDirectory() const {

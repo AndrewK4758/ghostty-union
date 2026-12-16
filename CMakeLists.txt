@@ -76,8 +76,12 @@ add_library(ghostty-union-core STATIC
     src/ContextMenuBuilder.h
     src/MainWindow.cpp
     src/MainWindow.h
+    src/PaneCommandOverlay.cpp
+    src/PaneCommandOverlay.h
     src/PaneHistory.cpp
     src/PaneHistory.h
+    src/SavedCommandsDialog.cpp
+    src/SavedCommandsDialog.h
     src/SessionState.cpp
     src/SessionState.h
     src/ShellIntegrationScripts.cpp
@@ -111,9 +115,12 @@ add_library(ghostty-union-core STATIC
     src/UpdateChecker.cpp
     src/UpdateChecker.h
     src/WorkspaceCodec.cpp
+    src/WorkspaceModalTheme.h
     src/WorkspaceModel.h
     src/WorkspaceRegistry.cpp
     src/WorkspaceRegistry.h
+    src/WorkspaceSetupDialog.cpp
+    src/WorkspaceSetupDialog.h
     src/WorkspaceStore.cpp
     src/WorkspaceStore.h
 )
@@ -242,6 +249,12 @@ add_executable(ghostty-union-command-tracker-tests
 target_link_libraries(ghostty-union-command-tracker-tests PRIVATE ghostty-union-core Qt6::Test)
 target_compile_options(ghostty-union-command-tracker-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
+add_executable(ghostty-union-workspace-ui-tests
+    tests/workspace_ui_test.cpp
+)
+target_link_libraries(ghostty-union-workspace-ui-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-workspace-ui-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
 include(GNUInstallDirs)
 
 set(GHOSTTY_UNION_TEST_ISO_ENV
@@ -285,6 +298,12 @@ set_tests_properties(ghostty_union_workspace_store_tests PROPERTIES
 
 add_test(NAME ghostty_union_command_tracker_tests COMMAND ghostty-union-command-tracker-tests)
 set_tests_properties(ghostty_union_command_tracker_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
+)
+
+add_test(NAME ghostty_union_workspace_ui_tests COMMAND ghostty-union-workspace-ui-tests)
+set_tests_properties(ghostty_union_workspace_ui_tests PROPERTIES
     TIMEOUT 120
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
 )

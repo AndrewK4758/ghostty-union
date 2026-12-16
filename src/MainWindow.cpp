@@ -5,6 +5,7 @@
 #include "ConfigHelpWidget.h"
 #include "ContextMenuBuilder.h"
 #include "PaneHistory.h"
+#include "SavedCommandsDialog.h"
 #include "ShellLauncher.h"
 #include "ShellProfile.h"
 #include "StatsBarWidget.h"
@@ -12,6 +13,10 @@
 #include "TerminalTabPane.h"
 #include "TerminalWidget.h"
 #include "Theme.h"
+#include "WorkspaceModel.h"
+#include "WorkspaceRegistry.h"
+#include "WorkspaceSetupDialog.h"
+#include "WorkspaceStore.h"
 
 #include <QAbstractButton>
 #include <QActionGroup>
@@ -2683,8 +2688,10 @@ MainWindow::MainWindow(const QString &initialCwd,
                        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
                        const GhosttyUnionConfig::CliConfigOverrides &cliOverrides,
                        const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics,
-                       GhosttyUnionConfig::AppConfigWatcher *configWatcher)
+                       GhosttyUnionConfig::AppConfigWatcher *configWatcher,
+                       GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry)
     : QMainWindow(parent),
+      m_workspaceRegistry(workspaceRegistry),
       m_themeId(themeOverride.value_or(
           config ? config->theme.name : GhosttyUnionTheme::loadSavedTerminalTheme())),
       m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()),
@@ -2692,6 +2699,9 @@ MainWindow::MainWindow(const QString &initialCwd,
       m_diagnostics(startupDiagnostics),
       m_configWatcher(configWatcher),
       m_telemetryVisible(m_config->telemetry.visible) {
+    if (!m_workspaceRegistry) {
+        m_workspaceRegistry = new GhosttyUnionWorkspace::WorkspaceRegistry(QString(), this);
+    }
     if (themeOverride.has_value()) {
         m_cliOverrides.themeOverride = themeOverride;
     }
@@ -2714,8 +2724,10 @@ MainWindow::MainWindow(const GhosttyUnionSession::SessionWindowState &sessionSta
                        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
                        const GhosttyUnionConfig::CliConfigOverrides &cliOverrides,
                        const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics,
-                       GhosttyUnionConfig::AppConfigWatcher *configWatcher)
+                       GhosttyUnionConfig::AppConfigWatcher *configWatcher,
+                       GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry)
     : QMainWindow(parent),
+      m_workspaceRegistry(workspaceRegistry),
       m_themeId(themeOverride.value_or(
           config ? config->theme.name : GhosttyUnionTheme::loadSavedTerminalTheme())),
       m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()),
@@ -2723,6 +2735,9 @@ MainWindow::MainWindow(const GhosttyUnionSession::SessionWindowState &sessionSta
       m_diagnostics(startupDiagnostics),
       m_configWatcher(configWatcher),
       m_telemetryVisible(m_config->telemetry.visible) {
+    if (!m_workspaceRegistry) {
+        m_workspaceRegistry = new GhosttyUnionWorkspace::WorkspaceRegistry(QString(), this);
+    }
     if (themeOverride.has_value()) {
         m_cliOverrides.themeOverride = themeOverride;
     }
@@ -2877,6 +2892,21 @@ void MainWindow::initWindowChrome() {
         "QToolButton#shellProfileMenuButton:pressed {"
         "  background: #1C1B22;"
         "}"
+        "QToolButton#workspaceSetupButton {"
+        "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #272530, stop:1 #1C1B22);"
+        "  color: %6;"
+        "  border: 1px solid #3F3C37;"
+        "  border-radius: 7px;"
+        "  margin: 0px;"
+        "  padding: 0px;"
+        "}"
+        "QToolButton#workspaceSetupButton:hover {"
+        "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #35323F, stop:1 #26242E);"
+        "  border: 1px solid %6;"
+        "}"
+        "QToolButton#workspaceSetupButton:pressed {"
+        "  background: #1C1B22;"
+        "}"
     )
         .arg(QString::fromLatin1(GhosttyUnionTheme::kDividerHex),
              QString::fromLatin1(GhosttyUnionTheme::kChromeDeepHex),
@@ -2923,10 +2953,41 @@ void MainWindow::initWindowChrome() {
         }
     });
 
+    m_setupButton = new QToolButton(cornerWrap);
+    m_setupButton->setObjectName(QStringLiteral("workspaceSetupButton"));
+    m_setupButton->setIcon(GhosttyUnionTheme::makeSolarForgeMenuIcon(
+        GhosttyUnionTheme::MenuIcon::WorkspaceSetup, QColor(GhosttyUnionTheme::kGoldHex)));
+    m_setupButton->setIconSize(QSize(14, 14));
+    m_setupButton->setToolTip(QStringLiteral("Workspace Setup…"));
+    m_setupButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    m_setupButton->setFixedWidth(28);
+    m_setupButton->setMinimumHeight(27);
+    m_setupButton->setAutoRaise(false);
+    m_setupButton->setCursor(Qt::PointingHandCursor);
+    m_setupButton->setFocusPolicy(Qt::NoFocus);
+    connect(m_setupButton, &QToolButton::clicked, this, [this]() {
+        if (!isAnyModalVisible()) {
+            showWorkspaceSetupMenu();
+        }
+    });
+
     cornerLayout->addWidget(m_newTabButton);
     cornerLayout->addWidget(m_shellProfileButton);
+    cornerLayout->addSpacing(4);
+    cornerLayout->addWidget(m_setupButton);
     m_tabs->setCornerWidget(cornerWrap, Qt::TopRightCorner);
     refreshDefaultProfileUi();
+
+    if (m_workspaceRegistry) {
+        connect(m_workspaceRegistry, &GhosttyUnionWorkspace::WorkspaceRegistry::diagnosticRaised,
+                this, [this](const QString &msg) {
+                    if (m_configBanner) m_configBanner->showInfoNotice(msg);
+                });
+        if (m_workspaceRegistry->hasCorruptFileOnDisk() && !m_workspaceRegistry->lastDiagnostic().isEmpty() &&
+            m_configBanner) {
+            m_configBanner->showInfoNotice(m_workspaceRegistry->lastDiagnostic());
+        }
+    }
 
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::requestCloseTabAt);
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int) {
@@ -3002,7 +3063,7 @@ void MainWindow::restoreSessionWindowState(const GhosttyUnionSession::SessionWin
             if (!tabState.isValid()) {
                 continue;
             }
-            auto *pane = new TerminalTabPane(tabState, m_themeId, m_tabs, m_config);
+            auto *pane = new TerminalTabPane(tabState, m_themeId, m_tabs, m_config, m_workspaceRegistry.data());
             wirePaneSignals(pane);
             const int idx = m_tabs->addTab(pane, pane->title());
             m_tabs->setTabToolTip(idx, pane->title());
@@ -3148,7 +3209,9 @@ bool MainWindow::isUpdateModalVisible() const {
 
 bool MainWindow::isAnyModalVisible() const {
     return isTabCloseModalVisible() || isTabRenameModalVisible() ||
-           isSessionSaveModalVisible() || isUpdateModalVisible();
+           isSessionSaveModalVisible() || isUpdateModalVisible() ||
+           (m_workspaceSetupModal != nullptr && m_workspaceSetupModal->isVisible()) ||
+           (m_savedCommandsModal != nullptr && m_savedCommandsModal->isVisible());
 }
 
 void MainWindow::recordTabVisit(TerminalTabPane *pane) {
@@ -3193,6 +3256,12 @@ void MainWindow::wirePaneSignals(TerminalTabPane *pane) {
     connect(pane, &TerminalTabPane::copyConfigPathRequested, this, &MainWindow::copyConfigPath);
     connect(pane, &TerminalTabPane::openHelpGuideRequested, this, &MainWindow::openHelpGuide);
     connect(pane, &TerminalTabPane::dockHelpGuideRequested, this, &MainWindow::dockHelpGuide);
+    connect(pane, &TerminalTabPane::manageSavedCommandsRequested, this, &MainWindow::openSavedCommandsDialog);
+    connect(pane, &TerminalTabPane::commandInsertionBlocked, this, [this](const QString &reason) {
+        if (m_configBanner) {
+            m_configBanner->showInfoNotice(reason);
+        }
+    });
 }
 
 void MainWindow::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool persist) {
@@ -3684,7 +3753,7 @@ void MainWindow::addNewTab(const QString &cwd,
     const QString dir = GhosttyUnionShell::resolveInitialCwd(
         targetProfile, cwd, inheritedCwd, inheritedKind);
 
-    auto *pane = new TerminalTabPane(dir, m_tabs, targetProfile, m_config);
+    auto *pane = new TerminalTabPane(dir, m_tabs, targetProfile, m_config, m_workspaceRegistry.data());
     pane->setTerminalTheme(m_themeId);
     wirePaneSignals(pane);
     const int idx = m_tabs->addTab(pane, pane->title());
@@ -3700,7 +3769,7 @@ void MainWindow::adoptTerminalInNewTab(TerminalWidget *term) {
     if (!term) {
         return;
     }
-    auto *pane = new TerminalTabPane(term, m_tabs, m_config);
+    auto *pane = new TerminalTabPane(term, m_tabs, m_config, m_workspaceRegistry.data());
     pane->setTerminalTheme(m_themeId);
     wirePaneSignals(pane);
     const int idx = m_tabs->addTab(pane, pane->title());
@@ -4305,7 +4374,7 @@ void MainWindow::dispatchAction(GhosttyUnionKeybinds::ActionId action) {
         const QString cwd = currentPane() ? currentPane()->liveWorkingDirectory() : QDir::homePath();
         const auto prof = currentPane() ? currentPane()->activeShellProfile() : std::nullopt;
         auto *win = new MainWindow(cwd, nullptr, m_cliOverrides.themeOverride, prof, m_config, m_cliOverrides,
-                                   m_diagnostics, m_configWatcher.data());
+                                   m_diagnostics, m_configWatcher.data(), m_workspaceRegistry.data());
         if (m_themeId != win->terminalTheme()) {
             win->setTerminalTheme(m_themeId, /*persist=*/false);
         }
@@ -4472,7 +4541,236 @@ void MainWindow::resizeEvent(QResizeEvent *event) {
     if (m_updateModal) {
         m_updateModal->setGeometry(rect());
     }
+    if (m_workspaceSetupModal) {
+        m_workspaceSetupModal->setGeometry(rect());
+    }
+    if (m_savedCommandsModal) {
+        m_savedCommandsModal->setGeometry(rect());
+    }
     if (m_helpDocked && m_helpDockContainer && m_helpDockContainer->isVisible()) {
         applyClampedHelpDockWidth();
     }
+}
+
+GhosttyUnionWorkspace::WorkspaceRegistry *MainWindow::workspaceRegistry() const {
+    return m_workspaceRegistry.data();
+}
+
+void MainWindow::showWorkspaceSetupMenu() {
+    if (isAnyModalVisible() || !m_setupButton || m_workspaceSetupMenu) {
+        return;
+    }
+    auto *menu = new QMenu(this);
+    menu->setObjectName(QStringLiteral("workspaceSetupMenu"));
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    m_workspaceSetupMenu = menu;
+    GhosttyUnionTheme::styleSolarForgeMenu(menu);
+
+    const QColor gold(GhosttyUnionTheme::kGoldHex);
+    const QColor cyan(GhosttyUnionTheme::kCyanHex);
+    const QList<GhosttyUnionWorkspace::WorkspacePreset> presets =
+        m_workspaceRegistry ? m_workspaceRegistry->presets()
+                            : QList<GhosttyUnionWorkspace::WorkspacePreset>{};
+
+    if (presets.isEmpty()) {
+        QAction *emptyAct = menu->addAction(QStringLiteral("No saved workspace presets"));
+        emptyAct->setObjectName(QStringLiteral("workspaceSetupEmptyAction"));
+        emptyAct->setEnabled(false);
+    } else {
+        for (const auto &preset : presets) {
+            QString safeLabel = preset.name;
+            safeLabel.replace(QLatin1Char('&'), QStringLiteral("&&"));
+            QAction *act = menu->addAction(
+                GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Launch, gold),
+                safeLabel);
+            act->setData(preset.id);
+            connect(act, &QAction::triggered, this, [this, id = preset.id]() {
+                launchWorkspacePreset(id, false);
+            });
+        }
+        QMenu *newWinMenu = menu->addMenu(
+            GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Duplicate, cyan),
+            QStringLiteral("Launch in New Window"));
+        newWinMenu->setObjectName(QStringLiteral("workspaceLaunchNewWindowMenu"));
+        GhosttyUnionTheme::styleSolarForgeMenu(newWinMenu);
+        for (const auto &preset : presets) {
+            QString safeLabel = preset.name;
+            safeLabel.replace(QLatin1Char('&'), QStringLiteral("&&"));
+            QAction *act = newWinMenu->addAction(safeLabel);
+            act->setData(preset.id);
+            connect(act, &QAction::triggered, this, [this, id = preset.id]() {
+                launchWorkspacePreset(id, true);
+            });
+        }
+    }
+
+    menu->addSeparator();
+    QAction *capAct = menu->addAction(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Bookmark, gold),
+        QStringLiteral("Capture Current Window Layout…"));
+    capAct->setObjectName(QStringLiteral("workspaceCaptureAction"));
+    connect(capAct, &QAction::triggered, this, [this]() { openWorkspaceSetupDialog(true); });
+
+    QAction *managePresetsAct = menu->addAction(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::WorkspaceSetup, cyan),
+        QStringLiteral("Manage Workspace Presets…"));
+    managePresetsAct->setObjectName(QStringLiteral("workspaceManagePresetsAction"));
+    connect(managePresetsAct, &QAction::triggered, this, [this]() { openWorkspaceSetupDialog(false); });
+
+    QAction *manageCmdsAct = menu->addAction(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::SavedCommands, gold),
+        QStringLiteral("Manage Common Commands…"));
+    manageCmdsAct->setObjectName(QStringLiteral("workspaceManageCommandsAction"));
+    connect(manageCmdsAct, &QAction::triggered, this, &MainWindow::openSavedCommandsDialog);
+
+    const QPoint pos = m_setupButton->mapToGlobal(QPoint(0, m_setupButton->height() + 2));
+    GhosttyUnionTheme::popupSolarForgeMenuAnimated(menu, pos);
+}
+
+void MainWindow::openWorkspaceSetupDialog(bool captureCurrent) {
+    if (isAnyModalVisible()) {
+        return;
+    }
+    if (!m_workspaceSetupModal) {
+        m_workspaceSetupModal = new WorkspaceSetupDialog(m_workspaceRegistry.data(), this);
+        m_workspaceSetupModal->setCaptureProvider([this]() {
+            return GhosttyUnionWorkspace::capturePresetFromSession(
+                QString(), QStringLiteral("Captured Workspace"), captureSessionState());
+        });
+        connect(m_workspaceSetupModal, &WorkspaceSetupDialog::launchPresetRequested,
+                this, &MainWindow::launchWorkspacePreset);
+        connect(m_workspaceSetupModal, &WorkspaceSetupDialog::manageCommandsRequested,
+                this, &MainWindow::openSavedCommandsDialog);
+        connect(m_workspaceSetupModal, &WorkspaceSetupDialog::closed, this, [this]() {
+            if (!isAnyModalVisible()) {
+                if (auto *p = currentPane()) p->focusActive();
+            }
+        });
+    }
+    m_workspaceSetupModal->setGeometry(rect());
+    const auto catalog = GhosttyUnionShell::discoverProfiles(
+        GhosttyUnionConfig::buildShellDiscoveryContext(*m_config, m_sessionDefaultProfileOverride));
+    std::optional<GhosttyUnionWorkspace::WorkspacePreset> draft;
+    if (captureCurrent) {
+        draft = GhosttyUnionWorkspace::capturePresetFromSession(
+            QString(), QStringLiteral("Captured Workspace"), captureSessionState());
+    }
+    m_workspaceSetupModal->open(catalog, draft);
+}
+
+void MainWindow::openSavedCommandsDialog() {
+    if (isAnyModalVisible()) {
+        return;
+    }
+    if (!m_savedCommandsModal) {
+        m_savedCommandsModal = new SavedCommandsDialog(m_workspaceRegistry.data(), this);
+        connect(m_savedCommandsModal, &SavedCommandsDialog::closed, this, [this]() {
+            if (!isAnyModalVisible()) {
+                if (auto *p = currentPane()) p->focusActive();
+            }
+        });
+    }
+    m_savedCommandsModal->setGeometry(rect());
+    m_savedCommandsModal->open();
+}
+
+bool MainWindow::appendWorkspacePresetTabs(const GhosttyUnionWorkspace::WorkspacePreset &preset) {
+    const int firstAddedIdx = m_tabs->count();
+    QStringList fallbacks;
+    int addedCount = 0;
+    {
+        const QSignalBlocker blocker(m_tabs);
+        for (const auto &tabSpec : preset.tabs) {
+            if (!tabSpec.isValid()) {
+                continue;
+            }
+            QList<QString> leafLabels;
+            const auto sessionTab = GhosttyUnionWorkspace::toSessionTabState(tabSpec, &leafLabels);
+            auto *pane = new TerminalTabPane(sessionTab,
+                                             m_themeId,
+                                             m_tabs,
+                                             m_config,
+                                             m_workspaceRegistry.data(),
+                                             preset.id,
+                                             leafLabels,
+                                             &fallbacks);
+            wirePaneSignals(pane);
+            const int idx = m_tabs->addTab(pane, pane->title());
+            m_tabs->setTabToolTip(idx, pane->title());
+            ++addedCount;
+        }
+    }
+    if (addedCount == 0) {
+        return false;
+    }
+    const int targetIdx = firstAddedIdx + std::clamp(preset.activeTabIndex, 0, addedCount - 1);
+    m_tabs->setCurrentIndex(targetIdx);
+    if (auto *active = currentPane()) {
+        recordTabVisit(active);
+        if (!isAnyModalVisible()) {
+            active->focusActive();
+        }
+    }
+    updateWindowTitle();
+
+    if (!fallbacks.isEmpty()) {
+        QTextStream(stderr) << "ghostty-union: seam_type=BOUNDARY_FAULT"
+                            << " event_name=workspace.preset.launch_fallback"
+                            << " id=" << preset.id << " count=" << fallbacks.size() << "\n";
+        if (m_configBanner) {
+            m_configBanner->showInfoNotice(
+                QStringLiteral("Workspace \"%1\" launched with fallbacks: %2")
+                    .arg(preset.name, fallbacks.join(QStringLiteral("; "))));
+        }
+    }
+    return true;
+}
+
+bool MainWindow::launchWorkspacePreset(const QString &presetId, bool openInNewWindow) {
+    const auto preset = m_workspaceRegistry ? m_workspaceRegistry->presetById(presetId) : std::nullopt;
+    if (!preset.has_value() || !preset->isValid()) {
+        QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION"
+                            << " event_name=workspace.preset.launch_rejected"
+                            << " id=" << presetId << " reason=not_found_or_invalid\n";
+        if (m_configBanner) {
+            m_configBanner->showInfoNotice(
+                QStringLiteral("Workspace preset \"%1\" was not found or has no valid tabs.").arg(presetId));
+        }
+        return false;
+    }
+
+    if (openInNewWindow) {
+        GhosttyUnionSession::SessionWindowState winState;
+        winState.activeTabIndex = preset->activeTabIndex;
+        for (const auto &tabSpec : preset->tabs) {
+            if (tabSpec.isValid()) {
+                winState.tabs.append(GhosttyUnionWorkspace::toSessionTabState(tabSpec));
+            }
+        }
+        auto *win = new MainWindow(winState,
+                                   nullptr,
+                                   m_cliOverrides.themeOverride,
+                                   m_config,
+                                   m_cliOverrides,
+                                   m_diagnostics,
+                                   m_configWatcher.data(),
+                                   m_workspaceRegistry.data());
+        for (int ti = 0; ti < preset->tabs.size() && ti < win->m_tabs->count(); ++ti) {
+            QList<QString> labels;
+            static_cast<void>(GhosttyUnionWorkspace::toSessionTabState(preset->tabs[ti], &labels));
+            if (auto *pane = qobject_cast<TerminalTabPane *>(win->m_tabs->widget(ti))) {
+                const QList<TerminalWidget *> terms = pane->terminals();
+                for (int li = 0; li < terms.size(); ++li) {
+                    if (terms[li]) {
+                        terms[li]->setPresetMetadata(preset->id, li < labels.size() ? labels[li] : QString());
+                    }
+                }
+            }
+        }
+        win->setAttribute(Qt::WA_DeleteOnClose);
+        win->show();
+        return true;
+    }
+
+    return appendWorkspacePresetTabs(*preset);
 }
