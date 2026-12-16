@@ -112,7 +112,7 @@ Run directly without cloning first:
 curl -fsSL https://raw.githubusercontent.com/AndrewK4758/ghostty-union/main/scripts/install.sh | bash
 ```
 
-Or from a local checkout (supports `--prefix <dir>`, `--system` for `/usr/local`, `--qt-version <ver>`, `--qt-prefix <dir>`, `--ghostty-vt-prefix <dir>`, `--skip-deps`, `--skip-tests`, `--dry-run`, and `-y`/`--yes`):
+Or from a local checkout (supports `--prefix <dir>`, `--system` for `/usr/local`, `--qt-version <ver>`, `--qt-prefix <dir>`, `--ghostty-vt-prefix <dir>`, `--skip-deps`, `--run-tests`, `--skip-tests`, `--dry-run`, and `-y`/`--yes`; `ctest` is skipped by default during install):
 ```bash
 ./scripts/install.sh --dry-run   # Preview actions without modifying the system
 ./scripts/install.sh             # Install dependencies + ghostty-union into ~/.local
@@ -123,8 +123,8 @@ Or from a local checkout (supports `--prefix <dir>`, `--system` for `/usr/local`
 Ghostty Union checks GitHub Releases on every launch (disable with `--no-update-check` or `GHOSTTY_UNION_NO_UPDATE_CHECK=1`) and displays a Solar Forge **Update Available** prompt whenever a newer stable release is published, allowing you to pull and install it directly or skip that version. You can also trigger **Check for Updates…** anytime from the terminal or tab bar right-click context menu.
 
 You can also check or apply updates anytime from the command line:
-- **Linux & macOS:** Run `ghostty-union-update` (installed into `<prefix>/bin/ghostty-union-update` from `scripts/update.sh`). Supports `--check-only`, `--yes`, `--ref <tag>`, `--prefix <dir>`, `--skip-tests`, `--dry-run`, and `--relaunch`.
-- **Windows:** Run `& "$env:LOCALAPPDATA\Programs\ghostty-union\update.ps1"` (installed alongside `ghostty-union.exe` from `scripts/update.ps1`). Supports `-CheckOnly`, `-Yes`, `-Ref <tag>`, `-InstallDir <dir>`, `-SkipTests`, `-DryRun`, `-Relaunch`, and `-PauseOnError`. Clicking **Update Now** inside Ghostty Union opens a visible PowerShell updater console window, records output to `%APPDATA%\ghostty-union\update.log`, pauses on errors so failures remain readable, waits for running `ghostty-union.exe` windows to exit before replacing files, and relaunches Ghostty Union when finished.
+- **Linux & macOS:** Run `ghostty-union-update` (installed into `<prefix>/bin/ghostty-union-update` from `scripts/update.sh`). Supports `--check-only`, `--yes`, `--ref <tag>`, `--prefix <dir>`, `--run-tests`, `--skip-tests`, `--dry-run`, and `--relaunch`.
+- **Windows:** Run `& "$env:LOCALAPPDATA\Programs\ghostty-union\update.ps1"` (installed alongside `ghostty-union.exe` from `scripts/update.ps1`). Supports `-CheckOnly`, `-Yes`, `-Ref <tag>`, `-InstallDir <dir>`, `-RunTests`, `-SkipTests`, `-DryRun`, `-Relaunch`, and `-PauseOnError`. Clicking **Update Now** inside Ghostty Union opens a visible PowerShell updater console window, records output to `%APPDATA%\ghostty-union\update.log`, pauses on errors so failures remain readable, waits for running `ghostty-union.exe` windows to exit before replacing files, and relaunches Ghostty Union when finished.
 
 ### Windows 10/11 (PowerShell 5.1 & PowerShell 7+)
 
@@ -133,7 +133,7 @@ Run directly in PowerShell:
 irm https://raw.githubusercontent.com/AndrewK4758/ghostty-union/main/scripts/install.ps1 | iex
 ```
 
-Or from a local checkout (supports `-InstallDir`, `-DepsDir`, `-QtVersion`, `-QtPrefix`, `-GhosttyVtPrefix`, `-SkipTests`, `-SkipShortcut`, `-NoPath`, and `-DryRun`):
+Or from a local checkout (supports `-InstallDir`, `-DepsDir`, `-QtVersion`, `-QtPrefix`, `-GhosttyVtPrefix`, `-RunTests`, `-SkipTests`, `-SkipShortcut`, `-NoPath`, and `-DryRun`; `ctest` is skipped by default during install):
 ```powershell
 .\scripts\install.ps1 -DryRun    # Preview actions without modifying the system
 .\scripts\install.ps1            # Install dependencies, deploy Qt DLLs, update PATH, and add Start Menu shortcut

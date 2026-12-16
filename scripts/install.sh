@@ -18,7 +18,7 @@ QT_VERSION="$DEFAULT_QT_VERSION"
 QT_PREFIX_ARG=""
 GHOSTTY_VT_PREFIX_ARG=""
 SKIP_DEPS=0
-SKIP_TESTS=0
+RUN_TESTS=0
 DRY_RUN=0
 ASSUME_YES=0
 
@@ -44,7 +44,8 @@ Options:
   --qt-prefix <dir>          Explicit Qt 6.8+ installation prefix
   --ghostty-vt-prefix <dir>  Explicit existing libghostty-vt prefix
   --skip-deps                Skip OS package manager dependency installation
-  --skip-tests               Skip ctest suite before installing
+  --run-tests                Run ctest suite before installing (skipped by default)
+  --skip-tests               Skip ctest suite before installing (default; kept for compatibility)
   --dry-run                  Print actions without modifying the system
   -y, --yes                  Non-interactive mode for package managers (auto-enabled when stdin is not a TTY)
   -h, --help                 Show this help message
@@ -92,8 +93,12 @@ while [[ $# -gt 0 ]]; do
             SKIP_DEPS=1
             shift
             ;;
+        --run-tests)
+            RUN_TESTS=1
+            shift
+            ;;
         --skip-tests)
-            SKIP_TESTS=1
+            RUN_TESTS=0
             shift
             ;;
         --dry-run)
@@ -974,9 +979,13 @@ run_cmd cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     ${CMAKE_EXTRA_ARGS[@]+"${CMAKE_EXTRA_ARGS[@]}"}
 
 log_info "Building ghostty-union ($NPROC parallel jobs)..."
-run_cmd cmake --build "$BUILD_DIR" -j"$NPROC"
+if [[ "$RUN_TESTS" -eq 1 ]]; then
+    run_cmd cmake --build "$BUILD_DIR" -j"$NPROC"
+else
+    run_cmd cmake --build "$BUILD_DIR" --target ghostty-union -j"$NPROC"
+fi
 
-if [[ "$SKIP_TESTS" -eq 0 ]]; then
+if [[ "$RUN_TESTS" -eq 1 ]]; then
     if [[ "$OS_KERNEL" == "Linux" && "$DRY_RUN" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl --user daemon-reload >/dev/null 2>&1 || true
     fi
@@ -1003,7 +1012,7 @@ if [[ "$SKIP_TESTS" -eq 0 ]]; then
         )
     fi
 else
-    log_info "Skipping test suite (--skip-tests)."
+    log_info "Skipping test suite on install (pass --run-tests to run ctest)."
 fi
 
 log_info "Installing ghostty-union into $PREFIX..."

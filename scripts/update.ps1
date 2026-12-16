@@ -17,6 +17,7 @@ param(
     [string]$Ref = "",
     [switch]$CheckOnly,
     [switch]$Force,
+    [switch]$RunTests,
     [switch]$SkipTests,
     [switch]$Yes,
     [switch]$DryRun,
@@ -129,7 +130,8 @@ function Invoke-GitAllowStderr {
         } else {
             & git @Arguments 2>&1 | ForEach-Object {
                 if ($_ -is [System.Management.Automation.ErrorRecord]) {
-                    $_.ToString()
+                    $msg = if ($_.Exception -and $null -ne $_.Exception.Message) { $_.Exception.Message } else { $_.ToString() }
+                    if ($msg -ne "System.Management.Automation.RemoteException") { $msg }
                 } else {
                     $_
                 }
@@ -402,7 +404,9 @@ if (-not [string]::IsNullOrWhiteSpace($vtPrefixMeta)) {
 if (-not [string]::IsNullOrWhiteSpace($qtVersionMeta)) {
     $installParams["QtVersion"] = $qtVersionMeta
 }
-if ($SkipTests) {
+if ($RunTests -and -not $SkipTests) {
+    $installParams["RunTests"] = $true
+} elseif ($SkipTests) {
     $installParams["SkipTests"] = $true
 }
 

@@ -14,6 +14,7 @@ CLI_REPO=""
 EXPLICIT_REF=""
 CHECK_ONLY=0
 FORCE_UPDATE=0
+RUN_TESTS=0
 SKIP_TESTS=0
 ASSUME_YES=0
 DRY_RUN=0
@@ -32,7 +33,8 @@ Options:
   --ref <tag>        Target release tag or branch to install instead of releases/latest
   --check-only       Check for a newer release and exit (0 = up-to-date, 10 = update available)
   --force            Reinstall even if installed version matches latest release
-  --skip-tests       Pass --skip-tests to install.sh
+  --run-tests        Pass --run-tests to install.sh (tests are skipped by default)
+  --skip-tests       Pass --skip-tests to install.sh (default; kept for compatibility)
   -y, --yes          Update without interactive confirmation prompt
   --dry-run          Print update actions without modifying files
   --relaunch         Launch ghostty-union in the background after updating
@@ -65,7 +67,13 @@ while [[ $# -gt 0 ]]; do
             FORCE_UPDATE=1
             shift
             ;;
+        --run-tests)
+            RUN_TESTS=1
+            SKIP_TESTS=0
+            shift
+            ;;
         --skip-tests)
+            RUN_TESTS=0
             SKIP_TESTS=1
             shift
             ;;
@@ -342,7 +350,9 @@ fi
 if [[ -n "${GHOSTTY_VT_PREFIX:-}" ]]; then
     INSTALL_ARGS+=(--ghostty-vt-prefix "$GHOSTTY_VT_PREFIX")
 fi
-if [[ "$SKIP_TESTS" -eq 1 ]]; then
+if [[ "$RUN_TESTS" -eq 1 && "$SKIP_TESTS" -eq 0 ]]; then
+    INSTALL_ARGS+=(--run-tests)
+elif [[ "$SKIP_TESTS" -eq 1 ]]; then
     INSTALL_ARGS+=(--skip-tests)
 fi
 
