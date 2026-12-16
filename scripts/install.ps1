@@ -19,6 +19,7 @@ param(
     [string]$QtVersion = "6.8.3",
     [string]$QtPrefix = "",
     [string]$GhosttyVtPrefix = "",
+    [switch]$RunTests,
     [switch]$SkipTests,
     [switch]$SkipShortcut,
     [switch]$NoPath,
@@ -67,7 +68,8 @@ function Invoke-NativeAllowStderr {
         $ErrorActionPreference = "Continue"
         & $FilePath @Arguments 2>&1 | ForEach-Object {
             if ($_ -is [System.Management.Automation.ErrorRecord]) {
-                $_.ToString()
+                $msg = if ($_.Exception -and $null -ne $_.Exception.Message) { $_.Exception.Message } else { $_.ToString() }
+                if ($msg -ne "System.Management.Automation.RemoteException") { $msg }
             } else {
                 $_
             }
@@ -5664,15 +5666,18 @@ if ($localRepoDir) {
     }
 }
 
-# 7. Configure, build, and test ghostty-union
+# 7. Configure, build, and optionally test ghostty-union
 $env:GHOSTTY_VT_PREFIX = $resolvedGhosttyVtPrefix
 $cmakePrefixArg = "$resolvedQtPrefix;$resolvedGhosttyVtPrefix"
+$shouldRunTests = ($RunTests -and -not $SkipTests)
 
 if ($DryRun) {
     Write-Host "[dry-run] cmake -S $srcDir -B $buildDir -G `"$cmakeGenerator`" -A $vsArch -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=`"$cmakePrefixArg`""
-    Write-Host "[dry-run] cmake --build $buildDir --config Release --clean-first --parallel"
-    if (-not $SkipTests) {
+    if ($shouldRunTests) {
+        Write-Host "[dry-run] cmake --build $buildDir --config Release --clean-first --parallel"
         Write-Host "[dry-run] ctest --test-dir $buildDir -C Release --timeout 120 --output-on-failure"
+    } else {
+        Write-Host "[dry-run] cmake --build $buildDir --config Release --target ghostty-union --clean-first --parallel"
     }
     Write-Host "[dry-run] Install ghostty-union.exe, ghostty-union.ico, and ghostty-union.svg to $InstallDir and run windeployqt.exe"
     if (-not $NoPath) { Write-Host "[dry-run] Add $InstallDir to User PATH" }
@@ -5695,9 +5700,12 @@ $cmakeCfgRc = Invoke-NativeAllowStderr -FilePath $cmakeExe -Arguments @(
 if ($cmakeCfgRc -ne 0) { throw "CMake configure failed." }
 
 Write-Info "Building ghostty-union (Release, clean build)..."
-$cmakeBuildRc = Invoke-NativeAllowStderr -FilePath $cmakeExe -Arguments @(
-    "--build", $buildDir, "--config", "Release", "--clean-first", "--parallel"
-)
+$cmakeBuildArgs = @("--build", $buildDir, "--config", "Release")
+if (-not $shouldRunTests) {
+    $cmakeBuildArgs += @("--target", "ghostty-union")
+}
+$cmakeBuildArgs += @("--clean-first", "--parallel")
+$cmakeBuildRc = Invoke-NativeAllowStderr -FilePath $cmakeExe -Arguments $cmakeBuildArgs
 if ($cmakeBuildRc -ne 0) { throw "CMake build failed." }
 
 # Prepend Qt & ghostty-vt runtime paths for ctest
@@ -5708,14 +5716,14 @@ $runtimeBins = @(
 )
 $env:Path = (($runtimeBins | Where-Object { Test-Path -LiteralPath $_ }) -join ";") + ";" + $env:Path
 
-if (-not $SkipTests) {
+if ($shouldRunTests) {
     Write-Info "Running test suite (ctest)..."
     $ctestRc = Invoke-NativeAllowStderr -FilePath "ctest" -Arguments @(
         "--test-dir", $buildDir, "-C", "Release", "--timeout", "120", "--output-on-failure"
     )
     if ($ctestRc -ne 0) { throw "ctest failed." }
 } else {
-    Write-Info "Skipping tests (-SkipTests)."
+    Write-Info "Skipping test suite on install (pass -RunTests to run ctest)."
 }
 
 # 8. Install binary + bundle DLLs via windeployqt
