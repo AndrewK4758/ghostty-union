@@ -56,7 +56,9 @@ struct LxssDistroRecord {
 struct ShellDiscoveryContext {
     TargetOs targetOs = currentTargetOs();
     QString profilesConfigPath;
+    QString tomlProfilesConfigPath;
     std::optional<QString> envShellOverride;
+    std::optional<QString> tomlDefaultProfileOverride;
     std::optional<QString> defaultProfileSettingOverride;
     std::optional<QList<LxssDistroRecord>> lxssRecordsOverride;
     std::optional<QStringList> posixShellCandidatesOverride;
@@ -106,6 +108,7 @@ struct ProfilesMergeResult {
     const QByteArray &rawBytes,
     const QString &wslExecutable = QStringLiteral("wsl.exe"));
 
+[[nodiscard]] QString resolveProfilesFilePath(const QString &tomlProfilesConfigPath = {});
 [[nodiscard]] QString defaultProfilesFilePath();
 [[nodiscard]] QString loadDefaultProfileId();
 void saveDefaultProfileId(const QString &profileId);

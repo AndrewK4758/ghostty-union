@@ -1720,18 +1720,18 @@ QList<StatsBarWidget::GpuDescriptor> StatsBarWidget::selectActiveGpus(
 }
 
 #if GHOSTTY_UNION_USE_KSYSGUARD
-StatsBarWidget::StatsBarWidget(QWidget *parent)
-    : StatsBarWidget(parent, KSysGuard::SystemStats::ServiceName) {
+StatsBarWidget::StatsBarWidget(QWidget *parent, bool startSensorsImmediately)
+    : StatsBarWidget(parent, KSysGuard::SystemStats::ServiceName, startSensorsImmediately) {
 }
 
-StatsBarWidget::StatsBarWidget(QWidget *parent, const QString &dbusServiceName)
+StatsBarWidget::StatsBarWidget(QWidget *parent, const QString &dbusServiceName, bool startSensorsImmediately)
     : QWidget(parent)
     , m_dbusServiceName(dbusServiceName.isEmpty() ? KSysGuard::SystemStats::ServiceName : dbusServiceName)
     , m_baseSensorIds{kCpuUsageId, kCpuTempId,
                       kMemUsedId, kMemTotalId, kMemPercentId,
                       kWlanIpId, kNetDownId, kNetUpId} {
 #else
-StatsBarWidget::StatsBarWidget(QWidget *parent)
+StatsBarWidget::StatsBarWidget(QWidget *parent, bool startSensorsImmediately)
     : QWidget(parent)
     , m_baseSensorIds{kCpuUsageId, kCpuTempId,
                       kMemUsedId, kMemTotalId, kMemPercentId,
@@ -1761,7 +1761,9 @@ StatsBarWidget::StatsBarWidget(QWidget *parent)
     connect(m_dbusDisconnectTimer, &QTimer::timeout,
             this, &StatsBarWidget::onDbusDisconnectGraceTimeout);
 
-    reconnectDbusInterface();
+    if (startSensorsImmediately) {
+        reconnectDbusInterface();
+    }
 #endif
 
     m_netAccess = new QNetworkAccessManager(this);
@@ -1779,9 +1781,11 @@ StatsBarWidget::StatsBarWidget(QWidget *parent)
     m_publicIpDebounceTimer->setInterval(kPublicIpDebounceMs);
     connect(m_publicIpDebounceTimer, &QTimer::timeout, this, &StatsBarWidget::refreshPublicIp);
 
-    refreshVpnAndClock();
-    refreshDisplay();
-    setSensorsEnabled(true);
+    if (startSensorsImmediately) {
+        refreshVpnAndClock();
+        refreshDisplay();
+        setSensorsEnabled(true);
+    }
 }
 
 StatsBarWidget::~StatsBarWidget() {
@@ -2402,8 +2406,63 @@ void StatsBarWidget::setGpusForTesting(const QList<GpuDescriptor> &gpus) {
     refreshDisplay();
 }
 
+int StatsBarWidget::publicIpPollIntervalMs() const {
+    return m_publicIpTimer ? m_publicIpTimer->interval() : 0;
+}
+
+void StatsBarWidget::applyTelemetryConfig(const GhosttyUnionConfig::TelemetryConfig &cfg) {
+    m_telemetryVisible = cfg.visible;
+    m_publicIpEnabled = cfg.publicIp;
+    m_configuredVpnInterface = cfg.vpnInterface.trimmed();
+
+    if (m_publicIpTimer) {
+        m_publicIpTimer->setInterval(std::clamp(cfg.publicIpIntervalSec, 30, 86400) * 1000);
+    }
+
+    if (!m_telemetryVisible || !m_publicIpEnabled) {
+        if (m_publicIpTimer && m_publicIpTimer->isActive()) {
+            m_publicIpTimer->stop();
+        }
+        if (m_publicIpDebounceTimer && m_publicIpDebounceTimer->isActive()) {
+            m_publicIpDebounceTimer->stop();
+        }
+        if (m_publicIpReply) {
+            static_cast<void>(m_publicIpReply->disconnect(this));
+            m_publicIpReply->abort();
+            m_publicIpReply->deleteLater();
+            m_publicIpReply.clear();
+        }
+        if (!m_publicIpEnabled && !m_lastPublicIp.isEmpty()) {
+            m_lastPublicIp.clear();
+            updateNetToolTip();
+        }
+    }
+
+    setVisible(m_telemetryVisible);
+    if (!m_telemetryVisible) {
+        setSensorsEnabled(false);
+    } else if (m_sensorsEnabled) {
+        if (m_publicIpEnabled && m_publicIpTimer && !m_publicIpTimer->isActive()) {
+            m_publicIpTimer->start();
+            if (m_lastPublicIp.isEmpty()) {
+                refreshPublicIp();
+            }
+        }
+        refreshVpnAndClock();
+        refreshDisplay();
+    }
+}
+
 void StatsBarWidget::setSensorsEnabled(bool enabled) {
+    if (enabled && !m_telemetryVisible) {
+        enabled = false;
+    }
     m_sensorsEnabled = enabled;
+#if GHOSTTY_UNION_USE_KSYSGUARD
+    if (enabled && !m_dbus) {
+        reconnectDbusInterface();
+    }
+#endif
     syncSensorSubscriptions();
     if (enabled && !m_testingGpusOverride) {
         discoverGpusFromDbus();
@@ -2421,7 +2480,7 @@ void StatsBarWidget::setSensorsEnabled(bool enabled) {
             refreshVpnAndClock();
             refreshDisplay();
         }
-        if (m_publicIpTimer && !m_publicIpTimer->isActive()) {
+        if (m_publicIpEnabled && m_publicIpTimer && !m_publicIpTimer->isActive()) {
             m_publicIpTimer->start();
             if (m_lastPublicIp.isEmpty()) {
                 refreshPublicIp();
@@ -2436,6 +2495,12 @@ void StatsBarWidget::setSensorsEnabled(bool enabled) {
         }
         if (m_publicIpDebounceTimer && m_publicIpDebounceTimer->isActive()) {
             m_publicIpDebounceTimer->stop();
+        }
+        if (m_publicIpReply) {
+            static_cast<void>(m_publicIpReply->disconnect(this));
+            m_publicIpReply->abort();
+            m_publicIpReply->deleteLater();
+            m_publicIpReply.clear();
         }
     }
 }
@@ -2964,9 +3029,9 @@ StatsBarWidget::ActiveVpnInfo StatsBarWidget::selectActiveVpn(
 }
 
 StatsBarWidget::ActiveVpnInfo StatsBarWidget::queryActiveVpn(const QString &preferredInterface) {
-    QString effectivePreferred = preferredInterface.trimmed();
+    QString effectivePreferred = qEnvironmentVariable("GHOSTTY_UNION_VPN_INTERFACE").trimmed();
     if (effectivePreferred.isEmpty()) {
-        effectivePreferred = qEnvironmentVariable("GHOSTTY_UNION_VPN_INTERFACE").trimmed();
+        effectivePreferred = preferredInterface.trimmed();
     }
 
     QList<VpnInterfaceCandidate> candidates;
@@ -3178,6 +3243,9 @@ void StatsBarWidget::refreshPublicIp() {
     if (m_publicIpDebounceTimer && m_publicIpDebounceTimer->isActive()) {
         m_publicIpDebounceTimer->stop();
     }
+    if (!m_publicIpEnabled || !m_telemetryVisible) {
+        return;
+    }
     requestPublicIpEndpoint(0);
 }
 
@@ -3187,6 +3255,9 @@ void StatsBarWidget::requestPublicIpEndpoint(int endpointIndex) {
         m_publicIpReply->abort();
         m_publicIpReply->deleteLater();
         m_publicIpReply.clear();
+    }
+    if (!m_publicIpEnabled || !m_telemetryVisible) {
+        return;
     }
 
     if (m_lastPrivateIp.isEmpty() && m_lastVpnIp.isEmpty()) {
@@ -3206,6 +3277,7 @@ void StatsBarWidget::requestPublicIpEndpoint(int endpointIndex) {
     req.setHeader(QNetworkRequest::UserAgentHeader,
                   QStringLiteral("ghostty-union/" GHOSTTY_UNION_VERSION));
 
+    ++m_publicIpRequestCount;
     QNetworkReply *reply = m_netAccess->get(req);
     m_publicIpReply = reply;
     connect(reply, &QNetworkReply::finished, this, [this, reply, endpointIndex]() {
@@ -3232,6 +3304,9 @@ void StatsBarWidget::requestPublicIpEndpoint(int endpointIndex) {
 }
 
 void StatsBarWidget::schedulePublicIpRefresh() {
+    if (!m_publicIpEnabled || !m_telemetryVisible) {
+        return;
+    }
     if (m_lastPrivateIp != m_prevPublicIpTriggerPrivate ||
         m_lastVpnIp != m_prevPublicIpTriggerVpn ||
         m_lastVpnInterface != m_prevPublicIpTriggerVpnInterface) {
@@ -3275,7 +3350,7 @@ void StatsBarWidget::refreshVpnAndClock() {
     m_clockPill->setDateTimeText(now.toString(QStringLiteral("ddd MMM d")),
                                  now.toString(QStringLiteral("HH:mm:ss")));
 
-    const ActiveVpnInfo vpn = queryActiveVpn();
+    const ActiveVpnInfo vpn = queryActiveVpn(m_configuredVpnInterface);
     m_lastVpnIp = vpn.ipv4;
     m_lastVpnInterface = vpn.interfaceName;
     if (vpn.isActive()) {

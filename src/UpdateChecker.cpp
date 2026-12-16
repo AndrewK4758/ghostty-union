@@ -443,7 +443,7 @@ void UpdateCheckClient::cancel() {
     }
 }
 
-void UpdateCheckClient::checkForUpdate(bool ignoreThrottle, bool ignoreSkipped) {
+void UpdateCheckClient::checkForUpdate(bool ignoreThrottle, bool ignoreSkipped, qint64 minIntervalSec) {
     if (m_reply) {
         if (!ignoreSkipped) {
             return;
@@ -453,7 +453,7 @@ void UpdateCheckClient::checkForUpdate(bool ignoreThrottle, bool ignoreSkipped) 
 
     const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
     const UpdateState state = loadUpdateState();
-    if (!ignoreThrottle && !shouldAutoCheck(state, nowSec)) {
+    if (!ignoreThrottle && !shouldAutoCheck(state, nowSec, minIntervalSec)) {
         Q_EMIT upToDate(QString());
         return;
     }

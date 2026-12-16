@@ -14,6 +14,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 #ifdef Q_OS_WIN
@@ -22,9 +23,11 @@
 #endif
 #include <ghostty/vt.h>
 
+#include "AppConfig.h"
 #include "ShellLauncher.h"
 #include "ShellProfile.h"
 #include "TerminalLink.h"
+#include "TerminalVtConfig.h"
 #include "Theme.h"
 
 class QClipboard;
@@ -51,8 +54,13 @@ public:
         QWidget *parent = nullptr,
         bool startShell = true,
         const QString &paneId = {},
-        const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile = std::nullopt);
+        const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile = std::nullopt,
+        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr);
     ~TerminalWidget() override;
+
+    void applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config, bool isInitial = false);
+    [[nodiscard]] std::shared_ptr<const GhosttyUnionConfig::AppConfig> activeConfig() const { return m_config; }
+    bool executeTerminalAction(GhosttyUnionKeybinds::ActionId action);
 
     [[nodiscard]] const GhosttyUnionShell::ShellProfile &shellProfile() const { return m_shellProfile; }
     [[nodiscard]] GhosttyUnionShell::CwdPolicy cwdPolicy() const { return m_cwdPolicy; }
@@ -69,6 +77,9 @@ public:
     void feedVtBytes(const QByteArray &bytes);
     [[nodiscard]] QSize cellSize() const { return {m_cellWidth, m_cellHeight}; }
     static constexpr QPoint viewportOffset() { return {kPadX, kPadY}; }
+    [[nodiscard]] QPoint activeViewportOffset() const { return {m_padX, m_padY}; }
+    [[nodiscard]] int activeRightPad() const { return std::max(m_padX, kPadRight); }
+    [[nodiscard]] bool isSplitDragging() const { return m_splitDragging; }
     [[nodiscard]] GhosttyTerminalScrollbar scrollbarState() const { return m_scrollbar; }
 
     using LinkOpenHandler = std::function<bool(const GhosttyUnionLink::ResolvedLink &)>;
@@ -102,7 +113,13 @@ public:
     [[nodiscard]] const GhosttyUnionTheme::TerminalPalette &terminalPalette() const {
         return GhosttyUnionTheme::terminalPaletteFor(m_themeId);
     }
+    [[nodiscard]] GhosttyUnionTheme::TerminalPalette effectivePalette() const {
+        return m_config ? GhosttyUnionConfig::resolvePalette(m_themeId, m_config->theme.colors)
+                        : terminalPalette();
+    }
     [[nodiscard]] GhosttyRenderStateColors renderColorsForTesting() const { return m_colors; }
+    [[nodiscard]] GhosttyRenderStateCursor renderCursorForTesting() const { return m_cursor; }
+    [[nodiscard]] qreal effectiveFontPointSizeForTesting() const { return m_basePointSize; }
     void setLinkOpenHandlerForTesting(LinkOpenHandler handler);
     void setPtyOutputSpyForTesting(std::function<void(const QByteArray &)> spy);
 
@@ -125,6 +142,8 @@ Q_SIGNALS:
     void renameTabRequested();
     void terminalThemeRequested(GhosttyUnionTheme::TerminalThemeId id);
     void checkForUpdatesRequested();
+    void openConfigRequested();
+    void reloadConfigRequested();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -294,6 +313,7 @@ private:
     static bool onDeviceAttributesQuery(GhosttyTerminal terminal, void *userdata, GhosttyDeviceAttributes *outAttrs);
     static GhosttyString onXtversionQuery(GhosttyTerminal terminal, void *userdata);
     static void onClipboardWrite(GhosttyTerminal terminal, void *userdata, const GhosttyClipboardWrite *write);
+    static void onClipboardRead(GhosttyTerminal terminal, void *userdata, const GhosttyClipboardRead *read);
     static void onRenderHold(GhosttyTerminal terminal, void *userdata, bool held);
     static void onReset(GhosttyTerminal terminal, void *userdata);
     static void onSemanticPrompt(GhosttyTerminal terminal, void *userdata, const GhosttyTerminalSemanticPrompt *event);
@@ -340,6 +360,10 @@ private:
     QFont m_italicFont;
     QFont m_boldItalicFont;
     qreal m_basePointSize = 10.5;
+    qreal m_configPointSize = 10.5;
+    qreal m_zoomDelta = 0.0;
+    int m_padX = kPadX;
+    int m_padY = kPadY;
     int m_cellWidth = 9;
     int m_cellHeight = 19;
     int m_ascent = 14;
@@ -394,6 +418,8 @@ private:
     QString m_title = QStringLiteral("shell");
     QString m_pwd;
     bool m_hasOsc7Pwd = false;
+    std::shared_ptr<const GhosttyUnionConfig::AppConfig> m_config;
+    GhosttyUnionVtConfig::AppliedVtLimits m_appliedVtLimits;
     GhosttyUnionShell::ShellProfile m_shellProfile;
     GhosttyUnionShell::CwdPolicy m_cwdPolicy = GhosttyUnionShell::CwdPolicy::HostProcPreferred;
 
