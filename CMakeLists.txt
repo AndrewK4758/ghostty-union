@@ -68,6 +68,8 @@ add_library(ghostty-union-core STATIC
     src/ConfigHelpContent.h
     src/ConfigHelpWidget.cpp
     src/ConfigHelpWidget.h
+    src/ContextMenuBuilder.cpp
+    src/ContextMenuBuilder.h
     src/MainWindow.cpp
     src/MainWindow.h
     src/PaneHistory.cpp

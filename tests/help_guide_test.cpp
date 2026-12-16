@@ -1,17 +1,31 @@
 #include "AppConfig.h"
 #include "ConfigHelpContent.h"
 #include "ConfigHelpWidget.h"
+#include "ContextMenuBuilder.h"
 #include "KeybindRegistry.h"
+#include "MainWindow.h"
+#include "ShellProfile.h"
+#include "TerminalTabPane.h"
+#include "TerminalWidget.h"
 #include "Theme.h"
 
 #include <QApplication>
 #include <QClipboard>
+#include <QContextMenuEvent>
 #include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPushButton>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QStandardPaths>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -68,6 +82,50 @@ struct StderrCapture {
         }
     }
 };
+
+GhosttyUnionShell::ShellProfile makeTestProfile() {
+    GhosttyUnionShell::ShellProfile p;
+    p.id = QStringLiteral("sh");
+    p.displayName = QStringLiteral("sh");
+    p.program = QStringLiteral("/bin/sh");
+    p.kind = GhosttyUnionShell::ShellKind::PosixSh;
+    return p;
+}
+
+QStringList nonSepTexts(const QMenu *menu) {
+    QStringList out;
+    if (!menu) return out;
+    for (const QAction *act : menu->actions()) {
+        if (!act->isSeparator()) out.append(act->text());
+    }
+    return out;
+}
+
+int indexOfPrefix(const QStringList &items, const QString &prefix) {
+    for (int i = 0; i < items.size(); ++i) {
+        if (items[i].startsWith(prefix)) return i;
+    }
+    return -1;
+}
+
+QAction *findActionStartingWith(const QMenu *menu, const QString &prefix) {
+    if (!menu) return nullptr;
+    for (QAction *act : menu->actions()) {
+        if (!act->isSeparator() && act->text().startsWith(prefix)) return act;
+    }
+    return nullptr;
+}
+
+bool hasDanglingSeparator(const QMenu *menu) {
+    if (!menu) return false;
+    const auto acts = menu->actions();
+    if (acts.isEmpty()) return false;
+    if (acts.first()->isSeparator() || acts.last()->isSeparator()) return true;
+    for (int i = 1; i < acts.size(); ++i) {
+        if (acts[i - 1]->isSeparator() && acts[i]->isSeparator()) return true;
+    }
+    return false;
+}
 
 } // namespace
 
@@ -194,6 +252,123 @@ private Q_SLOTS:
         QCOMPARE(clampHelpDockWidth(500, 620), 340);
         const int narrow = clampHelpDockWidth(9999, 520);
         QVERIFY(narrow > 0 && narrow <= 260);
+    }
+
+    void testNestedContextMenusStandaloneAndBoundaries() {
+        // Shared ContextMenuBuilder unit check
+        QMenu rootMenu;
+        int copied = 0, opened = 0, docked = 0;
+        GhosttyUnionMenus::SharedMenuCallbacks cbs;
+        cbs.onCopyConfigPath = [&]() { ++copied; };
+        cbs.onOpenHelpGuide = [&]() { ++opened; };
+        cbs.onDockHelpGuide = [&]() { ++docked; };
+        const auto kb = KeybindRegistry::forPreset(DesktopPreset::Gnome, TargetOs::Linux);
+        QMenu *cfgSub = GhosttyUnionMenus::addConfigSubmenu(&rootMenu, &kb, cbs);
+        QMenu *helpSub = GhosttyUnionMenus::addHelpSubmenu(&rootMenu, cbs);
+        QVERIFY(cfgSub && helpSub);
+        QCOMPARE(cfgSub->objectName(), QStringLiteral("configSubMenu"));
+        QCOMPARE(helpSub->objectName(), QStringLiteral("helpSubMenu"));
+        QVERIFY(findActionStartingWith(cfgSub, QStringLiteral("Copy Config Path")) != nullptr);
+        QVERIFY(findActionStartingWith(helpSub, QStringLiteral("Config & Keymap Guide")) != nullptr);
+        findActionStartingWith(cfgSub, QStringLiteral("Copy Config Path"))->trigger();
+        findActionStartingWith(helpSub, QStringLiteral("Config & Keymap Guide"))->trigger();
+        findActionStartingWith(helpSub, QStringLiteral("Dock Guide as Side Pane"))->trigger();
+        QCOMPARE(copied, 1);
+        QCOMPARE(opened, 1);
+        QCOMPARE(docked, 1);
+
+        // Standalone TerminalWidget with null config, !splitRearrangeable, and hovered link
+        {
+            TerminalWidget standalone(m_tempDir.path(), nullptr, /*startShell=*/false);
+            standalone.resize(500, 260);
+            standalone.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&standalone));
+            standalone.feedVtBytes("https://example.com\r\n");
+            QSignalSpy copySpy(&standalone, &TerminalWidget::copyConfigPathRequested);
+            QSignalSpy helpSpy(&standalone, &TerminalWidget::openHelpGuideRequested);
+            QSignalSpy dockSpy(&standalone, &TerminalWidget::dockHelpGuideRequested);
+            const QPoint linkPt(standalone.activeViewportOffset().x() + standalone.cellSize().width() * 2,
+                                standalone.activeViewportOffset().y() + standalone.cellSize().height() / 2);
+            QTest::mouseClick(&standalone, Qt::RightButton, Qt::NoModifier, linkPt);
+            QMenu *sm = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT((sm = standalone.findChild<QMenu *>(QStringLiteral("terminalContextMenu"))) != nullptr && sm->isVisible(), 2000);
+            const QStringList top = nonSepTexts(sm);
+            const int openIdx = indexOfPrefix(top, QStringLiteral("Open Link"));
+            const int copyIdx = indexOfPrefix(top, QStringLiteral("Copy\t"));
+            QVERIFY(openIdx >= 0 && copyIdx > openIdx);
+            auto *paneSplits = sm->findChild<QMenu *>(QStringLiteral("paneSplitsSubMenu"));
+            QVERIFY(paneSplits != nullptr);
+            QVERIFY(paneSplits->findChild<QMenu *>(QStringLiteral("rearrangeSplitMenu")) == nullptr);
+            QVERIFY(!hasDanglingSeparator(paneSplits) && !hasDanglingSeparator(sm));
+            findActionStartingWith(sm->findChild<QMenu *>(QStringLiteral("configSubMenu")), QStringLiteral("Copy Config Path"))->trigger();
+            findActionStartingWith(sm->findChild<QMenu *>(QStringLiteral("helpSubMenu")), QStringLiteral("Config & Keymap Guide"))->trigger();
+            findActionStartingWith(sm->findChild<QMenu *>(QStringLiteral("helpSubMenu")), QStringLiteral("Dock Guide as Side Pane"))->trigger();
+            sm->close();
+            QCOMPARE(copySpy.count(), 1);
+            QCOMPARE(helpSpy.count(), 1);
+            QCOMPARE(dockSpy.count(), 1);
+        }
+
+        // Full MainWindow terminalContextMenu & tabBarContextMenu parity + boundaries
+        const auto cfg = AppConfig::defaults(TargetOs::Linux, DesktopPreset::Gnome);
+        CliConfigOverrides cli;
+        cli.configPath = m_tempDir.filePath(QStringLiteral("menus.toml"));
+        MainWindow win(m_tempDir.path(), nullptr, std::nullopt, makeTestProfile(), cfg, cli);
+        win.resize(960, 620);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+
+        auto *tabs = win.findChild<QTabWidget *>();
+        QVERIFY(tabs != nullptr);
+        auto *pane = qobject_cast<TerminalTabPane *>(tabs->widget(0));
+        QVERIFY(pane && pane->activeTerminal());
+        pane->splitActive(Qt::Horizontal);
+        TerminalWidget *term = pane->activeTerminal();
+        QTest::mouseClick(term, Qt::RightButton, Qt::NoModifier, QPoint(40, 40));
+        QMenu *tm = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((tm = term->findChild<QMenu *>(QStringLiteral("terminalContextMenu"))) != nullptr && tm->isVisible(), 2000);
+        const QStringList tmTop = nonSepTexts(tm);
+        QCOMPARE(tmTop.size(), 8);
+        QVERIFY(findActionStartingWith(tm, QStringLiteral("Copy")) != nullptr);
+        QVERIFY(findActionStartingWith(tm, QStringLiteral("Paste")) != nullptr);
+        QVERIFY(findActionStartingWith(tm, QStringLiteral("Split Right")) != nullptr);
+        QVERIFY(findActionStartingWith(tm, QStringLiteral("Split Down")) != nullptr);
+        QVERIFY(tm->findChild<QMenu *>(QStringLiteral("paneSplitsSubMenu")) != nullptr);
+        QVERIFY(tm->findChild<QMenu *>(QStringLiteral("terminalSubMenu")) != nullptr);
+        QVERIFY(tm->findChild<QMenu *>(QStringLiteral("switchShellMenu")) != nullptr);
+        QVERIFY(tm->findChild<QMenu *>(QStringLiteral("splitRightWithShellMenu")) != nullptr);
+        QVERIFY(tm->findChild<QMenu *>(QStringLiteral("splitDownWithShellMenu")) != nullptr);
+        QVERIFY(tm->findChild<QMenu *>(QStringLiteral("terminalThemeMenu")) != nullptr);
+        const QStringList termCfgActs = nonSepTexts(tm->findChild<QMenu *>(QStringLiteral("configSubMenu")));
+        const QStringList termHelpActs = nonSepTexts(tm->findChild<QMenu *>(QStringLiteral("helpSubMenu")));
+        tm->close();
+
+        QTabBar *tabBar = tabs->tabBar();
+        const QPoint tabPt = tabBar->tabRect(0).center();
+        QContextMenuEvent tabCtx(QContextMenuEvent::Mouse, tabPt, tabBar->mapToGlobal(tabPt));
+        QCoreApplication::sendEvent(tabBar, &tabCtx);
+        QMenu *tabMenu = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((tabMenu = win.findChild<QMenu *>(QStringLiteral("tabBarContextMenu"))) != nullptr && tabMenu->isVisible(), 2000);
+        QVERIFY(findActionStartingWith(tabMenu, QStringLiteral("New Tab")) != nullptr);
+        QVERIFY(findActionStartingWith(tabMenu, QStringLiteral("Duplicate Tab")) != nullptr);
+        QVERIFY(findActionStartingWith(tabMenu, QStringLiteral("Rename Tab")) != nullptr);
+        QAction *resetNameAct = findActionStartingWith(tabMenu, QStringLiteral("Reset Tab Name"));
+        QVERIFY(resetNameAct != nullptr && !resetNameAct->isEnabled());
+        QVERIFY(findActionStartingWith(tabMenu, QStringLiteral("Close Tab")) != nullptr);
+        QVERIFY(tabMenu->findChild<QMenu *>(QStringLiteral("tabShellSubMenu")) != nullptr);
+        QVERIFY(tabMenu->findChild<QMenu *>(QStringLiteral("newTabWithShellMenu")) != nullptr);
+        QVERIFY(tabMenu->findChild<QMenu *>(QStringLiteral("switchTabShellMenu")) != nullptr);
+        QVERIFY(tabMenu->findChild<QMenu *>(QStringLiteral("layoutSessionSubMenu")) != nullptr);
+        QCOMPARE(nonSepTexts(tabMenu->findChild<QMenu *>(QStringLiteral("configSubMenu"))), termCfgActs);
+        QCOMPARE(nonSepTexts(tabMenu->findChild<QMenu *>(QStringLiteral("helpSubMenu"))), termHelpActs);
+        tabMenu->close();
+        QApplication::processEvents();
+
+        // Modal open suppresses tabBarContextMenu
+        win.requestCloseWithSessionPrompt();
+        QCoreApplication::sendEvent(tabBar, &tabCtx);
+        QApplication::processEvents();
+        QVERIFY(win.findChild<QMenu *>(QStringLiteral("tabBarContextMenu")) == nullptr);
     }
 
 private:

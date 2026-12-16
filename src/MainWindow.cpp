@@ -1,6 +1,9 @@
 #include "MainWindow.h"
 #include "AppConfigWatcher.h"
 #include "ConfigBannerWidget.h"
+#include "ConfigHelpContent.h"
+#include "ConfigHelpWidget.h"
+#include "ContextMenuBuilder.h"
 #include "PaneHistory.h"
 #include "ShellLauncher.h"
 #include "ShellProfile.h"
@@ -17,6 +20,7 @@
 #include <QCloseEvent>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
+#include <QDialog>
 #include <QDir>
 #include <QEasingCurve>
 #include <QEvent>
@@ -43,6 +47,7 @@
 #include <QResizeEvent> // IWYU pragma: keep
 #include <QScrollBar>
 #include <QShowEvent>
+#include <QSplitter>
 #include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QTextEdit>
@@ -3144,6 +3149,9 @@ void MainWindow::wirePaneSignals(TerminalTabPane *pane) {
     connect(pane, &TerminalTabPane::checkForUpdatesRequested, this, &MainWindow::checkForUpdatesNow);
     connect(pane, &TerminalTabPane::openConfigRequested, this, &MainWindow::openConfigFile);
     connect(pane, &TerminalTabPane::reloadConfigRequested, this, &MainWindow::reloadConfig);
+    connect(pane, &TerminalTabPane::copyConfigPathRequested, this, &MainWindow::copyConfigPath);
+    connect(pane, &TerminalTabPane::openHelpGuideRequested, this, &MainWindow::openHelpGuide);
+    connect(pane, &TerminalTabPane::dockHelpGuideRequested, this, &MainWindow::dockHelpGuide);
 }
 
 void MainWindow::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool persist) {
@@ -3259,6 +3267,28 @@ void MainWindow::openConfigFile() {
         }
     }
 }
+
+void MainWindow::copyConfigPath() {
+    const QString path = QDir::toNativeSeparators(
+        GhosttyUnionConfig::resolveConfigPath(m_cliOverrides.configPath));
+    if (QClipboard *cb = QApplication::clipboard()) {
+        cb->setText(path, QClipboard::Clipboard);
+    }
+}
+
+void MainWindow::openHelpGuide() {}
+void MainWindow::dockHelpGuide() {}
+void MainWindow::popOutHelpGuide() {}
+void MainWindow::closeHelpGuide() {}
+ConfigHelpWidget *MainWindow::helpWidget() const { return m_helpWidget.data(); }
+bool MainWindow::isHelpVisible() const { return false; }
+bool MainWindow::isHelpDocked() const { return m_helpDocked; }
+bool MainWindow::isFocusInsideDockedHelp() const { return false; }
+bool MainWindow::isWidgetInsideDockedHelp(const QWidget *) const { return false; }
+void MainWindow::ensureHelpWidget() {}
+void MainWindow::syncHelpGuide() {}
+void MainWindow::applyClampedHelpDockWidth() {}
+void MainWindow::teardownHelpHost() {}
 
 void MainWindow::toggleTelemetryBar() {
     m_telemetryVisible = !m_telemetryVisible;
@@ -3450,6 +3480,20 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
         return m_config->keybinds.formatMenuLabel(base, act);
     };
 
+    QAction *newTabAct = menu->addAction(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::NewTab, amberCol),
+        kbLabel(QStringLiteral("New Tab"), GhosttyUnionKeybinds::ActionId::NewTab));
+    connect(newTabAct, &QAction::triggered, this, [this]() { addNewTab(); });
+
+    QAction *dupTabAct = menu->addAction(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Duplicate, amberCol),
+        QStringLiteral("Duplicate Tab"));
+    connect(dupTabAct, &QAction::triggered, this, [this, targetPane]() {
+        if (targetPane) {
+            addNewTab(targetPane->liveWorkingDirectory(), targetPane->activeShellProfile());
+        }
+    });
+
     QAction *renameAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Rename, goldCol),
         kbLabel(QStringLiteral("Rename Tab…"), GhosttyUnionKeybinds::ActionId::RenameTab));
@@ -3473,15 +3517,16 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
 
     menu->addSeparator();
 
-    QAction *newTabAct = menu->addAction(
-        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::NewTab, amberCol),
-        kbLabel(QStringLiteral("New Tab"), GhosttyUnionKeybinds::ActionId::NewTab));
-    connect(newTabAct, &QAction::triggered, this, [this]() { addNewTab(); });
-
     const GhosttyUnionShell::ShellCatalog shellCatalog = GhosttyUnionShell::discoverProfiles(
         GhosttyUnionConfig::buildShellDiscoveryContext(*m_config, m_sessionDefaultProfileOverride));
     if (!shellCatalog.visibleProfiles.isEmpty()) {
-        QMenu *newWithShellMenu = menu->addMenu(
+        QMenu *shellSubMenu = menu->addMenu(
+            GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::NewTab, goldCol),
+            QStringLiteral("Shell"));
+        shellSubMenu->setObjectName(QStringLiteral("tabShellSubMenu"));
+        GhosttyUnionTheme::styleSolarForgeMenu(shellSubMenu);
+
+        QMenu *newWithShellMenu = shellSubMenu->addMenu(
             GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::NewTab, goldCol),
             QStringLiteral("New Tab With Shell"));
         newWithShellMenu->setObjectName(QStringLiteral("newTabWithShellMenu"));
@@ -3495,7 +3540,7 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
         }
 
         const auto activeProf = targetPane->activeShellProfile();
-        QMenu *switchTabShellMenu = menu->addMenu(
+        QMenu *switchTabShellMenu = shellSubMenu->addMenu(
             GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Palette, cyanCol),
             QStringLiteral("Switch Active Pane Shell"));
         switchTabShellMenu->setObjectName(QStringLiteral("switchTabShellMenu"));
@@ -3526,25 +3571,20 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
         }
     }
 
-    QAction *dupTabAct = menu->addAction(
-        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Duplicate, amberCol),
-        QStringLiteral("Duplicate Tab"));
-    connect(dupTabAct, &QAction::triggered, this, [this, targetPane]() {
-        if (targetPane) {
-            addNewTab(targetPane->liveWorkingDirectory(), targetPane->activeShellProfile());
-        }
-    });
+    QMenu *layoutMenu = menu->addMenu(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Rearrange, amberCol),
+        QStringLiteral("Layout & Session"));
+    layoutMenu->setObjectName(QStringLiteral("layoutSessionSubMenu"));
+    GhosttyUnionTheme::styleSolarForgeMenu(layoutMenu);
 
-    menu->addSeparator();
-
-    QAction *saveLayoutAct = menu->addAction(
+    QAction *saveLayoutAct = layoutMenu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Duplicate, goldCol),
         kbLabel(QStringLiteral("Save Layout Now"), GhosttyUnionKeybinds::ActionId::SaveSession));
     connect(saveLayoutAct, &QAction::triggered, this, [this]() {
         saveSessionLayout(/*includeAllWindows=*/openWindows().size() > 1);
     });
 
-    QAction *clearLayoutAct = menu->addAction(
+    QAction *clearLayoutAct = layoutMenu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::ResetName, cyanCol),
         QStringLiteral("Clear Saved Layout"));
     connect(clearLayoutAct, &QAction::triggered, this, []() {
@@ -3561,22 +3601,17 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
         GhosttyUnionHistory::removeSpecificPaneHistories(prevSavedIds, liveIds);
     });
 
-    menu->addSeparator();
+    const QPointer<MainWindow> selfGuard(this);
+    GhosttyUnionMenus::SharedMenuCallbacks sharedCbs;
+    sharedCbs.onOpenConfig = [selfGuard]() { if (selfGuard) selfGuard->openConfigFile(); };
+    sharedCbs.onReloadConfig = [selfGuard]() { if (selfGuard) selfGuard->reloadConfig(); };
+    sharedCbs.onCopyConfigPath = [selfGuard]() { if (selfGuard) selfGuard->copyConfigPath(); };
+    sharedCbs.onOpenHelpGuide = [selfGuard]() { if (selfGuard) selfGuard->openHelpGuide(); };
+    sharedCbs.onDockHelpGuide = [selfGuard]() { if (selfGuard) selfGuard->dockHelpGuide(); };
+    sharedCbs.onCheckForUpdates = [selfGuard]() { if (selfGuard) selfGuard->checkForUpdatesNow(); };
 
-    QAction *openCfgAct = menu->addAction(
-        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::OpenLink, goldCol),
-        kbLabel(QStringLiteral("Open Config…"), GhosttyUnionKeybinds::ActionId::OpenConfig));
-    connect(openCfgAct, &QAction::triggered, this, &MainWindow::openConfigFile);
-
-    QAction *reloadCfgAct = menu->addAction(
-        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::ResetName, amberCol),
-        kbLabel(QStringLiteral("Reload Config"), GhosttyUnionKeybinds::ActionId::ReloadConfig));
-    connect(reloadCfgAct, &QAction::triggered, this, &MainWindow::reloadConfig);
-
-    QAction *checkUpdatesAct = menu->addAction(
-        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Update, cyanCol),
-        QStringLiteral("Check for Updates…"));
-    connect(checkUpdatesAct, &QAction::triggered, this, &MainWindow::checkForUpdatesNow);
+    GhosttyUnionMenus::addConfigSubmenu(menu, &m_config->keybinds, sharedCbs);
+    GhosttyUnionMenus::addHelpSubmenu(menu, sharedCbs);
 
     menu->addSeparator();
 

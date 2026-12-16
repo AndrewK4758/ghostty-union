@@ -103,6 +103,9 @@ Q_SIGNALS:
     void checkForUpdatesRequested();
     void openConfigRequested();
     void reloadConfigRequested();
+    void copyConfigPathRequested();
+    void openHelpGuideRequested();
+    void dockHelpGuideRequested();
 
 protected:
     void resizeEvent(QResizeEvent *event) override;

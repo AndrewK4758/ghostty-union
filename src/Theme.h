@@ -206,6 +206,9 @@ enum class MenuIcon {
     SplitDown,
     Rearrange,
     Palette,
+    Config,
+    Help,
+    DockPane,
     Update,
     ResetTerminal,
     CloseTab,
@@ -326,6 +329,30 @@ inline QIcon makeSolarForgeMenuIcon(MenuIcon kind, const QColor &accent = QColor
         p.drawEllipse(QPointF(9.8, 5.8), 1.15, 1.15);
         p.drawEllipse(QPointF(5.8, 9.6), 1.15, 1.15);
         p.drawEllipse(QPointF(10.0, 9.8), 1.15, 1.15);
+        break;
+    case MenuIcon::Config:
+        p.drawLine(QPointF(2.5, 4.5), QPointF(13.5, 4.5));
+        p.drawLine(QPointF(2.5, 8.0), QPointF(13.5, 8.0));
+        p.drawLine(QPointF(2.5, 11.5), QPointF(13.5, 11.5));
+        p.setBrush(accent);
+        p.drawEllipse(QPointF(6.0, 4.5), 1.3, 1.3);
+        p.drawEllipse(QPointF(10.5, 8.0), 1.3, 1.3);
+        p.drawEllipse(QPointF(5.5, 11.5), 1.3, 1.3);
+        break;
+    case MenuIcon::Help:
+        p.drawEllipse(QPointF(8.0, 8.0), 5.6, 5.6);
+        p.drawArc(QRectF(6.1, 4.6, 3.8, 3.2), 180 * 16, -210 * 16);
+        p.drawLine(QPointF(8.0, 8.1), QPointF(8.0, 9.3));
+        p.setBrush(accent);
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(QPointF(8.0, 11.4), 0.95, 0.95);
+        break;
+    case MenuIcon::DockPane:
+        p.drawRoundedRect(QRectF(2.2, 2.8, 11.6, 10.4), 1.8, 1.8);
+        p.drawLine(QPointF(9.4, 2.8), QPointF(9.4, 13.2));
+        p.drawLine(QPointF(10.9, 5.6), QPointF(12.3, 5.6));
+        p.drawLine(QPointF(10.9, 8.0), QPointF(12.3, 8.0));
+        p.drawLine(QPointF(10.9, 10.4), QPointF(12.3, 10.4));
         break;
     case MenuIcon::Update:
         p.drawArc(QRectF(2.6, 2.6, 10.8, 10.8), 40 * 16, 280 * 16);

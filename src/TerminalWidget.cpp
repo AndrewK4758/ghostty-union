@@ -1,4 +1,5 @@
 #include "TerminalWidget.h"
+#include "ContextMenuBuilder.h"
 #include "TerminalVtConfig.h"
 #include "KeyMap.h"
 #include "PaneHistory.h"
@@ -3793,13 +3794,6 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
 
     menu->addSeparator();
 
-    QAction *renameTabAct = menu->addAction(
-        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Rename, goldCol),
-        kbLabel(QStringLiteral("Rename Tab…"), GhosttyUnionKeybinds::ActionId::RenameTab));
-    connect(renameTabAct, &QAction::triggered, this, &TerminalWidget::renameTabRequested);
-
-    menu->addSeparator();
-
     QAction *splitRightAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::SplitRight, amberCol),
         kbLabel(QStringLiteral("Split Right"), GhosttyUnionKeybinds::ActionId::SplitRight));
@@ -3813,11 +3807,21 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
         Q_EMIT splitRequested(Qt::Vertical);
     });
 
+    menu->addSeparator();
+
+    // Pane & Splits submenu
+    QMenu *paneSplitsMenu = menu->addMenu(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Rearrange, amberCol),
+        QStringLiteral("Pane & Splits"));
+    paneSplitsMenu->setObjectName(QStringLiteral("paneSplitsSubMenu"));
+    GhosttyUnionTheme::styleSolarForgeMenu(paneSplitsMenu);
+
     const auto shellCatalog = GhosttyUnionShell::discoverProfiles(
         m_config ? GhosttyUnionConfig::buildShellDiscoveryContext(*m_config)
                  : GhosttyUnionShell::ShellDiscoveryContext{});
-    if (!shellCatalog.visibleProfiles.isEmpty()) {
-        QMenu *switchShellMenu = menu->addMenu(
+    const bool hasShellProfiles = !shellCatalog.visibleProfiles.isEmpty();
+    if (hasShellProfiles) {
+        QMenu *switchShellMenu = paneSplitsMenu->addMenu(
             GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::NewTab, goldCol),
             QStringLiteral("Switch Pane Shell"));
         switchShellMenu->setObjectName(QStringLiteral("switchShellMenu"));
@@ -3845,7 +3849,7 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
                                      const QString &objName,
                                      GhosttyUnionTheme::MenuIcon icon,
                                      Qt::Orientation orient) {
-            QMenu *sub = menu->addMenu(GhosttyUnionTheme::makeSolarForgeMenuIcon(icon, amberCol), title);
+            QMenu *sub = paneSplitsMenu->addMenu(GhosttyUnionTheme::makeSolarForgeMenuIcon(icon, amberCol), title);
             sub->setObjectName(objName);
             GhosttyUnionTheme::styleSolarForgeMenu(sub);
             for (const GhosttyUnionShell::ShellProfile &prof : shellCatalog.visibleProfiles) {
@@ -3867,9 +3871,13 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
     }
 
     if (m_splitRearrangeable) {
-        QMenu *rearrangeMenu = menu->addMenu(
+        if (hasShellProfiles) {
+            paneSplitsMenu->addSeparator();
+        }
+        QMenu *rearrangeMenu = paneSplitsMenu->addMenu(
             GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Rearrange, amberCol),
             QStringLiteral("Rearrange Split"));
+        rearrangeMenu->setObjectName(QStringLiteral("rearrangeSplitMenu"));
         GhosttyUnionTheme::styleSolarForgeMenu(rearrangeMenu);
         QAction *mvLeft = rearrangeMenu->addAction(kbLabel(QStringLiteral("Move / Swap Left"), GhosttyUnionKeybinds::ActionId::MoveSplitLeft));
         connect(mvLeft, &QAction::triggered, this, [this]() { Q_EMIT moveSplitRequested(-1, 0); });
@@ -3889,9 +3897,22 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
         connect(detachAct, &QAction::triggered, this, &TerminalWidget::moveToNewTabRequested);
     }
 
-    menu->addSeparator();
+    if (hasShellProfiles || m_splitRearrangeable) {
+        paneSplitsMenu->addSeparator();
+    }
+    QAction *renameTabAct = paneSplitsMenu->addAction(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Rename, goldCol),
+        kbLabel(QStringLiteral("Rename Tab…"), GhosttyUnionKeybinds::ActionId::RenameTab));
+    connect(renameTabAct, &QAction::triggered, this, &TerminalWidget::renameTabRequested);
 
-    QMenu *themeMenu = menu->addMenu(
+    // Terminal submenu
+    QMenu *terminalMenu = menu->addMenu(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Palette, goldCol),
+        QStringLiteral("Terminal"));
+    terminalMenu->setObjectName(QStringLiteral("terminalSubMenu"));
+    GhosttyUnionTheme::styleSolarForgeMenu(terminalMenu);
+
+    QMenu *themeMenu = terminalMenu->addMenu(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Palette, goldCol),
         QStringLiteral("Terminal Theme"));
     themeMenu->setObjectName(QStringLiteral("terminalThemeMenu"));
@@ -3910,34 +3931,30 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
         });
     }
 
-    menu->addSeparator();
+    terminalMenu->addSeparator();
 
-    QAction *openCfgAct = menu->addAction(
-        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::OpenLink, goldCol),
-        kbLabel(QStringLiteral("Open Config…"), GhosttyUnionKeybinds::ActionId::OpenConfig));
-    connect(openCfgAct, &QAction::triggered, this, &TerminalWidget::openConfigRequested);
-
-    QAction *reloadCfgAct = menu->addAction(
-        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::ResetName, amberCol),
-        kbLabel(QStringLiteral("Reload Config"), GhosttyUnionKeybinds::ActionId::ReloadConfig));
-    connect(reloadCfgAct, &QAction::triggered, this, &TerminalWidget::reloadConfigRequested);
-
-    QAction *checkUpdatesAct = menu->addAction(
-        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Update, cyanCol),
-        QStringLiteral("Check for Updates…"));
-    connect(checkUpdatesAct, &QAction::triggered, this, &TerminalWidget::checkForUpdatesRequested);
-
-    menu->addSeparator();
-
-    QAction *softResetAct = menu->addAction(
+    QAction *softResetAct = terminalMenu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::ResetName, cyanCol),
         kbLabel(QStringLiteral("Reset Input Modes"), GhosttyUnionKeybinds::ActionId::SoftResetTerminal));
     connect(softResetAct, &QAction::triggered, this, &TerminalWidget::softResetTerminalModes);
 
-    QAction *resetAct = menu->addAction(
+    QAction *resetAct = terminalMenu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::ResetTerminal, redCol),
         QStringLiteral("Clear / Reset Terminal"));
     connect(resetAct, &QAction::triggered, this, &TerminalWidget::resetTerminal);
+
+    // Shared Config & Help submenus
+    const QPointer<TerminalWidget> selfGuard(this);
+    GhosttyUnionMenus::SharedMenuCallbacks sharedCbs;
+    sharedCbs.onOpenConfig = [selfGuard]() { if (selfGuard) Q_EMIT selfGuard->openConfigRequested(); };
+    sharedCbs.onReloadConfig = [selfGuard]() { if (selfGuard) Q_EMIT selfGuard->reloadConfigRequested(); };
+    sharedCbs.onCopyConfigPath = [selfGuard]() { if (selfGuard) Q_EMIT selfGuard->copyConfigPathRequested(); };
+    sharedCbs.onOpenHelpGuide = [selfGuard]() { if (selfGuard) Q_EMIT selfGuard->openHelpGuideRequested(); };
+    sharedCbs.onDockHelpGuide = [selfGuard]() { if (selfGuard) Q_EMIT selfGuard->dockHelpGuideRequested(); };
+    sharedCbs.onCheckForUpdates = [selfGuard]() { if (selfGuard) Q_EMIT selfGuard->checkForUpdatesRequested(); };
+
+    GhosttyUnionMenus::addConfigSubmenu(menu, m_config ? &m_config->keybinds : nullptr, sharedCbs);
+    GhosttyUnionMenus::addHelpSubmenu(menu, sharedCbs);
 
     GhosttyUnionTheme::popupSolarForgeMenuAnimated(menu, globalPos);
 }

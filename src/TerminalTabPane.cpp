@@ -561,6 +561,9 @@ void TerminalTabPane::wireTerminal(TerminalWidget *term) {
     connect(term, &TerminalWidget::checkForUpdatesRequested, this, &TerminalTabPane::checkForUpdatesRequested);
     connect(term, &TerminalWidget::openConfigRequested, this, &TerminalTabPane::openConfigRequested);
     connect(term, &TerminalWidget::reloadConfigRequested, this, &TerminalTabPane::reloadConfigRequested);
+    connect(term, &TerminalWidget::copyConfigPathRequested, this, &TerminalTabPane::copyConfigPathRequested);
+    connect(term, &TerminalWidget::openHelpGuideRequested, this, &TerminalTabPane::openHelpGuideRequested);
+    connect(term, &TerminalWidget::dockHelpGuideRequested, this, &TerminalTabPane::dockHelpGuideRequested);
 }
 
 void TerminalTabPane::recordFocusedTerminal(TerminalWidget *term) {
