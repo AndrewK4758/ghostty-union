@@ -130,6 +130,7 @@ private:
     [[nodiscard]] bool isFocusInsideDockedHelp() const;
     [[nodiscard]] bool isWidgetInsideDockedHelp(const QWidget *widget) const;
     void ensureHelpWidget();
+    void dockHelpGuideInternal(bool reloadPrefs);
     void syncHelpGuide();
     void applyClampedHelpDockWidth();
     void teardownHelpHost();

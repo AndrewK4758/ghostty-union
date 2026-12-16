@@ -2731,6 +2731,7 @@ MainWindow::MainWindow(const GhosttyUnionSession::SessionWindowState &sessionSta
 }
 
 MainWindow::~MainWindow() {
+    teardownHelpHost();
     if (qApp) {
         qApp->removeEventFilter(this);
     }
@@ -2764,8 +2765,19 @@ void MainWindow::initWindowChrome() {
             GhosttyUnionConfig::resolveConfigPath(m_cliOverrides.configPath), m_diagnostics);
     }
 
-    auto *tabWidget = new TerminalTabWidget(central);
+    m_workspaceSplitter = new QSplitter(Qt::Horizontal, central);
+    m_workspaceSplitter->setObjectName(QStringLiteral("workspaceSplitter"));
+    m_workspaceSplitter->setHandleWidth(3);
+    m_workspaceSplitter->setChildrenCollapsible(false);
+    m_workspaceSplitter->setStyleSheet(QStringLiteral(
+        "QSplitter#workspaceSplitter::handle { background: %1; }"
+        "QSplitter#workspaceSplitter::handle:hover { background: %2; }")
+                                           .arg(QString::fromLatin1(GhosttyUnionTheme::kDividerHex),
+                                                QString::fromLatin1(GhosttyUnionTheme::kGoldHex)));
+
+    auto *tabWidget = new TerminalTabWidget(m_workspaceSplitter);
     m_tabs = tabWidget;
+    m_tabs->setMinimumWidth(120);
     m_tabs->setDocumentMode(true);
     m_tabs->setTabsClosable(true);
     m_tabs->setMovable(true);
@@ -2927,7 +2939,36 @@ void MainWindow::initWindowChrome() {
         updateWindowTitle();
     });
 
-    vbox->addWidget(m_tabs, 1);
+    m_helpDockContainer = new QWidget(m_workspaceSplitter);
+    m_helpDockContainer->setObjectName(QStringLiteral("helpDockContainer"));
+    m_helpDockContainer->setMinimumWidth(120);
+    auto *dockLayout = new QVBoxLayout(m_helpDockContainer);
+    dockLayout->setContentsMargins(0, 0, 0, 0);
+    dockLayout->setSpacing(0);
+    m_helpDockContainer->hide();
+
+    m_workspaceSplitter->addWidget(m_tabs);
+    m_workspaceSplitter->addWidget(m_helpDockContainer);
+    m_workspaceSplitter->setStretchFactor(0, 1);
+    m_workspaceSplitter->setStretchFactor(1, 0);
+    connect(m_workspaceSplitter, &QSplitter::splitterMoved, this, [this](int, int) {
+        if (!m_helpDocked || !m_helpDockContainer || !m_helpDockContainer->isVisible()) {
+            return;
+        }
+        const int totalW = m_workspaceSplitter->width();
+        if (totalW < GhosttyUnionHelp::kMinWorkspaceWidth + GhosttyUnionHelp::kMinHelpDockWidth) {
+            return;
+        }
+        const QList<int> sizes = m_workspaceSplitter->sizes();
+        if (sizes.size() >= 2 && sizes[1] > 0) {
+            m_helpDockWidth = std::clamp(sizes[1],
+                                         GhosttyUnionHelp::kMinHelpDockWidth,
+                                         GhosttyUnionHelp::kMaxHelpDockWidth);
+            GhosttyUnionHelp::saveHelpDockPreferences({true, m_helpDockWidth});
+        }
+    });
+
+    vbox->addWidget(m_workspaceSplitter, 1);
     setCentralWidget(central);
 
     m_closeModal = new TabCloseModalOverlay(this);
@@ -3171,6 +3212,7 @@ void MainWindow::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool pe
             pane->setTerminalTheme(id);
         }
     }
+    syncHelpGuide();
 }
 
 void MainWindow::applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
@@ -3195,6 +3237,7 @@ void MainWindow::applyConfig(const std::shared_ptr<const GhosttyUnionConfig::App
     }
     refreshDefaultProfileUi();
     showConfigDiagnostics(diagnostics);
+    syncHelpGuide();
 }
 
 void MainWindow::showConfigDiagnostics(const QList<GhosttyUnionConfig::ConfigDiagnostic> &diagnostics) {
@@ -3276,19 +3319,228 @@ void MainWindow::copyConfigPath() {
     }
 }
 
-void MainWindow::openHelpGuide() {}
-void MainWindow::dockHelpGuide() {}
-void MainWindow::popOutHelpGuide() {}
-void MainWindow::closeHelpGuide() {}
-ConfigHelpWidget *MainWindow::helpWidget() const { return m_helpWidget.data(); }
-bool MainWindow::isHelpVisible() const { return false; }
-bool MainWindow::isHelpDocked() const { return m_helpDocked; }
-bool MainWindow::isFocusInsideDockedHelp() const { return false; }
-bool MainWindow::isWidgetInsideDockedHelp(const QWidget *) const { return false; }
-void MainWindow::ensureHelpWidget() {}
-void MainWindow::syncHelpGuide() {}
-void MainWindow::applyClampedHelpDockWidth() {}
-void MainWindow::teardownHelpHost() {}
+void MainWindow::openHelpGuide() {
+    if (isAnyModalVisible()) {
+        return;
+    }
+    if (isHelpVisible()) {
+        syncHelpGuide();
+        if (!m_helpDocked && m_helpDialog) {
+            m_helpDialog->raise();
+            m_helpDialog->activateWindow();
+        }
+        return;
+    }
+    const auto prefs = GhosttyUnionHelp::loadHelpDockPreferences();
+    m_helpDockWidth = prefs.dockWidth;
+    if (prefs.docked) {
+        dockHelpGuideInternal(/*reloadPrefs=*/false);
+        return;
+    }
+    ensureHelpWidget();
+    if (m_helpDockContainer && m_helpDockContainer->layout()) {
+        m_helpDockContainer->layout()->removeWidget(m_helpWidget.data());
+        m_helpDockContainer->hide();
+    }
+    if (m_helpDialog && m_helpDialog->layout() && m_helpWidget->parentWidget() != m_helpDialog.data()) {
+        m_helpDialog->layout()->addWidget(m_helpWidget.data());
+    }
+    m_helpWidget->show();
+    m_helpDocked = false;
+    m_helpWidget->setDockedMode(false);
+    if (m_helpDialog) {
+        m_helpDialog->show();
+        m_helpDialog->raise();
+        m_helpDialog->activateWindow();
+    }
+}
+
+void MainWindow::dockHelpGuide() {
+    dockHelpGuideInternal(/*reloadPrefs=*/!m_helpDocked);
+}
+
+void MainWindow::dockHelpGuideInternal(bool reloadPrefs) {
+    if (isAnyModalVisible() || !m_helpDockContainer || !m_workspaceSplitter) {
+        return;
+    }
+    if (reloadPrefs) {
+        m_helpDockWidth = GhosttyUnionHelp::loadHelpDockPreferences().dockWidth;
+    }
+    ensureHelpWidget();
+    if (m_helpDialog && m_helpDialog->layout()) {
+        m_helpDialog->layout()->removeWidget(m_helpWidget.data());
+        m_helpDialog->hide();
+    }
+    if (m_helpDockContainer->layout() && m_helpWidget->parentWidget() != m_helpDockContainer) {
+        m_helpDockContainer->layout()->addWidget(m_helpWidget.data());
+    }
+    m_helpWidget->show();
+    m_helpDocked = true;
+    m_helpWidget->setDockedMode(true);
+    m_helpDockContainer->show();
+    applyClampedHelpDockWidth();
+    GhosttyUnionHelp::saveHelpDockPreferences({true, m_helpDockWidth});
+    QTextStream(stderr)
+        << "ghostty-union: seam_type=RULE_DIVERGENCE event_name=help.host.mode_transition"
+        << " mode=docked width=" << m_helpDockContainer->width() << Qt::endl;
+}
+
+void MainWindow::popOutHelpGuide() {
+    if (isAnyModalVisible()) {
+        return;
+    }
+    ensureHelpWidget();
+    if (m_helpDockContainer && m_helpDockContainer->isVisible()) {
+        const int totalW = m_workspaceSplitter ? m_workspaceSplitter->width() : width();
+        if (totalW >= GhosttyUnionHelp::kMinWorkspaceWidth + GhosttyUnionHelp::kMinHelpDockWidth) {
+            const int curW = m_helpDockContainer->width();
+            if (curW >= GhosttyUnionHelp::kMinHelpDockWidth && curW <= GhosttyUnionHelp::kMaxHelpDockWidth) {
+                m_helpDockWidth = curW;
+            }
+        }
+        if (m_helpDockContainer->layout()) {
+            m_helpDockContainer->layout()->removeWidget(m_helpWidget.data());
+        }
+        m_helpDockContainer->hide();
+    }
+    if (m_helpDialog && m_helpDialog->layout() && m_helpWidget->parentWidget() != m_helpDialog.data()) {
+        m_helpDialog->layout()->addWidget(m_helpWidget.data());
+    }
+    m_helpWidget->show();
+    m_helpDocked = false;
+    m_helpWidget->setDockedMode(false);
+    GhosttyUnionHelp::saveHelpDockPreferences({false, m_helpDockWidth});
+    if (m_helpDialog) {
+        m_helpDialog->show();
+        m_helpDialog->raise();
+        m_helpDialog->activateWindow();
+    }
+    QTextStream(stderr)
+        << "ghostty-union: seam_type=RULE_DIVERGENCE event_name=help.host.mode_transition"
+        << " mode=floating" << Qt::endl;
+}
+
+void MainWindow::closeHelpGuide() {
+    if (m_helpDialog && m_helpDialog->isVisible()) {
+        m_helpDialog->hide();
+    }
+    if (m_helpDockContainer && m_helpDockContainer->isVisible()) {
+        m_helpDockContainer->hide();
+    }
+    if (!isAnyModalVisible()) {
+        if (auto *p = currentPane()) {
+            p->focusActive();
+        }
+    }
+}
+
+ConfigHelpWidget *MainWindow::helpWidget() const {
+    return m_helpWidget.data();
+}
+
+bool MainWindow::isHelpVisible() const {
+    if (m_helpDocked) {
+        return m_helpDockContainer && m_helpDockContainer->isVisible();
+    }
+    return m_helpDialog && m_helpDialog->isVisible();
+}
+
+bool MainWindow::isHelpDocked() const {
+    return m_helpDocked && m_helpDockContainer && m_helpDockContainer->isVisible();
+}
+
+bool MainWindow::isWidgetInsideDockedHelp(const QWidget *widget) const {
+    if (!m_helpDocked || !m_helpWidget || !m_helpDockContainer || !m_helpDockContainer->isVisible() || !widget) {
+        return false;
+    }
+    return widget == m_helpWidget.data() || m_helpWidget->isAncestorOf(widget);
+}
+
+bool MainWindow::isFocusInsideDockedHelp() const {
+    return isWidgetInsideDockedHelp(focusWidget());
+}
+
+void MainWindow::ensureHelpWidget() {
+    if (!m_helpWidget) {
+        m_helpWidget = new ConfigHelpWidget();
+        connect(m_helpWidget.data(), &ConfigHelpWidget::openConfigRequested, this, &MainWindow::openConfigFile);
+        connect(m_helpWidget.data(), &ConfigHelpWidget::reloadConfigRequested, this, &MainWindow::reloadConfig);
+        connect(m_helpWidget.data(), &ConfigHelpWidget::copyConfigPathRequested, this, &MainWindow::copyConfigPath);
+        connect(m_helpWidget.data(), &ConfigHelpWidget::toggleDockRequested, this, [this]() {
+            if (m_helpDocked) {
+                popOutHelpGuide();
+            } else {
+                dockHelpGuide();
+            }
+        });
+        connect(m_helpWidget.data(), &ConfigHelpWidget::closeRequested, this, &MainWindow::closeHelpGuide);
+        syncHelpGuide();
+    }
+    if (!m_helpDialog) {
+        auto *dlg = new QDialog(nullptr, Qt::Window);
+        m_helpDialog = dlg;
+        dlg->setObjectName(QStringLiteral("configHelpDialog"));
+        dlg->setModal(false);
+        dlg->setWindowTitle(QStringLiteral("Ghostty Union \u2014 Config & Keymap Guide"));
+        dlg->resize(760, 620);
+        dlg->setMinimumSize(520, 440);
+        auto *dlgLayout = new QVBoxLayout(dlg);
+        dlgLayout->setContentsMargins(0, 0, 0, 0);
+        dlgLayout->setSpacing(0);
+        connect(dlg, &QDialog::rejected, this, [this]() {
+            if (!isAnyModalVisible()) {
+                if (auto *p = currentPane()) {
+                    p->focusActive();
+                }
+            }
+        });
+    }
+}
+
+void MainWindow::syncHelpGuide() {
+    if (!m_helpWidget) {
+        return;
+    }
+    const QString cfgPath = GhosttyUnionConfig::resolveConfigPath(m_cliOverrides.configPath);
+    m_helpWidget->updateContent(cfgPath, m_config, m_themeId);
+}
+
+void MainWindow::applyClampedHelpDockWidth() {
+    if (!m_workspaceSplitter || !m_helpDockContainer || !m_helpDockContainer->isVisible()) {
+        return;
+    }
+    const int totalW = m_workspaceSplitter->width() > 0 ? m_workspaceSplitter->width() : width();
+    const int availW = std::max(2, totalW - m_workspaceSplitter->handleWidth());
+    const int clamped = GhosttyUnionHelp::clampHelpDockWidth(m_helpDockWidth, totalW);
+    const int rightW = std::min(clamped, std::max(1, availW - 1));
+    const int leftW = std::max(1, availW - rightW);
+    m_workspaceSplitter->setSizes({leftW, rightW});
+    if (totalW < GhosttyUnionHelp::kMinWorkspaceWidth + GhosttyUnionHelp::kMinHelpDockWidth && rightW != m_helpDockWidth) {
+        QTextStream(stderr)
+            << "ghostty-union: seam_type=RULE_DIVERGENCE event_name=help.host.mode_transition"
+            << " mode=dock_width_clamped requested=" << m_helpDockWidth
+            << " applied=" << rightW << Qt::endl;
+    }
+}
+
+void MainWindow::teardownHelpHost() {
+    const bool wasVisible = isHelpVisible();
+    const char *hostKind = m_helpDocked ? "docked" : "floating";
+    if (m_helpDockContainer) {
+        m_helpDockContainer->hide();
+    }
+    if (m_helpDialog) {
+        QDialog *dlg = m_helpDialog.data();
+        m_helpDialog.clear();
+        dlg->hide();
+        delete dlg;
+    }
+    if (wasVisible) {
+        QTextStream(stderr)
+            << "ghostty-union: seam_type=DELTA_AUDIT_GAP event_name=help.host.teardown_completed"
+            << " host=" << hostKind << Qt::endl;
+    }
+}
 
 void MainWindow::toggleTelemetryBar() {
     m_telemetryVisible = !m_telemetryVisible;
@@ -3963,7 +4215,7 @@ void MainWindow::wireShortcuts() {
 }
 
 bool MainWindow::shouldYieldShortcutDispatch() const {
-    if (isAnyModalVisible()) {
+    if (isAnyModalVisible() || isFocusInsideDockedHelp()) {
         return true;
     }
     if (QWidget *fw = focusWidget()) {
@@ -3989,10 +4241,43 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
         return QMainWindow::eventFilter(watched, event);
     }
     auto *w = qobject_cast<QWidget *>(watched);
-    if (!w || w->window() != this) {
+    if (!w) {
         return false;
     }
-    if (!m_config || shouldYieldShortcutDispatch()) {
+    if (m_helpDialog && w->window() == m_helpDialog.data()) {
+        if (!m_config || isAnyModalVisible()) {
+            return false;
+        }
+        const auto *keyEv = static_cast<const QKeyEvent *>(event);
+        if (m_config->keybinds.matchKeyEvent(keyEv) == GhosttyUnionKeybinds::ActionId::ReloadConfig) {
+            if (event->type() == QEvent::ShortcutOverride) {
+                event->accept();
+                return true;
+            }
+            reloadConfig();
+            event->accept();
+            return true;
+        }
+        return false;
+    }
+    if (w->window() != this) {
+        return false;
+    }
+    if (!m_config) {
+        return false;
+    }
+    const bool insideDockedHelp = isFocusInsideDockedHelp() || isWidgetInsideDockedHelp(w);
+    if (insideDockedHelp || shouldYieldShortcutDispatch()) {
+        if (insideDockedHelp && event->type() == QEvent::KeyPress) {
+            const QWidget *fw = focusWidget();
+            const bool isPrimaryTarget = (fw && w == fw) || (!isFocusInsideDockedHelp() && isWidgetInsideDockedHelp(w));
+            const auto *keyEv = static_cast<const QKeyEvent *>(event);
+            if (isPrimaryTarget && m_config->keybinds.matchKeyEvent(keyEv).has_value()) {
+                QTextStream(stderr)
+                    << "ghostty-union: seam_type=BOUNDARY_FAULT event_name=help.shortcut.yielded_while_docked"
+                    << Qt::endl;
+            }
+        }
         return false;
     }
     const auto *keyEv = static_cast<const QKeyEvent *>(event);
@@ -4152,6 +4437,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         event->ignore();
         return;
     }
+    teardownHelpHost();
     QMainWindow::closeEvent(event);
 }
 
@@ -4182,5 +4468,8 @@ void MainWindow::resizeEvent(QResizeEvent *event) {
     }
     if (m_updateModal) {
         m_updateModal->setGeometry(rect());
+    }
+    if (m_helpDocked && m_helpDockContainer && m_helpDockContainer->isVisible()) {
+        applyClampedHelpDockWidth();
     }
 }
