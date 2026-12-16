@@ -2536,8 +2536,10 @@ private Q_SLOTS:
                                      termMenu->isVisible(),
                                  2000);
         QVERIFY(termMenu->styleSheet().contains(QLatin1String("#FFD300")));
+        auto *paneSplitsMenu = termMenu->findChild<QMenu *>(QStringLiteral("paneSplitsSubMenu"));
+        QVERIFY(paneSplitsMenu != nullptr);
         QAction *termRenameAct = nullptr;
-        for (QAction *act : termMenu->actions()) {
+        for (QAction *act : paneSplitsMenu->actions()) {
             if (act->text().contains(QLatin1String("Rename Tab"))) {
                 termRenameAct = act;
                 break;
@@ -2659,8 +2661,10 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT((termMenu = term.findChild<QMenu *>(QStringLiteral("terminalContextMenu"))) != nullptr &&
                                      termMenu->isVisible(),
                                  2000);
+        auto *terminalSubMenu = termMenu->findChild<QMenu *>(QStringLiteral("terminalSubMenu"));
+        QVERIFY(terminalSubMenu != nullptr);
         bool hasSoftReset = false;
-        for (QAction *act : termMenu->actions()) {
+        for (QAction *act : terminalSubMenu->actions()) {
             if (act->text().contains(QLatin1String("Reset Input Modes"))) {
                 hasSoftReset = true;
                 break;
@@ -3971,8 +3975,10 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT((tabMenu = win.findChild<QMenu *>(QStringLiteral("tabBarContextMenu"))) != nullptr &&
                                      tabMenu->isVisible(),
                                  2000);
+        auto *tabHelpMenu = tabMenu->findChild<QMenu *>(QStringLiteral("helpSubMenu"));
+        QVERIFY(tabHelpMenu != nullptr);
         bool hasCheckInTabMenu = false;
-        for (QAction *act : tabMenu->actions()) {
+        for (QAction *act : tabHelpMenu->actions()) {
             if (act->text().contains(QLatin1String("Check for Updates"))) {
                 hasCheckInTabMenu = true;
                 break;
@@ -3990,8 +3996,10 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT((termMenu = term0->findChild<QMenu *>(QStringLiteral("terminalContextMenu"))) != nullptr &&
                                      termMenu->isVisible(),
                                  2000);
+        auto *termHelpMenu = termMenu->findChild<QMenu *>(QStringLiteral("helpSubMenu"));
+        QVERIFY(termHelpMenu != nullptr);
         QAction *termCheckAct = nullptr;
-        for (QAction *act : termMenu->actions()) {
+        for (QAction *act : termHelpMenu->actions()) {
             if (act->text().contains(QLatin1String("Check for Updates"))) {
                 termCheckAct = act;
                 break;
