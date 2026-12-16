@@ -72,16 +72,24 @@ int findProfileIndexById(const QList<ShellProfile> &profiles, const QString &id)
 
 } // namespace
 
-QString defaultProfilesFilePath() {
+QString resolveProfilesFilePath(const QString &tomlProfilesConfigPath) {
     const QString envOverride = qEnvironmentVariable("GHOSTTY_UNION_PROFILES_PATH").trimmed();
     if (!envOverride.isEmpty()) {
         return envOverride;
+    }
+    const QString tomlOverride = tomlProfilesConfigPath.trimmed();
+    if (!tomlOverride.isEmpty() && !hasInvalidControlChars(tomlOverride)) {
+        return tomlOverride;
     }
     QString configDir = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
     if (configDir.isEmpty()) {
         configDir = QDir::homePath() + QStringLiteral("/.config/ghostty-union");
     }
     return QDir(configDir).filePath(QStringLiteral("profiles.json"));
+}
+
+QString defaultProfilesFilePath() {
+    return resolveProfilesFilePath({});
 }
 
 QString loadDefaultProfileId() {

@@ -4,8 +4,10 @@
 #include <QSet>
 #include <QSplitter>
 #include <QWidget>
+#include <memory>
 #include <optional>
 
+#include "AppConfig.h"
 #include "SessionState.h"
 #include "ShellProfile.h"
 #include "Theme.h"
@@ -41,12 +43,21 @@ public:
     explicit TerminalTabPane(
         const QString &workingDirectory = {},
         QWidget *parent = nullptr,
-        const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile = std::nullopt);
-    explicit TerminalTabPane(TerminalWidget *adoptedTerminal, QWidget *parent = nullptr);
-    explicit TerminalTabPane(const GhosttyUnionSession::SessionTabState &sessionState,
-                             GhosttyUnionTheme::TerminalThemeId themeId,
-                             QWidget *parent = nullptr);
+        const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile = std::nullopt,
+        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr);
+    explicit TerminalTabPane(
+        TerminalWidget *adoptedTerminal,
+        QWidget *parent = nullptr,
+        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr);
+    explicit TerminalTabPane(
+        const GhosttyUnionSession::SessionTabState &sessionState,
+        GhosttyUnionTheme::TerminalThemeId themeId,
+        QWidget *parent = nullptr,
+        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr);
     ~TerminalTabPane() override = default;
+
+    void applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config);
+    [[nodiscard]] std::shared_ptr<const GhosttyUnionConfig::AppConfig> activeConfig() const { return m_config; }
 
     [[nodiscard]] GhosttyUnionSession::SessionTabState captureSessionState() const;
     [[nodiscard]] bool isZoomed() const { return m_zoomed; }
@@ -90,6 +101,8 @@ Q_SIGNALS:
     void renameTabRequested(TerminalTabPane *self);
     void terminalThemeRequested(GhosttyUnionTheme::TerminalThemeId id);
     void checkForUpdatesRequested();
+    void openConfigRequested();
+    void reloadConfigRequested();
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -131,5 +144,6 @@ private:
     bool m_zoomed = false;
     QString m_customTitle;
     GhosttyUnionTheme::TerminalThemeId m_themeId = GhosttyUnionTheme::TerminalThemeId::SolarForge;
+    std::shared_ptr<const GhosttyUnionConfig::AppConfig> m_config;
     DropOverlayWidget *m_dropOverlay = nullptr;
 };

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ghostty-union VERSION 1.2.2 LANGUAGES CXX)
+project(ghostty-union VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,6 +56,14 @@ if(NOT TARGET ghostty-vt::ghostty-vt)
 endif()
 
 add_library(ghostty-union-core STATIC
+    src/AppConfig.cpp
+    src/AppConfig.h
+    src/AppConfigParser.cpp
+    src/AppConfigTemplate.cpp
+    src/AppConfigWatcher.cpp
+    src/AppConfigWatcher.h
+    src/ConfigBannerWidget.cpp
+    src/ConfigBannerWidget.h
     src/MainWindow.cpp
     src/MainWindow.h
     src/PaneHistory.cpp
@@ -77,8 +85,16 @@ add_library(ghostty-union-core STATIC
     src/TerminalWidget.h
     src/TerminalLink.cpp
     src/TerminalLink.h
+    src/TerminalLinkLauncher.cpp
+    src/TerminalLinkLauncher.h
+    src/TerminalVtConfig.cpp
+    src/TerminalVtConfig.h
     src/KeyMap.cpp
     src/KeyMap.h
+    src/KeybindChord.cpp
+    src/KeybindPresets.cpp
+    src/KeybindRegistry.cpp
+    src/KeybindRegistry.h
     src/Theme.h
     src/UpdateChecker.cpp
     src/UpdateChecker.h
@@ -86,6 +102,9 @@ add_library(ghostty-union-core STATIC
 
 target_include_directories(ghostty-union-core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_include_directories(ghostty-union-core SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus
 )
 
 target_link_libraries(ghostty-union-core PUBLIC
@@ -163,23 +182,74 @@ add_executable(ghostty-union-tests
 target_link_libraries(ghostty-union-tests PRIVATE ghostty-union-core Qt6::Test)
 target_compile_options(ghostty-union-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
+add_executable(ghostty-union-config-tests
+    tests/config_test.cpp
+)
+target_link_libraries(ghostty-union-config-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-config-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
+add_executable(ghostty-union-keybinds-tests
+    tests/keybinds_test.cpp
+)
+target_link_libraries(ghostty-union-keybinds-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-keybinds-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
+add_executable(ghostty-union-config-ui-tests
+    tests/config_ui_test.cpp
+)
+target_link_libraries(ghostty-union-config-ui-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-config-ui-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
+add_executable(ghostty-union-config-reload-tests
+    tests/config_reload_test.cpp
+)
+target_link_libraries(ghostty-union-config-reload-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-config-reload-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
 include(GNUInstallDirs)
+
+set(GHOSTTY_UNION_TEST_ISO_ENV
+    "GHOSTTY_UNION_CONFIG_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-isolated/no-config.toml;GHOSTTY_UNION_PROFILES_PATH=${CMAKE_CURRENT_BINARY_DIR}/test-isolated/no-profiles.json;XDG_CURRENT_DESKTOP=;XDG_SESSION_DESKTOP=")
+
+add_test(NAME ghostty_union_config_tests COMMAND ghostty-union-config-tests)
+set_tests_properties(ghostty_union_config_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${GHOSTTY_UNION_TEST_ISO_ENV}"
+)
+
+add_test(NAME ghostty_union_keybinds_tests COMMAND ghostty-union-keybinds-tests)
+set_tests_properties(ghostty_union_keybinds_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${GHOSTTY_UNION_TEST_ISO_ENV}"
+)
+
+add_test(NAME ghostty_union_config_ui_tests COMMAND ghostty-union-config-ui-tests)
+set_tests_properties(ghostty_union_config_ui_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
+)
+
+add_test(NAME ghostty_union_config_reload_tests COMMAND ghostty-union-config-reload-tests)
+set_tests_properties(ghostty_union_config_reload_tests PROPERTIES
+    TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_NO_UPDATE_CHECK=1;${GHOSTTY_UNION_TEST_ISO_ENV}"
+)
 
 add_test(NAME ghostty_union_smoke COMMAND ghostty-union-tests)
 if(GHOSTTY_UNION_LINUX)
     set_tests_properties(ghostty_union_smoke PROPERTIES
         TIMEOUT 120
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_BUILD_DESKTOP=${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_BUILD_DESKTOP=${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop;${GHOSTTY_UNION_TEST_ISO_ENV}"
     )
 elseif(WIN32)
     set_tests_properties(ghostty_union_smoke PROPERTIES
         TIMEOUT 120
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_SHELL=cmd.exe"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GHOSTTY_UNION_SHELL=cmd.exe;${GHOSTTY_UNION_TEST_ISO_ENV}"
     )
 else()
     set_tests_properties(ghostty_union_smoke PROPERTIES
         TIMEOUT 120
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${GHOSTTY_UNION_TEST_ISO_ENV}"
     )
 endif()
 

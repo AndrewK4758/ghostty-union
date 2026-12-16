@@ -1,8 +1,11 @@
 #include "MainWindow.h"
+#include "AppConfigWatcher.h"
+#include "ConfigBannerWidget.h"
 #include "PaneHistory.h"
 #include "ShellLauncher.h"
 #include "ShellProfile.h"
 #include "StatsBarWidget.h"
+#include "TerminalLinkLauncher.h"
 #include "TerminalTabPane.h"
 #include "TerminalWidget.h"
 #include "Theme.h"
@@ -39,10 +42,11 @@
 #include <QRadialGradient>
 #include <QResizeEvent> // IWYU pragma: keep
 #include <QScrollBar>
-#include <QShortcut>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QStandardPaths>
+#include <QTextEdit>
+#include <QTextStream>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
@@ -2670,14 +2674,29 @@ private:
 MainWindow::MainWindow(const QString &initialCwd,
                        QWidget *parent,
                        std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride,
-                       const std::optional<GhosttyUnionShell::ShellProfile> &initialProfile)
+                       const std::optional<GhosttyUnionShell::ShellProfile> &initialProfile,
+                       const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
+                       const GhosttyUnionConfig::CliConfigOverrides &cliOverrides,
+                       const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics,
+                       GhosttyUnionConfig::AppConfigWatcher *configWatcher)
     : QMainWindow(parent),
-      m_themeId(themeOverride.value_or(GhosttyUnionTheme::loadSavedTerminalTheme())) {
+      m_themeId(themeOverride.value_or(
+          config ? config->theme.name : GhosttyUnionTheme::loadSavedTerminalTheme())),
+      m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()),
+      m_cliOverrides(cliOverrides),
+      m_diagnostics(startupDiagnostics),
+      m_configWatcher(configWatcher),
+      m_telemetryVisible(m_config->telemetry.visible) {
+    if (themeOverride.has_value()) {
+        m_cliOverrides.themeOverride = themeOverride;
+    }
     initWindowChrome();
     const GhosttyUnionShell::ShellProfile targetProfile =
         (initialProfile.has_value() && initialProfile->isValid())
             ? *initialProfile
-            : GhosttyUnionShell::resolveDefaultProfile(GhosttyUnionShell::discoverProfiles());
+            : GhosttyUnionShell::resolveDefaultProfile(
+                  GhosttyUnionShell::discoverProfiles(
+                      GhosttyUnionConfig::buildShellDiscoveryContext(*m_config, m_sessionDefaultProfileOverride)));
     const QString resolvedCwd = GhosttyUnionShell::resolveInitialCwd(
         targetProfile, initialCwd, QString(), std::nullopt,
         GhosttyUnionShell::currentTargetOs(), QDir::currentPath());
@@ -2686,16 +2705,36 @@ MainWindow::MainWindow(const QString &initialCwd,
 
 MainWindow::MainWindow(const GhosttyUnionSession::SessionWindowState &sessionState,
                        QWidget *parent,
-                       std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride)
+                       std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride,
+                       const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
+                       const GhosttyUnionConfig::CliConfigOverrides &cliOverrides,
+                       const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics,
+                       GhosttyUnionConfig::AppConfigWatcher *configWatcher)
     : QMainWindow(parent),
-      m_themeId(themeOverride.value_or(GhosttyUnionTheme::loadSavedTerminalTheme())) {
+      m_themeId(themeOverride.value_or(
+          config ? config->theme.name : GhosttyUnionTheme::loadSavedTerminalTheme())),
+      m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()),
+      m_cliOverrides(cliOverrides),
+      m_diagnostics(startupDiagnostics),
+      m_configWatcher(configWatcher),
+      m_telemetryVisible(m_config->telemetry.visible) {
+    if (themeOverride.has_value()) {
+        m_cliOverrides.themeOverride = themeOverride;
+    }
     initWindowChrome();
     restoreSessionWindowState(sessionState);
 }
 
+MainWindow::~MainWindow() {
+    if (qApp) {
+        qApp->removeEventFilter(this);
+    }
+}
+
 void MainWindow::initWindowChrome() {
+    setObjectName(QStringLiteral("GhosttyUnionMainWindow"));
     setWindowTitle(QStringLiteral("ghostty-union"));
-    resize(1220, 780);
+    resize(m_config->window.width, m_config->window.height);
     setStyleSheet(QStringLiteral("QMainWindow { background-color: %1; }")
                       .arg(QString::fromLatin1(GhosttyUnionTheme::kChromeDeepHex)));
 
@@ -2706,9 +2745,19 @@ void MainWindow::initWindowChrome() {
     vbox->setContentsMargins(0, 0, 0, 0);
     vbox->setSpacing(0);
 
-    // Mounted right below KWin's SSD title bar, directly above the tab bar
-    m_statsBar = new StatsBarWidget(central);
+    // Mounted right below the title bar, directly above the optional config banner and tab bar
+    m_statsBar = new StatsBarWidget(central, /*startSensorsImmediately=*/false);
+    m_statsBar->applyTelemetryConfig(m_config->telemetry);
     vbox->addWidget(m_statsBar);
+
+    m_configBanner = new ConfigBannerWidget(central);
+    connect(m_configBanner, &ConfigBannerWidget::openConfigRequested, this, &MainWindow::openConfigFile);
+    connect(m_configBanner, &ConfigBannerWidget::reloadConfigRequested, this, &MainWindow::reloadConfig);
+    vbox->addWidget(m_configBanner);
+    if (!m_diagnostics.isEmpty()) {
+        m_configBanner->setDiagnostics(
+            GhosttyUnionConfig::resolveConfigPath(m_cliOverrides.configPath), m_diagnostics);
+    }
 
     auto *tabWidget = new TerminalTabWidget(central);
     m_tabs = tabWidget;
@@ -2907,7 +2956,7 @@ void MainWindow::restoreSessionWindowState(const GhosttyUnionSession::SessionWin
             if (!tabState.isValid()) {
                 continue;
             }
-            auto *pane = new TerminalTabPane(tabState, m_themeId, m_tabs);
+            auto *pane = new TerminalTabPane(tabState, m_themeId, m_tabs, m_config);
             wirePaneSignals(pane);
             const int idx = m_tabs->addTab(pane, pane->title());
             m_tabs->setTabToolTip(idx, pane->title());
@@ -3093,12 +3142,18 @@ void MainWindow::wirePaneSignals(TerminalTabPane *pane) {
         setTerminalTheme(id, /*persist=*/true);
     });
     connect(pane, &TerminalTabPane::checkForUpdatesRequested, this, &MainWindow::checkForUpdatesNow);
+    connect(pane, &TerminalTabPane::openConfigRequested, this, &MainWindow::openConfigFile);
+    connect(pane, &TerminalTabPane::reloadConfigRequested, this, &MainWindow::reloadConfig);
 }
 
 void MainWindow::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool persist) {
     m_themeId = id;
     if (persist) {
         GhosttyUnionTheme::saveTerminalTheme(id);
+        if (m_config && m_config->themePinnedInToml && m_configBanner) {
+            m_configBanner->showInfoNotice(QStringLiteral(
+                "Theme updated for this session; [theme].name in config.toml will re-apply on reload."));
+        }
     }
     if (!m_tabs) {
         return;
@@ -3110,21 +3165,119 @@ void MainWindow::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool pe
     }
 }
 
+void MainWindow::applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
+                             const QList<GhosttyUnionConfig::ConfigDiagnostic> &diagnostics) {
+    m_config = config ? config : GhosttyUnionConfig::AppConfig::defaults();
+    m_diagnostics = diagnostics;
+    m_sessionDefaultProfileOverride.reset();
+    m_themeId = m_config->theme.name;
+    m_telemetryVisible = m_config->telemetry.visible;
+
+    if (m_statsBar) {
+        m_statsBar->applyTelemetryConfig(m_config->telemetry);
+        m_statsBar->setSensorsEnabled(m_telemetryVisible && isVisible() && !isMinimized());
+    }
+    if (m_tabs) {
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (auto *pane = qobject_cast<TerminalTabPane *>(m_tabs->widget(i))) {
+                pane->setTerminalTheme(m_themeId);
+                pane->applyConfig(m_config);
+            }
+        }
+    }
+    refreshDefaultProfileUi();
+    showConfigDiagnostics(diagnostics);
+}
+
+void MainWindow::showConfigDiagnostics(const QList<GhosttyUnionConfig::ConfigDiagnostic> &diagnostics) {
+    m_diagnostics = diagnostics;
+    if (m_configBanner) {
+        m_configBanner->setDiagnostics(
+            GhosttyUnionConfig::resolveConfigPath(m_cliOverrides.configPath), diagnostics);
+    }
+}
+
+void MainWindow::reloadConfig() {
+    const GhosttyUnionConfig::ConfigLoadResult res =
+        GhosttyUnionConfig::loadAppConfig(m_cliOverrides, m_config);
+    const QList<MainWindow *> wins = openWindows();
+    if (res.fatalError) {
+        uint64_t epoch = 0;
+        if (m_configWatcher) {
+            epoch = m_configWatcher->notifyManualReload(res.contentSha256, m_config);
+        }
+        for (MainWindow *mw : wins) {
+            if (mw) {
+                mw->showConfigDiagnostics(res.diagnostics);
+            }
+        }
+        QTextStream(stderr) << "ghostty-union: seam_type=DELTA_AUDIT_GAP event_name=config.reload.propagated"
+                            << " outcome=retained_lkg epoch=" << epoch
+                            << " windows=" << wins.size()
+                            << " diagnostics=" << res.diagnostics.size() << "\n";
+        return;
+    }
+
+    uint64_t epoch = 0;
+    if (m_configWatcher) {
+        epoch = m_configWatcher->notifyManualReload(res.contentSha256, res.config);
+        m_configWatcher->configure(res.resolvedPath, res.config->config.autoReload, res.contentSha256, res.config);
+    }
+    for (MainWindow *mw : wins) {
+        if (mw) {
+            mw->applyConfig(res.config, res.diagnostics);
+        }
+    }
+    QTextStream(stderr) << "ghostty-union: seam_type=DELTA_AUDIT_GAP event_name=config.reload.propagated"
+                        << " outcome=applied epoch=" << epoch
+                        << " windows=" << wins.size()
+                        << " diagnostics=" << res.diagnostics.size() << "\n";
+}
+
+void MainWindow::openConfigFile() {
+    const QString path = GhosttyUnionConfig::resolveConfigPath(m_cliOverrides.configPath);
+    QString err;
+    const auto created = GhosttyUnionConfig::ensureStarterConfigExists(path, &err);
+    if (created == GhosttyUnionConfig::StarterCreateResult::Failed) {
+        if (m_configBanner) {
+            m_configBanner->setDiagnostics(path, {GhosttyUnionConfig::ConfigDiagnostic{
+                GhosttyUnionConfig::DiagnosticSeverity::Error,
+                QStringLiteral("config.starter.create_failed"),
+                QStringLiteral("Unable to create starter config '%1': %2").arg(path, err),
+                0, 0}});
+        }
+        return;
+    }
+    static_cast<void>(GhosttyUnionLink::openLocalFile(path, 0, 0, m_config->links));
+}
+
+void MainWindow::toggleTelemetryBar() {
+    m_telemetryVisible = !m_telemetryVisible;
+    if (m_statsBar) {
+        GhosttyUnionConfig::TelemetryConfig tcfg = m_config->telemetry;
+        tcfg.visible = m_telemetryVisible;
+        m_statsBar->applyTelemetryConfig(tcfg);
+        m_statsBar->setSensorsEnabled(m_telemetryVisible && isVisible() && !isMinimized());
+    }
+}
+
 void MainWindow::refreshDefaultProfileUi() {
     if (!m_newTabButton) {
         return;
     }
-    const GhosttyUnionShell::ShellProfile def =
-        GhosttyUnionShell::resolveDefaultProfile(GhosttyUnionShell::discoverProfiles());
-    m_newTabButton->setToolTip(
-        QStringLiteral("New Tab — %1 (Ctrl+Shift+T)").arg(def.fallbackTitle()));
+    const GhosttyUnionShell::ShellProfile def = GhosttyUnionShell::resolveDefaultProfile(
+        GhosttyUnionShell::discoverProfiles(
+            GhosttyUnionConfig::buildShellDiscoveryContext(*m_config, m_sessionDefaultProfileOverride)));
+    const QString chord = m_config->keybinds.formatTooltipChord(GhosttyUnionKeybinds::ActionId::NewTab);
+    m_newTabButton->setToolTip(QStringLiteral("New Tab — %1%2").arg(def.fallbackTitle(), chord));
 }
 
 void MainWindow::showShellProfileMenu() {
     if (isAnyModalVisible() || !m_shellProfileButton) {
         return;
     }
-    const GhosttyUnionShell::ShellCatalog catalog = GhosttyUnionShell::discoverProfiles();
+    const GhosttyUnionShell::ShellCatalog catalog = GhosttyUnionShell::discoverProfiles(
+        GhosttyUnionConfig::buildShellDiscoveryContext(*m_config, m_sessionDefaultProfileOverride));
     auto *menu = new QMenu(this);
     menu->setObjectName(QStringLiteral("shellProfileMenu"));
     menu->setAttribute(Qt::WA_DeleteOnClose);
@@ -3200,7 +3353,12 @@ void MainWindow::showShellProfileMenu() {
                 GhosttyUnionShell::saveDefaultProfileId(targetId);
                 for (MainWindow *mw : openWindows()) {
                     if (mw) {
+                        mw->m_sessionDefaultProfileOverride = targetId;
                         mw->refreshDefaultProfileUi();
+                        if (mw->m_config && mw->m_config->defaultProfilePinnedInToml && mw->m_configBanner) {
+                            mw->m_configBanner->showInfoNotice(QStringLiteral(
+                                "Default shell updated for this session; [shells].default_profile in config.toml will re-apply on reload."));
+                        }
                     }
                 }
             });
@@ -3216,7 +3374,9 @@ void MainWindow::addNewTab(const QString &cwd,
     const GhosttyUnionShell::ShellProfile targetProfile =
         (shellProfile.has_value() && shellProfile->isValid())
             ? *shellProfile
-            : GhosttyUnionShell::resolveDefaultProfile(GhosttyUnionShell::discoverProfiles());
+            : GhosttyUnionShell::resolveDefaultProfile(
+                  GhosttyUnionShell::discoverProfiles(
+                      GhosttyUnionConfig::buildShellDiscoveryContext(*m_config, m_sessionDefaultProfileOverride)));
 
     QString inheritedCwd;
     std::optional<GhosttyUnionShell::ShellKind> inheritedKind;
@@ -3230,7 +3390,7 @@ void MainWindow::addNewTab(const QString &cwd,
     const QString dir = GhosttyUnionShell::resolveInitialCwd(
         targetProfile, cwd, inheritedCwd, inheritedKind);
 
-    auto *pane = new TerminalTabPane(dir, m_tabs, targetProfile);
+    auto *pane = new TerminalTabPane(dir, m_tabs, targetProfile, m_config);
     pane->setTerminalTheme(m_themeId);
     wirePaneSignals(pane);
     const int idx = m_tabs->addTab(pane, pane->title());
@@ -3246,7 +3406,7 @@ void MainWindow::adoptTerminalInNewTab(TerminalWidget *term) {
     if (!term) {
         return;
     }
-    auto *pane = new TerminalTabPane(term, m_tabs);
+    auto *pane = new TerminalTabPane(term, m_tabs, m_config);
     pane->setTerminalTheme(m_themeId);
     wirePaneSignals(pane);
     const int idx = m_tabs->addTab(pane, pane->title());
@@ -3277,9 +3437,13 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
     const QColor amberCol(GhosttyUnionTheme::kAmberHex);
     const QColor redCol(GhosttyUnionTheme::kRedOrangeHex);
 
+    auto kbLabel = [this](const QString &base, GhosttyUnionKeybinds::ActionId act) {
+        return m_config->keybinds.formatMenuLabel(base, act);
+    };
+
     QAction *renameAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Rename, goldCol),
-        QStringLiteral("Rename Tab…\tCtrl+Shift+A"));
+        kbLabel(QStringLiteral("Rename Tab…"), GhosttyUnionKeybinds::ActionId::RenameTab));
     connect(renameAct, &QAction::triggered, this, [this, targetPane]() {
         if (targetPane) {
             if (const int idx = m_tabs->indexOf(targetPane.data()); idx >= 0) {
@@ -3302,10 +3466,11 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
 
     QAction *newTabAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::NewTab, amberCol),
-        QStringLiteral("New Tab\tCtrl+Shift+T"));
+        kbLabel(QStringLiteral("New Tab"), GhosttyUnionKeybinds::ActionId::NewTab));
     connect(newTabAct, &QAction::triggered, this, [this]() { addNewTab(); });
 
-    const GhosttyUnionShell::ShellCatalog shellCatalog = GhosttyUnionShell::discoverProfiles();
+    const GhosttyUnionShell::ShellCatalog shellCatalog = GhosttyUnionShell::discoverProfiles(
+        GhosttyUnionConfig::buildShellDiscoveryContext(*m_config, m_sessionDefaultProfileOverride));
     if (!shellCatalog.visibleProfiles.isEmpty()) {
         QMenu *newWithShellMenu = menu->addMenu(
             GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::NewTab, goldCol),
@@ -3365,7 +3530,7 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
 
     QAction *saveLayoutAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Duplicate, goldCol),
-        QStringLiteral("Save Layout Now\tCtrl+Shift+S"));
+        kbLabel(QStringLiteral("Save Layout Now"), GhosttyUnionKeybinds::ActionId::SaveSession));
     connect(saveLayoutAct, &QAction::triggered, this, [this]() {
         saveSessionLayout(/*includeAllWindows=*/openWindows().size() > 1);
     });
@@ -3389,6 +3554,16 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
 
     menu->addSeparator();
 
+    QAction *openCfgAct = menu->addAction(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::OpenLink, goldCol),
+        kbLabel(QStringLiteral("Open Config…"), GhosttyUnionKeybinds::ActionId::OpenConfig));
+    connect(openCfgAct, &QAction::triggered, this, &MainWindow::openConfigFile);
+
+    QAction *reloadCfgAct = menu->addAction(
+        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::ResetName, amberCol),
+        kbLabel(QStringLiteral("Reload Config"), GhosttyUnionKeybinds::ActionId::ReloadConfig));
+    connect(reloadCfgAct, &QAction::triggered, this, &MainWindow::reloadConfig);
+
     QAction *checkUpdatesAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Update, cyanCol),
         QStringLiteral("Check for Updates…"));
@@ -3398,7 +3573,7 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
 
     QAction *closeAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::CloseTab, redCol),
-        QStringLiteral("Close Tab\tCtrl+Shift+W"));
+        kbLabel(QStringLiteral("Close Tab"), GhosttyUnionKeybinds::ActionId::ClosePaneOrTab));
     connect(closeAct, &QAction::triggered, this, [this, targetPane]() {
         if (targetPane) {
             if (const int idx = m_tabs->indexOf(targetPane.data()); idx >= 0) {
@@ -3453,6 +3628,10 @@ void MainWindow::applyPendingTabRename(const QString &newName) {
 
 void MainWindow::requestCloseTabAt(int index) {
     if (isAnyModalVisible() || index < 0 || index >= m_tabs->count()) {
+        return;
+    }
+    if (m_config && !m_config->window.confirmTabClose) {
+        closeTabAt(index);
         return;
     }
     auto *targetPane = qobject_cast<TerminalTabPane *>(m_tabs->widget(index));
@@ -3633,7 +3812,8 @@ void MainWindow::checkForUpdatesNow() {
 
 void MainWindow::scheduleStartupUpdateCheck() {
     if (qEnvironmentVariableIntValue("GHOSTTY_UNION_NO_UPDATE_CHECK") != 0 ||
-        QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        QGuiApplication::platformName() == QLatin1String("offscreen") ||
+        (m_config && !m_config->updates.checkOnStartup)) {
         return;
     }
     QPointer<MainWindow> self(this);
@@ -3642,7 +3822,10 @@ void MainWindow::scheduleStartupUpdateCheck() {
             return;
         }
         self->ensureUpdateChecker();
-        self->m_updateChecker->checkForUpdate(/*ignoreThrottle=*/true, /*ignoreSkipped=*/false);
+        const int hours = self->m_config ? self->m_config->updates.minIntervalHours : 0;
+        const bool ignoreThrottle = (hours <= 0);
+        const qint64 minIntervalSec = static_cast<qint64>(std::max(0, hours)) * 3600LL;
+        self->m_updateChecker->checkForUpdate(ignoreThrottle, /*ignoreSkipped=*/false, minIntervalSec);
     });
 }
 
@@ -3730,164 +3913,197 @@ void MainWindow::updateWindowTitle() {
 }
 
 void MainWindow::wireShortcuts() {
-    auto addBind = [this](const QKeySequence &seq, auto fn) {
-        auto *sc = new QShortcut(seq, this);
-        sc->setContext(Qt::WindowShortcut);
-        connect(sc, &QShortcut::activated, this, [this, fn]() {
-            if (isAnyModalVisible()) {
-                return;
-            }
-            fn();
-        });
-    };
+    if (qApp) {
+        qApp->installEventFilter(this);
+    }
+}
 
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N), [this]() {
+bool MainWindow::shouldYieldShortcutDispatch() const {
+    if (isAnyModalVisible()) {
+        return true;
+    }
+    if (QWidget *fw = focusWidget()) {
+        if (qobject_cast<QLineEdit *>(fw)
+            || qobject_cast<QTextEdit *>(fw)
+            || qobject_cast<QPlainTextEdit *>(fw)) {
+            return true;
+        }
+    }
+    if (auto *lb = findChild<QWidget *>(QStringLiteral("imagePreviewLightbox")); lb && lb->isVisible()) {
+        return true;
+    }
+    if (auto *p = currentPane()) {
+        if (auto *term = p->activeTerminal(); term && term->isSplitDragging()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (!event || (event->type() != QEvent::ShortcutOverride && event->type() != QEvent::KeyPress)) {
+        return QMainWindow::eventFilter(watched, event);
+    }
+    auto *w = qobject_cast<QWidget *>(watched);
+    if (!w || w->window() != this) {
+        return false;
+    }
+    if (!m_config || shouldYieldShortcutDispatch()) {
+        return false;
+    }
+    const auto *keyEv = static_cast<const QKeyEvent *>(event);
+    const auto actionOpt = m_config->keybinds.matchKeyEvent(keyEv);
+    if (!actionOpt.has_value()) {
+        return false;
+    }
+    if (event->type() == QEvent::ShortcutOverride) {
+        event->accept();
+        return true;
+    }
+    dispatchAction(*actionOpt);
+    event->accept();
+    return true;
+}
+
+void MainWindow::dispatchAction(GhosttyUnionKeybinds::ActionId action) {
+    using A = GhosttyUnionKeybinds::ActionId;
+    switch (action) {
+    case A::NewWindow: {
         g_multiWindowLayoutSavedThisSession = false;
         const QString cwd = currentPane() ? currentPane()->liveWorkingDirectory() : QDir::homePath();
         const auto prof = currentPane() ? currentPane()->activeShellProfile() : std::nullopt;
-        auto *win = new MainWindow(cwd, nullptr, m_themeId, prof);
+        auto *win = new MainWindow(cwd, nullptr, m_cliOverrides.themeOverride, prof, m_config, m_cliOverrides,
+                                   m_diagnostics, m_configWatcher.data());
+        if (m_themeId != win->terminalTheme()) {
+            win->setTerminalTheme(m_themeId, /*persist=*/false);
+        }
         win->setAttribute(Qt::WA_DeleteOnClose);
         win->show();
-    });
-
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this]() {
+        return;
+    }
+    case A::SaveSession:
         saveSessionLayout(/*includeAllWindows=*/openWindows().size() > 1);
-    });
-
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), [this]() { addNewTab(); });
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A), [this]() {
+        return;
+    case A::ReloadConfig:
+        reloadConfig();
+        return;
+    case A::OpenConfig:
+        openConfigFile();
+        return;
+    case A::ToggleTelemetryBar:
+        toggleTelemetryBar();
+        return;
+    case A::NewTab:
+        addNewTab();
+        return;
+    case A::RenameTab:
         requestRenameTabAt(m_tabs->currentIndex());
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_W), [this]() {
+        return;
+    case A::ClosePaneOrTab:
         if (auto *p = currentPane()) {
             if (!p->closeActive()) {
                 requestCloseTabAt(m_tabs->currentIndex());
             }
         }
-    });
-
-    // Split down / right matching Ghostty config (`{`, `}`, `E`, `O`)
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BraceLeft), [this]() {
-        if (auto *p = currentPane()) p->splitActive(Qt::Vertical);
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BracketLeft), [this]() {
-        if (auto *p = currentPane()) p->splitActive(Qt::Vertical);
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), [this]() {
-        if (auto *p = currentPane()) p->splitActive(Qt::Vertical);
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BraceRight), [this]() {
-        if (auto *p = currentPane()) p->splitActive(Qt::Horizontal);
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BracketRight), [this]() {
-        if (auto *p = currentPane()) p->splitActive(Qt::Horizontal);
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O), [this]() {
-        if (auto *p = currentPane()) p->splitActive(Qt::Horizontal);
-    });
-
-    // Split navigation (`Ctrl+Alt+Arrow`) & resizing (`Alt+Shift+Arrow`)
-    addBind(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Left), [this]() {
-        if (auto *p = currentPane()) p->navigateSplit(-1, 0);
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Right), [this]() {
-        if (auto *p = currentPane()) p->navigateSplit(1, 0);
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Up), [this]() {
-        if (auto *p = currentPane()) p->navigateSplit(0, -1);
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Down), [this]() {
-        if (auto *p = currentPane()) p->navigateSplit(0, 1);
-    });
-
-    addBind(QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Left), [this]() {
-        if (auto *p = currentPane()) p->resizeSplit(-1, 0);
-    });
-    addBind(QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Right), [this]() {
-        if (auto *p = currentPane()) p->resizeSplit(1, 0);
-    });
-    addBind(QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Up), [this]() {
-        if (auto *p = currentPane()) p->resizeSplit(0, -1);
-    });
-    addBind(QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Down), [this]() {
-        if (auto *p = currentPane()) p->resizeSplit(0, 1);
-    });
-
-    // Split zoom (`Ctrl+Shift+Enter` / `Return`) & split rearrangement (`Ctrl+Alt+Shift+Arrows/E`, `Ctrl+Shift+R`)
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Return), [this]() {
-        if (auto *p = currentPane()) p->toggleZoom();
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Enter), [this]() {
-        if (auto *p = currentPane()) p->toggleZoom();
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_Left), [this]() {
-        if (auto *p = currentPane()) p->moveSplit(-1, 0);
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_Right), [this]() {
-        if (auto *p = currentPane()) p->moveSplit(1, 0);
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_Up), [this]() {
-        if (auto *p = currentPane()) p->moveSplit(0, -1);
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_Down), [this]() {
-        if (auto *p = currentPane()) p->moveSplit(0, 1);
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R), [this]() {
-        if (auto *p = currentPane()) p->rotateSplitOrientation();
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_E), [this]() {
-        if (auto *p = currentPane()) p->equalizeSplits();
-    });
-
-    // Tab switching (`Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+PageUp/PageDown`, `Alt+1..9`)
-    addBind(QKeySequence(Qt::CTRL | Qt::Key_Tab), [this]() {
+        return;
+    case A::NextTab:
         if (m_tabs->count() > 1) {
             m_tabs->setCurrentIndex((m_tabs->currentIndex() + 1) % m_tabs->count());
         }
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::Key_PageDown), [this]() {
-        if (m_tabs->count() > 1) {
-            m_tabs->setCurrentIndex((m_tabs->currentIndex() + 1) % m_tabs->count());
-        }
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Tab), [this]() {
+        return;
+    case A::PrevTab:
         if (m_tabs->count() > 1) {
             m_tabs->setCurrentIndex((m_tabs->currentIndex() - 1 + m_tabs->count()) % m_tabs->count());
         }
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::Key_PageUp), [this]() {
-        if (m_tabs->count() > 1) {
-            m_tabs->setCurrentIndex((m_tabs->currentIndex() - 1 + m_tabs->count()) % m_tabs->count());
+        return;
+    case A::SelectTab1:
+    case A::SelectTab2:
+    case A::SelectTab3:
+    case A::SelectTab4:
+    case A::SelectTab5:
+    case A::SelectTab6:
+    case A::SelectTab7:
+    case A::SelectTab8: {
+        const int idx = static_cast<int>(action) - static_cast<int>(A::SelectTab1);
+        if (idx >= 0 && idx < m_tabs->count()) {
+            m_tabs->setCurrentIndex(idx);
         }
-    });
-    addBind(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Backtab), [this]() {
-        if (m_tabs->count() > 1) {
-            m_tabs->setCurrentIndex((m_tabs->currentIndex() - 1 + m_tabs->count()) % m_tabs->count());
-        }
-    });
-    for (int i = 0; i < 8; ++i) {
-        addBind(QKeySequence(Qt::ALT | static_cast<Qt::Key>(Qt::Key_1 + i)), [this, i]() {
-            if (i < m_tabs->count()) {
-                m_tabs->setCurrentIndex(i);
-            }
-        });
+        return;
     }
-    addBind(QKeySequence(Qt::ALT | Qt::Key_9), [this]() {
+    case A::SelectTabLast:
         if (m_tabs->count() > 0) {
             m_tabs->setCurrentIndex(m_tabs->count() - 1);
         }
-    });
+        return;
+    case A::SplitRight:
+        if (auto *p = currentPane()) p->splitActive(Qt::Horizontal);
+        return;
+    case A::SplitDown:
+        if (auto *p = currentPane()) p->splitActive(Qt::Vertical);
+        return;
+    case A::ToggleSplitZoom:
+        if (auto *p = currentPane()) p->toggleZoom();
+        return;
+    case A::RotateSplit:
+        if (auto *p = currentPane()) p->rotateSplitOrientation();
+        return;
+    case A::EqualizeSplits:
+        if (auto *p = currentPane()) p->equalizeSplits();
+        return;
+    case A::NavigateSplitLeft:
+        if (auto *p = currentPane()) p->navigateSplit(-1, 0);
+        return;
+    case A::NavigateSplitRight:
+        if (auto *p = currentPane()) p->navigateSplit(1, 0);
+        return;
+    case A::NavigateSplitUp:
+        if (auto *p = currentPane()) p->navigateSplit(0, -1);
+        return;
+    case A::NavigateSplitDown:
+        if (auto *p = currentPane()) p->navigateSplit(0, 1);
+        return;
+    case A::ResizeSplitLeft:
+        if (auto *p = currentPane()) p->resizeSplit(-1, 0);
+        return;
+    case A::ResizeSplitRight:
+        if (auto *p = currentPane()) p->resizeSplit(1, 0);
+        return;
+    case A::ResizeSplitUp:
+        if (auto *p = currentPane()) p->resizeSplit(0, -1);
+        return;
+    case A::ResizeSplitDown:
+        if (auto *p = currentPane()) p->resizeSplit(0, 1);
+        return;
+    case A::MoveSplitLeft:
+        if (auto *p = currentPane()) p->moveSplit(-1, 0);
+        return;
+    case A::MoveSplitRight:
+        if (auto *p = currentPane()) p->moveSplit(1, 0);
+        return;
+    case A::MoveSplitUp:
+        if (auto *p = currentPane()) p->moveSplit(0, -1);
+        return;
+    case A::MoveSplitDown:
+        if (auto *p = currentPane()) p->moveSplit(0, 1);
+        return;
+    default:
+        if (auto *p = currentPane(); p && p->activeTerminal()) {
+            p->activeTerminal()->executeTerminalAction(action);
+        }
+        return;
+    }
 }
 
 void MainWindow::changeEvent(QEvent *event) {
     QMainWindow::changeEvent(event);
     if (event->type() == QEvent::WindowStateChange && m_statsBar) {
-        m_statsBar->setSensorsEnabled(!isMinimized());
+        m_statsBar->setSensorsEnabled(m_telemetryVisible && !isMinimized() && isVisible());
     }
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
-    if (!m_bypassSavePrompt && event && event->spontaneous() && m_tabs && m_tabs->count() > 0) {
+    const bool confirmClose = !m_config || m_config->window.confirmWindowCloseSession;
+    if (confirmClose && !m_bypassSavePrompt && event && event->spontaneous() && m_tabs && m_tabs->count() > 0) {
         requestCloseWithSessionPrompt();
         event->ignore();
         return;
@@ -3905,7 +4121,7 @@ void MainWindow::hideEvent(QHideEvent *event) {
 void MainWindow::showEvent(QShowEvent *event) {
     QMainWindow::showEvent(event);
     if (m_statsBar) {
-        m_statsBar->setSensorsEnabled(true);
+        m_statsBar->setSensorsEnabled(m_telemetryVisible && !isMinimized());
     }
 }
 

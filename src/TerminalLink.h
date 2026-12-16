@@ -1,5 +1,8 @@
 #pragma once
 
+#include "AppConfig.h"
+#include "TerminalLinkLauncher.h"
+
 #include <QSysInfo> // IWYU pragma: keep
 #include <QUrl>
 #include <QVector>
@@ -43,8 +46,9 @@ ResolvedLink resolveAt(GhosttyTerminal terminal,
                        bool allowBareCwdFiles = true,
                        const QString &localHostName = QSysInfo::machineHostName());
 
-/// Open a resolved link using Kate (`--line`/`--column`) when line coords are present, or xdg-open.
+/// Open a resolved link using configured editor / Kate (`--line`/`--column`) or system default handler.
 bool openLink(const ResolvedLink &link);
+bool openLink(const ResolvedLink &link, const GhosttyUnionConfig::LinksConfig &linksConfig);
 
 /// POSIX single-quote escaping for pasted/dropped filesystem paths.
 QString shellQuoteSingle(const QString &s);

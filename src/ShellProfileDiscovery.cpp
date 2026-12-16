@@ -335,7 +335,10 @@ ShellCatalog discoverProfiles(const ShellDiscoveryContext &ctx) {
                                              ? discoverWindowsBuiltIns(ctx)
                                              : discoverPosixBuiltIns(ctx);
 
-    ProfilesMergeResult merged = mergeUserProfilesFile(builtIns, ctx.profilesConfigPath);
+    const QString profilesPath = ctx.profilesConfigPath.isEmpty()
+                                     ? resolveProfilesFilePath(ctx.tomlProfilesConfigPath)
+                                     : ctx.profilesConfigPath;
+    ProfilesMergeResult merged = mergeUserProfilesFile(builtIns, profilesPath);
     catalog.allProfiles = std::move(merged.mergedProfiles);
     catalog.configDefaultProfileId = merged.configDefaultProfileId;
     catalog.diagnostics = std::move(merged.diagnostics);
@@ -367,7 +370,11 @@ ShellCatalog discoverProfiles(const ShellDiscoveryContext &ctx) {
         return false;
     };
 
-    if (!pickIfPresent(settingsDefault) && !pickIfPresent(catalog.configDefaultProfileId)) {
+    const QString tomlDefault = ctx.tomlDefaultProfileOverride.has_value()
+                                    ? ctx.tomlDefaultProfileOverride->trimmed()
+                                    : QString();
+    if (!pickIfPresent(tomlDefault) && !pickIfPresent(settingsDefault)
+        && !pickIfPresent(catalog.configDefaultProfileId)) {
         catalog.defaultProfileId = catalog.visibleProfiles.isEmpty()
                                        ? QString()
                                        : catalog.visibleProfiles.first().id;

@@ -431,27 +431,51 @@ GhosttyKey mapXkbKeySymbol(quint32 keySymbol) {
     }
 }
 
+GhosttyKey applyMacKeySwap(GhosttyKey key,
+                           GhosttyUnionShell::TargetOs os,
+                           bool macDontSwap) {
+    if (os != GhosttyUnionShell::TargetOs::MacOS || macDontSwap) {
+        return key;
+    }
+    switch (key) {
+    case GHOSTTY_KEY_CONTROL_LEFT:
+        return GHOSTTY_KEY_META_LEFT;
+    case GHOSTTY_KEY_CONTROL_RIGHT:
+        return GHOSTTY_KEY_META_RIGHT;
+    case GHOSTTY_KEY_META_LEFT:
+        return GHOSTTY_KEY_CONTROL_LEFT;
+    case GHOSTTY_KEY_META_RIGHT:
+        return GHOSTTY_KEY_CONTROL_RIGHT;
+    default:
+        return key;
+    }
+}
+
 bool isUsableTextCodepoint(char32_t cp) {
     return cp >= 0x20 && cp != 0x7f && !(cp >= 0xF700 && cp <= 0xF8FF);
 }
 
 } // namespace
 
-GhosttyKey mapQtKey(const QKeyEvent *event) {
+GhosttyKey mapQtKey(const QKeyEvent *event,
+                    GhosttyUnionShell::TargetOs os,
+                    bool macDontSwap) {
     if (!event) {
         return GHOSTTY_KEY_UNIDENTIFIED;
     }
-    return mapQtKey(event->key(), event->nativeScanCode(), event->modifiers(), event->nativeVirtualKey());
+    return mapQtKey(event->key(), event->nativeScanCode(), event->modifiers(), event->nativeVirtualKey(), os, macDontSwap);
 }
 
 GhosttyKey mapQtKey(int qtKey,
                     quint32 nativeScanCode,
                     Qt::KeyboardModifiers mods,
-                    quint32 nativeVirtualKey) {
+                    quint32 nativeVirtualKey,
+                    GhosttyUnionShell::TargetOs os,
+                    bool macDontSwap) {
     if (mods.testFlag(Qt::KeypadModifier)) {
         const GhosttyKey keypadKey = mapKeypadQtKey(qtKey);
         if (keypadKey != GHOSTTY_KEY_UNIDENTIFIED) {
-            return keypadKey;
+            return applyMacKeySwap(keypadKey, os, macDontSwap);
         }
     }
 
@@ -459,7 +483,7 @@ GhosttyKey mapQtKey(int qtKey,
     if (nativeScanCode != 0) {
         const GhosttyKey scanKey = mapEvdevScanCode(nativeScanCode);
         if (scanKey != GHOSTTY_KEY_UNIDENTIFIED) {
-            return scanKey;
+            return applyMacKeySwap(scanKey, os, macDontSwap);
         }
     }
 #else
@@ -469,13 +493,13 @@ GhosttyKey mapQtKey(int qtKey,
     if (nativeVirtualKey != 0) {
         const GhosttyKey symKey = mapXkbKeySymbol(nativeVirtualKey);
         if (symKey != GHOSTTY_KEY_UNIDENTIFIED) {
-            return symKey;
+            return applyMacKeySwap(symKey, os, macDontSwap);
         }
     }
 
     for (const auto &entry : kKeyTable) {
         if (entry.qt == qtKey) {
-            return entry.ghostty;
+            return applyMacKeySwap(entry.ghostty, os, macDontSwap);
         }
     }
     return GHOSTTY_KEY_UNIDENTIFIED;
@@ -502,28 +526,33 @@ bool isModifierKey(GhosttyKey key) {
     }
 }
 
-GhosttyMods mapQtModifiers(Qt::KeyboardModifiers mods) {
+GhosttyMods mapQtModifiers(Qt::KeyboardModifiers mods,
+                           GhosttyUnionShell::TargetOs os,
+                           bool macDontSwap) {
+    const bool swapMac = (os == GhosttyUnionShell::TargetOs::MacOS && !macDontSwap);
     GhosttyMods out = 0;
     if (mods.testFlag(Qt::ShiftModifier)) {
         out |= GHOSTTY_MODS_SHIFT;
     }
     if (mods.testFlag(Qt::ControlModifier)) {
-        out |= GHOSTTY_MODS_CTRL;
+        out |= swapMac ? GHOSTTY_MODS_SUPER : GHOSTTY_MODS_CTRL;
     }
     if (mods.testFlag(Qt::AltModifier)) {
         out |= GHOSTTY_MODS_ALT;
     }
     if (mods.testFlag(Qt::MetaModifier)) {
-        out |= GHOSTTY_MODS_SUPER;
+        out |= swapMac ? GHOSTTY_MODS_CTRL : GHOSTTY_MODS_SUPER;
     }
     return out;
 }
 
-GhosttyMods mapQtModifiers(const QKeyEvent *event) {
+GhosttyMods mapQtModifiers(const QKeyEvent *event,
+                           GhosttyUnionShell::TargetOs os,
+                           bool macDontSwap) {
     if (!event) {
         return 0;
     }
-    GhosttyMods out = mapQtModifiers(event->modifiers());
+    GhosttyMods out = mapQtModifiers(event->modifiers(), os, macDontSwap);
     if (event->key() == Qt::Key_Backtab) {
         out |= GHOSTTY_MODS_SHIFT;
     }
@@ -536,7 +565,7 @@ GhosttyMods mapQtModifiers(const QKeyEvent *event) {
         out |= GHOSTTY_MODS_NUM_LOCK;
     }
 #endif
-    switch (mapQtKey(event)) {
+    switch (mapQtKey(event, os, macDontSwap)) {
     case GHOSTTY_KEY_SHIFT_RIGHT:
         if ((out & GHOSTTY_MODS_SHIFT) != 0) {
             out |= GHOSTTY_MODS_SHIFT_SIDE;
@@ -684,12 +713,14 @@ GhosttyMods consumedModifiers(const QKeyEvent * /*event*/,
 void populateGhosttyKeyEvent(GhosttyKeyEvent outEvent,
                              const QKeyEvent *event,
                              GhosttyKeyAction action,
-                             QByteArray &utf8Storage) {
+                             QByteArray &utf8Storage,
+                             GhosttyUnionShell::TargetOs os,
+                             bool macDontSwap) {
     if (!outEvent || !event) {
         return;
     }
-    const GhosttyKey ghosttyKey = mapQtKey(event);
-    const GhosttyMods ghosttyMods = mapQtModifiers(event);
+    const GhosttyKey ghosttyKey = mapQtKey(event, os, macDontSwap);
+    const GhosttyMods ghosttyMods = mapQtModifiers(event, os, macDontSwap);
     const uint32_t unshifted = unshiftedCodepoint(event);
     utf8Storage = keyEventUtf8(event, ghosttyMods);
     const GhosttyMods consumed = consumedModifiers(event, ghosttyMods, unshifted, utf8Storage);

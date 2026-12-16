@@ -914,31 +914,16 @@ ResolvedLink resolveAt(GhosttyTerminal terminal,
 }
 
 bool openLink(const ResolvedLink &link) {
+    return openLink(link, GhosttyUnionConfig::LinksConfig{});
+}
+
+bool openLink(const ResolvedLink &link, const GhosttyUnionConfig::LinksConfig &linksConfig) {
     if (!link.isValid() || hasControlChars(link.target)) {
         return false;
     }
 
     if (link.isLocalFile) {
-        const QFileInfo fi(link.target);
-        if (!fi.exists()) {
-            return false;
-        }
-        const QString absPath = fi.absoluteFilePath();
-        if (fi.isFile() && link.line > 0) {
-            const QString kateExe = QStandardPaths::findExecutable(QStringLiteral("kate"));
-            if (!kateExe.isEmpty()) {
-                QStringList args;
-                args << QStringLiteral("--line") << QString::number(link.line);
-                if (link.column > 0) {
-                    args << QStringLiteral("--column") << QString::number(link.column);
-                }
-                args << absPath;
-                if (QProcess::startDetached(kateExe, args)) {
-                    return true;
-                }
-            }
-        }
-        return QDesktopServices::openUrl(QUrl::fromLocalFile(absPath));
+        return openLocalFile(link.target, link.line, link.column, linksConfig);
     }
 
     const QUrl url(link.target, QUrl::TolerantMode);

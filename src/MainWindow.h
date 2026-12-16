@@ -3,19 +3,26 @@
 #include <QMainWindow>
 #include <QPointer>
 #include <QSet>
+#include <memory>
 #include <optional>
 
+#include "AppConfig.h"
 #include "SessionState.h"
 #include "ShellProfile.h"
 #include "TerminalWidget.h"
 #include "Theme.h"
 #include "UpdateChecker.h"
 
+class ConfigBannerWidget;
 class QCloseEvent;
 class QTabWidget;
 class QToolButton;
 class StatsBarWidget;
 class TerminalTabPane;
+
+namespace GhosttyUnionConfig {
+class AppConfigWatcher;
+}
 
 /**
  * Top-level Union-styled KDE window stacking the live StatsBarWidget directly
@@ -29,11 +36,30 @@ public:
         const QString &initialCwd = {},
         QWidget *parent = nullptr,
         std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride = std::nullopt,
-        const std::optional<GhosttyUnionShell::ShellProfile> &initialProfile = std::nullopt);
-    explicit MainWindow(const GhosttyUnionSession::SessionWindowState &sessionState,
-                        QWidget *parent = nullptr,
-                        std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride = std::nullopt);
-    ~MainWindow() override = default;
+        const std::optional<GhosttyUnionShell::ShellProfile> &initialProfile = std::nullopt,
+        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr,
+        const GhosttyUnionConfig::CliConfigOverrides &cliOverrides = {},
+        const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics = {},
+        GhosttyUnionConfig::AppConfigWatcher *configWatcher = nullptr);
+    explicit MainWindow(
+        const GhosttyUnionSession::SessionWindowState &sessionState,
+        QWidget *parent = nullptr,
+        std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride = std::nullopt,
+        const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr,
+        const GhosttyUnionConfig::CliConfigOverrides &cliOverrides = {},
+        const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics = {},
+        GhosttyUnionConfig::AppConfigWatcher *configWatcher = nullptr);
+    ~MainWindow() override;
+
+    void applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
+                     const QList<GhosttyUnionConfig::ConfigDiagnostic> &diagnostics = {});
+    void showConfigDiagnostics(const QList<GhosttyUnionConfig::ConfigDiagnostic> &diagnostics);
+    [[nodiscard]] std::shared_ptr<const GhosttyUnionConfig::AppConfig> activeConfig() const { return m_config; }
+    [[nodiscard]] ConfigBannerWidget *configBanner() const { return m_configBanner; }
+    [[nodiscard]] StatsBarWidget *statsBar() const { return m_statsBar; }
+    void reloadConfig();
+    void openConfigFile();
+    void toggleTelemetryBar();
 
     void setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool persist = true);
     [[nodiscard]] GhosttyUnionTheme::TerminalThemeId terminalTheme() const { return m_themeId; }
@@ -52,6 +78,7 @@ public:
     static void resetMultiWindowSessionSavedFlagForTesting();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void changeEvent(QEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
     void hideEvent(QHideEvent *event) override;
@@ -87,12 +114,15 @@ private:
     void finishCloseAfterPrompt(bool saveLayout, bool includeAllWindows);
     void closeTabAt(int index);
     void wireShortcuts();
+    void dispatchAction(GhosttyUnionKeybinds::ActionId action);
+    [[nodiscard]] bool shouldYieldShortcutDispatch() const;
     void ensureUpdateChecker();
     void updateWindowTitle();
     [[nodiscard]] QSet<QString> livePaneIds() const;
     void setPreserveHistoryOnDestroy(bool preserve);
 
     StatsBarWidget *m_statsBar = nullptr;
+    ConfigBannerWidget *m_configBanner = nullptr;
     QTabWidget *m_tabs = nullptr;
     QToolButton *m_newTabButton = nullptr;
     QToolButton *m_shellProfileButton = nullptr;
@@ -105,6 +135,12 @@ private:
     QPointer<TerminalTabPane> m_pendingClosePane;
     QPointer<TerminalTabPane> m_pendingRenamePane;
     GhosttyUnionTheme::TerminalThemeId m_themeId = GhosttyUnionTheme::TerminalThemeId::SolarForge;
+    std::shared_ptr<const GhosttyUnionConfig::AppConfig> m_config;
+    GhosttyUnionConfig::CliConfigOverrides m_cliOverrides;
+    QList<GhosttyUnionConfig::ConfigDiagnostic> m_diagnostics;
+    QPointer<GhosttyUnionConfig::AppConfigWatcher> m_configWatcher;
+    std::optional<QString> m_sessionDefaultProfileOverride;
+    bool m_telemetryVisible = true;
     bool m_bypassSavePrompt = false;
     bool m_manualUpdateCheckPending = false;
 };
