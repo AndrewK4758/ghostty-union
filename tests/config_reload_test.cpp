@@ -82,7 +82,7 @@ GhosttyUnionShell::ShellProfile makeTestProfile() {
     if (p.program.isEmpty()) {
         p.program = QStringLiteral("cmd.exe");
     }
-    p.kind = GhosttyUnionShell::ShellKind::Cmd;
+    p.kind = GhosttyUnionShell::ShellKind::WindowsCmd;
 #else
     p.id = p.displayName = QStringLiteral("sh");
     p.program = QStringLiteral("/bin/sh");
