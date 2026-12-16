@@ -182,6 +182,10 @@ int main(int argc, char *argv[]) {
                                      mw->showConfigDiagnostics(res.diagnostics);
                                  }
                              }
+                             QTextStream(stderr) << "ghostty-union: seam_type=DELTA_AUDIT_GAP event_name=config.reload.propagated"
+                                                 << " outcome=retained_lkg epoch=" << epoch
+                                                 << " windows=" << wins.size()
+                                                 << " diagnostics=" << res.diagnostics.size() << "\n";
                              return;
                          }
                          configWatcher->configure(res.resolvedPath,

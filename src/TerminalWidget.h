@@ -27,6 +27,7 @@
 #include "ShellLauncher.h"
 #include "ShellProfile.h"
 #include "TerminalLink.h"
+#include "TerminalVtConfig.h"
 #include "Theme.h"
 
 class QClipboard;
@@ -418,6 +419,7 @@ private:
     QString m_pwd;
     bool m_hasOsc7Pwd = false;
     std::shared_ptr<const GhosttyUnionConfig::AppConfig> m_config;
+    GhosttyUnionVtConfig::AppliedVtLimits m_appliedVtLimits;
     GhosttyUnionShell::ShellProfile m_shellProfile;
     GhosttyUnionShell::CwdPolicy m_cwdPolicy = GhosttyUnionShell::CwdPolicy::HostProcPreferred;
 

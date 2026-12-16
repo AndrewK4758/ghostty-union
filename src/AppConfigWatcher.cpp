@@ -2,6 +2,8 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QSet>
@@ -35,6 +37,28 @@ bool computeBoundedFileSha256(const QString &path, QByteArray &outHash, bool &ou
     return true;
 }
 
+QByteArray computeCurrentStateToken(const QString &path) {
+    QByteArray hash;
+    bool oversized = false;
+    if (computeBoundedFileSha256(path, hash, oversized)) {
+        return hash;
+    }
+    const QFileInfo fi(path);
+    if (!fi.exists() && !fi.isSymLink()) {
+        return QByteArrayLiteral("state:absent");
+    }
+    if (fi.isDir()) {
+        return QByteArrayLiteral("state:dir");
+    }
+    const qint64 mtimeMs = fi.lastModified().toMSecsSinceEpoch();
+    if (oversized || fi.size() > kMaxConfigFileBytes) {
+        return QByteArrayLiteral("state:oversized:") + QByteArray::number(fi.size())
+               + ':' + QByteArray::number(mtimeMs);
+    }
+    return QByteArrayLiteral("state:unreadable:") + QByteArray::number(fi.size())
+           + ':' + QByteArray::number(mtimeMs);
+}
+
 } // namespace
 
 AppConfigWatcher::AppConfigWatcher(const CliConfigOverrides &cliOverrides, QObject *parent)
@@ -64,7 +88,13 @@ void AppConfigWatcher::configure(const QString &configPath,
 
     m_configPath = configPath.trimmed();
     m_enabled = enabled;
-    m_lastContentSha256 = contentSha256;
+    if (!contentSha256.isEmpty()) {
+        m_lastContentSha256 = contentSha256;
+    } else if (!m_configPath.isEmpty()) {
+        m_lastContentSha256 = computeCurrentStateToken(m_configPath);
+    } else {
+        m_lastContentSha256.clear();
+    }
     if (lastKnownGood) {
         m_lastKnownGood = lastKnownGood;
     }
@@ -85,14 +115,23 @@ uint64_t AppConfigWatcher::notifyManualReload(const QByteArray &contentSha256,
     m_debounceTimer.stop();
     ++m_reloadEpoch;
     m_armedEpoch = m_reloadEpoch;
-    m_lastContentSha256 = contentSha256;
+    if (!contentSha256.isEmpty()) {
+        m_lastContentSha256 = contentSha256;
+    } else if (!m_configPath.isEmpty()) {
+        m_lastContentSha256 = computeCurrentStateToken(m_configPath);
+    } else {
+        m_lastContentSha256.clear();
+    }
     if (lastKnownGood) {
         m_lastKnownGood = lastKnownGood;
     }
     if (m_enabled && !m_configPath.isEmpty() && !m_watching) {
         armWatchedPaths();
-    } else if (m_enabled && QFileInfo::exists(m_configPath) && !m_watcher.files().contains(m_configPath)) {
-        m_watcher.addPath(m_configPath);
+    } else if (m_enabled && !m_configPath.isEmpty()) {
+        const QFileInfo fi(m_configPath);
+        if (fi.exists() && !fi.isDir() && !m_watcher.files().contains(m_configPath)) {
+            m_watcher.addPath(m_configPath);
+        }
     }
     return m_reloadEpoch;
 }
@@ -169,22 +208,22 @@ void AppConfigWatcher::onDebounceTimeout() {
         m_watcher.addPath(m_configPath);
     }
 
-    QByteArray newHash;
-    bool oversized = false;
-    const bool hashed = computeBoundedFileSha256(m_configPath, newHash, oversized);
-    if (hashed && newHash == m_lastContentSha256) {
+    const QByteArray stateToken = computeCurrentStateToken(m_configPath);
+    if (stateToken == m_lastContentSha256) {
         return;
     }
 
     CliConfigOverrides effectiveCli = m_cliOverrides;
-    if (effectiveCli.configPath.trimmed().isEmpty()) {
+    if (QDir::cleanPath(resolveConfigPath(effectiveCli.configPath)) != QDir::cleanPath(m_configPath)) {
         effectiveCli.configPath = m_configPath;
     }
     const ConfigLoadResult result = loadAppConfig(effectiveCli, m_lastKnownGood);
-    if (hashed) {
-        m_lastContentSha256 = newHash;
-    } else if (!result.contentSha256.isEmpty()) {
+    if (!result.contentSha256.isEmpty()) {
         m_lastContentSha256 = result.contentSha256;
+    } else if (stateToken.startsWith("state:")) {
+        m_lastContentSha256 = stateToken;
+    } else {
+        m_lastContentSha256 = computeCurrentStateToken(m_configPath);
     }
     if (!result.fatalError && result.config) {
         m_lastKnownGood = result.config;

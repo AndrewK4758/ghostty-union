@@ -3184,13 +3184,18 @@ void MainWindow::reloadConfig() {
         GhosttyUnionConfig::loadAppConfig(m_cliOverrides, m_config);
     const QList<MainWindow *> wins = openWindows();
     if (res.fatalError) {
+        uint64_t epoch = 0;
+        if (m_configWatcher) {
+            epoch = m_configWatcher->notifyManualReload(res.contentSha256, m_config);
+        }
         for (MainWindow *mw : wins) {
             if (mw) {
                 mw->showConfigDiagnostics(res.diagnostics);
             }
         }
         QTextStream(stderr) << "ghostty-union: seam_type=DELTA_AUDIT_GAP event_name=config.reload.propagated"
-                            << " outcome=retained_lkg windows=" << wins.size()
+                            << " outcome=retained_lkg epoch=" << epoch
+                            << " windows=" << wins.size()
                             << " diagnostics=" << res.diagnostics.size() << "\n";
         return;
     }
@@ -3949,8 +3954,11 @@ void MainWindow::dispatchAction(GhosttyUnionKeybinds::ActionId action) {
         g_multiWindowLayoutSavedThisSession = false;
         const QString cwd = currentPane() ? currentPane()->liveWorkingDirectory() : QDir::homePath();
         const auto prof = currentPane() ? currentPane()->activeShellProfile() : std::nullopt;
-        auto *win = new MainWindow(cwd, nullptr, m_themeId, prof, m_config, m_cliOverrides,
+        auto *win = new MainWindow(cwd, nullptr, m_cliOverrides.themeOverride, prof, m_config, m_cliOverrides,
                                    m_diagnostics, m_configWatcher.data());
+        if (m_themeId != win->terminalTheme()) {
+            win->setTerminalTheme(m_themeId, /*persist=*/false);
+        }
         win->setAttribute(Qt::WA_DeleteOnClose);
         win->show();
         return;

@@ -14,6 +14,12 @@ struct TerminfoDetection {
     bool hasGhostty = false;
 };
 
+struct AppliedVtLimits {
+    qint64 scrollbackMaxBytes = 0;
+    int scrollbackMaxLines = 0;
+    int kittyImageStorageLimitMb = 0;
+};
+
 [[nodiscard]] TerminfoDetection detectGhosttyTerminfo();
 
 [[nodiscard]] GhosttyCursorStyle toGhosttyCursorStyle(GhosttyUnionConfig::CursorStyle style);
@@ -29,7 +35,8 @@ void applyVtOptions(GhosttyTerminal terminal,
                     GhosttyTerminalClipboardWriteFn writeFn,
                     GhosttyTerminalClipboardReadFn readFn,
                     GhosttyTerminalDesktopNotificationFn notifyFn,
-                    bool *cursorResetEmittedOut = nullptr);
+                    bool *cursorResetEmittedOut = nullptr,
+                    AppliedVtLimits *appliedLimits = nullptr);
 
 void handleClipboardWrite(const GhosttyUnionConfig::TerminalConfig &cfg,
                           const GhosttyClipboardWrite *write);

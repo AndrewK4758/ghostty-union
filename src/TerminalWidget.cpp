@@ -1554,7 +1554,9 @@ bool TerminalWidget::initGhostty() {
         m_terminal, m_config->terminal, nullptr, this,
         &TerminalWidget::onClipboardWrite,
         &TerminalWidget::onClipboardRead,
-        &TerminalWidget::onDesktopNotification);
+        &TerminalWidget::onDesktopNotification,
+        nullptr,
+        &m_appliedVtLimits);
 
     constexpr bool trackLastCell = true;
     ghostty_mouse_encoder_set(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &trackLastCell);
@@ -1600,7 +1602,9 @@ void TerminalWidget::applyConfig(const std::shared_ptr<const GhosttyUnionConfig:
             m_terminal, m_config->terminal, prevTerm, this,
             &TerminalWidget::onClipboardWrite,
             &TerminalWidget::onClipboardRead,
-            &TerminalWidget::onDesktopNotification);
+            &TerminalWidget::onDesktopNotification,
+            nullptr,
+            &m_appliedVtLimits);
         applyTerminalPalette();
         for (CachedRow &row : m_rowCache) {
             row.valid = false;
@@ -4363,7 +4367,7 @@ void TerminalWidget::handleSelectionMouseMove(const QMouseEvent *event) {
     const GhosttySelectionGestureGeometry geom{
         static_cast<uint32_t>(m_cols),
         static_cast<uint32_t>(m_cellWidth),
-        static_cast<uint32_t>(kPadX),
+        static_cast<uint32_t>(m_padX),
         static_cast<uint32_t>(std::max(1, height()))};
     const bool rectSel = event->modifiers().testFlag(Qt::AltModifier);
 
@@ -5162,10 +5166,10 @@ void TerminalWidget::refreshImagePlacements(bool forceRebuild) {
             continue;
         }
 
-        const qreal dstX = static_cast<qreal>(kPadX) +
+        const qreal dstX = static_cast<qreal>(m_padX) +
                            static_cast<qreal>(pl.viewportCol) * static_cast<qreal>(m_cellWidth) +
                            static_cast<qreal>(pl.cellOffsetX) * scaleX;
-        const qreal dstY = static_cast<qreal>(kPadY) +
+        const qreal dstY = static_cast<qreal>(m_padY) +
                            static_cast<qreal>(pl.viewportRow) * static_cast<qreal>(m_cellHeight) +
                            static_cast<qreal>(pl.cellOffsetY) * scaleY;
         const qreal dstW = static_cast<qreal>(pl.pixelWidth) * scaleX;
@@ -5175,8 +5179,8 @@ void TerminalWidget::refreshImagePlacements(bool forceRebuild) {
         if (pl.kittyKind == GHOSTTY_RENDER_STATE_KITTY_PLACEMENT_KIND_VIRTUAL &&
             pl.gridCols > 0 && pl.gridRows > 0) {
             const QRectF cellBox(
-                static_cast<qreal>(kPadX) + static_cast<qreal>(pl.viewportCol) * static_cast<qreal>(m_cellWidth),
-                static_cast<qreal>(kPadY) + static_cast<qreal>(pl.viewportRow) * static_cast<qreal>(m_cellHeight),
+                static_cast<qreal>(m_padX) + static_cast<qreal>(pl.viewportCol) * static_cast<qreal>(m_cellWidth),
+                static_cast<qreal>(m_padY) + static_cast<qreal>(pl.viewportRow) * static_cast<qreal>(m_cellHeight),
                 static_cast<qreal>(pl.gridCols) * static_cast<qreal>(m_cellWidth),
                 static_cast<qreal>(pl.gridRows) * static_cast<qreal>(m_cellHeight));
             pl.hitRect = pl.dstRect.united(cellBox);

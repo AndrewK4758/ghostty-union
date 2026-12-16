@@ -85,7 +85,8 @@ void applyVtOptions(GhosttyTerminal terminal,
                     GhosttyTerminalClipboardWriteFn writeFn,
                     GhosttyTerminalClipboardReadFn readFn,
                     GhosttyTerminalDesktopNotificationFn notifyFn,
-                    bool *cursorResetEmittedOut) {
+                    bool *cursorResetEmittedOut,
+                    AppliedVtLimits *appliedLimits) {
     if (cursorResetEmittedOut) {
         *cursorResetEmittedOut = false;
     }
@@ -96,21 +97,36 @@ void applyVtOptions(GhosttyTerminal terminal,
     const bool isInitial = (prevCfg == nullptr);
 
     // Scrollback & Kitty storage limits: apply unconditionally at creation; on live reload,
-    // apply increases immediately and defer lowered limits to newly spawned panes.
-    if (isInitial || cfg.scrollbackMaxBytes > prevCfg->scrollbackMaxBytes) {
+    // apply increases above the pane's applied high-water mark immediately and defer lowered limits.
+    const qint64 curMaxBytes = appliedLimits ? appliedLimits->scrollbackMaxBytes
+                                             : (prevCfg ? prevCfg->scrollbackMaxBytes : 0);
+    if (isInitial || cfg.scrollbackMaxBytes > curMaxBytes) {
         const auto maxBytes = static_cast<size_t>(std::max<qint64>(0, cfg.scrollbackMaxBytes));
         logUnsupportedOpt("SCROLLBACK_MAX_BYTES",
                           ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &maxBytes));
+        if (appliedLimits) {
+            appliedLimits->scrollbackMaxBytes = cfg.scrollbackMaxBytes;
+        }
     }
-    if (isInitial || cfg.scrollbackMaxLines > prevCfg->scrollbackMaxLines) {
+    const int curMaxLines = appliedLimits ? appliedLimits->scrollbackMaxLines
+                                          : (prevCfg ? prevCfg->scrollbackMaxLines : 0);
+    if (isInitial || cfg.scrollbackMaxLines > curMaxLines) {
         const auto maxLines = static_cast<size_t>(std::max(0, cfg.scrollbackMaxLines));
         logUnsupportedOpt("SCROLLBACK_MAX_LINES",
                           ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &maxLines));
+        if (appliedLimits) {
+            appliedLimits->scrollbackMaxLines = cfg.scrollbackMaxLines;
+        }
     }
-    if (isInitial || cfg.kittyImageStorageLimitMb > prevCfg->kittyImageStorageLimitMb) {
+    const int curKittyMb = appliedLimits ? appliedLimits->kittyImageStorageLimitMb
+                                         : (prevCfg ? prevCfg->kittyImageStorageLimitMb : 0);
+    if (isInitial || cfg.kittyImageStorageLimitMb > curKittyMb) {
         const uint64_t limitBytes = static_cast<uint64_t>(std::max(0, cfg.kittyImageStorageLimitMb)) * 1000000ULL;
         logUnsupportedOpt("KITTY_IMAGE_STORAGE_LIMIT",
                           ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &limitBytes));
+        if (appliedLimits) {
+            appliedLimits->kittyImageStorageLimitMb = cfg.kittyImageStorageLimitMb;
+        }
     }
 
     // Kitty image external mediums
@@ -175,15 +191,25 @@ void applyVtOptions(GhosttyTerminal terminal,
     const bool blink = cfg.cursorBlink;
     logUnsupportedOpt("DEFAULT_CURSOR_BLINK",
                       ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &blink));
-    const GhosttyTerminalModeConfig blinkModeCfg{
-        .mode = GHOSTTY_MODE_CURSOR_BLINKING,
-        .value = blink,
-    };
-    const GhosttyResult blinkModeRc =
-        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &blinkModeCfg);
-    if (blinkModeRc != GHOSTTY_SUCCESS) {
-        logUnsupportedOpt("MODE(CURSOR_BLINKING)",
-                          ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE, &blinkModeCfg));
+
+    GhosttyTerminalScreen activeScreen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+    const bool gotActiveScreen =
+        (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &activeScreen) == GHOSTTY_SUCCESS);
+
+    const bool blinkNeedsApply =
+        isInitial || (prevCfg->cursorBlink != cfg.cursorBlink && gotActiveScreen
+                      && activeScreen == GHOSTTY_TERMINAL_SCREEN_PRIMARY);
+    if (blinkNeedsApply) {
+        const GhosttyTerminalModeConfig blinkModeCfg{
+            .mode = GHOSTTY_MODE_CURSOR_BLINKING,
+            .value = blink,
+        };
+        const GhosttyResult blinkModeRc =
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &blinkModeCfg);
+        if (blinkModeRc != GHOSTTY_SUCCESS) {
+            logUnsupportedOpt("MODE(CURSOR_BLINKING)",
+                              ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE, &blinkModeCfg));
+        }
     }
 
     // Emit DECSCUSR reset (CSI 0 q) on primary-screen panes only when cursor_style changes or starts non-block,
@@ -191,15 +217,11 @@ void applyVtOptions(GhosttyTerminal terminal,
     const bool styleNeedsApply =
         (isInitial && cfg.cursorStyle != GhosttyUnionConfig::CursorStyle::Block)
         || (!isInitial && prevCfg->cursorStyle != cfg.cursorStyle);
-    if (styleNeedsApply) {
-        GhosttyTerminalScreen activeScreen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
-        if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &activeScreen) == GHOSTTY_SUCCESS
-            && activeScreen == GHOSTTY_TERMINAL_SCREEN_PRIMARY) {
-            static constexpr uint8_t kCsiResetCursor[] = {'\x1b', '[', '0', ' ', 'q'};
-            ghostty_terminal_vt_write(terminal, kCsiResetCursor, sizeof(kCsiResetCursor));
-            if (cursorResetEmittedOut) {
-                *cursorResetEmittedOut = true;
-            }
+    if (styleNeedsApply && gotActiveScreen && activeScreen == GHOSTTY_TERMINAL_SCREEN_PRIMARY) {
+        static constexpr uint8_t kCsiResetCursor[] = {'\x1b', '[', '0', ' ', 'q'};
+        ghostty_terminal_vt_write(terminal, kCsiResetCursor, sizeof(kCsiResetCursor));
+        if (cursorResetEmittedOut) {
+            *cursorResetEmittedOut = true;
         }
     }
 }
