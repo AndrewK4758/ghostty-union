@@ -169,29 +169,31 @@ StarterCreateResult ensureStarterConfigExists(const QString &configPath, QString
     }
 
     const QByteArray body = generateStarterConfigTemplate();
-    QTemporaryFile tmp(parentDir.filePath(QStringLiteral(".config.toml.XXXXXX.tmp")));
-    tmp.setAutoRemove(false);
-    if (!tmp.open()) {
-        logCreateFailed(trimmed, tmp.errorString(), errorOut);
-        return StarterCreateResult::Failed;
-    }
-    const QString tmpPath = tmp.fileName();
-    if (tmp.write(body) != body.size() || !tmp.flush()) {
-        const QString err = tmp.errorString();
-        tmp.close();
-        QFile::remove(tmpPath);
-        logCreateFailed(trimmed, err, errorOut);
-        return StarterCreateResult::Failed;
-    }
+    QString tmpPath;
+    {
+        QTemporaryFile tmp(parentDir.filePath(QStringLiteral(".config.toml.XXXXXX.tmp")));
+        if (!tmp.open()) {
+            logCreateFailed(trimmed, tmp.errorString(), errorOut);
+            return StarterCreateResult::Failed;
+        }
+        tmpPath = tmp.fileName();
+        if (tmp.write(body) != body.size() || !tmp.flush()) {
+            const QString err = tmp.errorString();
+            logCreateFailed(trimmed, err, errorOut);
+            return StarterCreateResult::Failed;
+        }
 #ifndef Q_OS_WIN
-    tmp.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    (void)::fsync(tmp.handle());
+        tmp.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        (void)::fsync(tmp.handle());
 #endif
-    tmp.close();
+        tmp.setAutoRemove(false);
+        // Let ~QTemporaryFile() run at block exit so Qt closes the underlying Win32
+        // handle (QTemporaryFile::close() alone keeps it open and triggers ERROR_SHARING_VIOLATION).
+    }
 
 #ifdef Q_OS_WIN
-    const std::wstring srcW = tmpPath.toStdWString();
-    const std::wstring dstW = trimmed.toStdWString();
+    const std::wstring srcW = QDir::toNativeSeparators(tmpPath).toStdWString();
+    const std::wstring dstW = QDir::toNativeSeparators(trimmed).toStdWString();
     if (::MoveFileExW(srcW.c_str(), dstW.c_str(), 0) != 0) {
         return StarterCreateResult::Created;
     }

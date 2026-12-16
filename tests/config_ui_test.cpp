@@ -311,7 +311,14 @@ private Q_SLOTS:
         QVERIFY(writeFile(fileWithSpaces, "line1\n"));
 
         LinksConfig lcfg;
+#ifdef Q_OS_WIN
+        lcfg.editor = QStandardPaths::findExecutable(QStringLiteral("cmd.exe"));
+        if (lcfg.editor.isEmpty()) {
+            lcfg.editor = QStringLiteral("cmd.exe");
+        }
+#else
         lcfg.editor = QStringLiteral("/bin/sh");
+#endif
         lcfg.args = {QStringLiteral("{file}")};
         lcfg.argsWithLine = {QStringLiteral("--goto"), QStringLiteral("{file}:{line}")};
         lcfg.argsWithLineColumn = {QStringLiteral("--goto"), QStringLiteral("{file}:{line}:{column}")};

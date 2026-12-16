@@ -1737,7 +1737,14 @@ private Q_SLOTS:
         QVERIFY(sbBefore.total > sbBefore.len);
         const uint64_t maxOffset = sbBefore.total - sbBefore.len;
         QCOMPARE(sbBefore.offset, maxOffset);
+        // Prompt jump (Ctrl+Shift+Up on Linux, Ctrl+Shift+PageUp on Windows, Cmd+Up on macOS)
+#if defined(Q_OS_WIN)
+        QTest::keyClick(&term, Qt::Key_PageUp, Qt::ControlModifier | Qt::ShiftModifier);
+#elif defined(Q_OS_MACOS)
+        QTest::keyClick(&term, Qt::Key_Up, Qt::ControlModifier);
+#else
         QTest::keyClick(&term, Qt::Key_Up, Qt::ControlModifier | Qt::ShiftModifier);
+#endif
         QVERIFY(term.scrollbarState().offset < maxOffset);
 
         // Shell quoting for drag-and-drop paths

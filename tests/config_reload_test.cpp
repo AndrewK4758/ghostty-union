@@ -76,9 +76,18 @@ void sendMouse(QWidget *w, QEvent::Type type, const QPointF &pos,
 
 GhosttyUnionShell::ShellProfile makeTestProfile() {
     GhosttyUnionShell::ShellProfile p;
+#ifdef Q_OS_WIN
+    p.id = p.displayName = QStringLiteral("cmd");
+    p.program = QStandardPaths::findExecutable(QStringLiteral("cmd.exe"));
+    if (p.program.isEmpty()) {
+        p.program = QStringLiteral("cmd.exe");
+    }
+    p.kind = GhosttyUnionShell::ShellKind::Cmd;
+#else
     p.id = p.displayName = QStringLiteral("sh");
     p.program = QStringLiteral("/bin/sh");
     p.kind = GhosttyUnionShell::ShellKind::PosixSh;
+#endif
     return p;
 }
 
