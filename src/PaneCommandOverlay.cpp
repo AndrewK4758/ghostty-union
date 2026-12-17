@@ -12,6 +12,7 @@
 #include <QPushButton>
 #include <QStyle>
 #include <QTextStream>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -29,6 +30,18 @@ void logSuggestionSaveFailed(const QString &reason) {
     QTextStream(stderr) << "ghostty-union: seam_type=DELTA_AUDIT_GAP"
                         << " event_name=workspace.suggestion.save_failed"
                         << " reason=" << reason << "\n";
+}
+
+void restoreTerminalFocus(TerminalWidget *terminal) {
+    if (!terminal) return;
+    if (QWidget *win = terminal->window()) win->activateWindow();
+    terminal->setFocus(Qt::OtherFocusReason);
+    QTimer::singleShot(0, terminal, [term = QPointer<TerminalWidget>(terminal)]() {
+        if (term) {
+            if (QWidget *win = term->window()) win->activateWindow();
+            term->setFocus(Qt::OtherFocusReason);
+        }
+    });
 }
 
 QPushButton *makeToastBtn(const QString &text, const QString &objName, QWidget *parent) {
@@ -251,6 +264,27 @@ void PaneCommandOverlay::openEasyCommandsMenu() {
 
     const QColor gold(GhosttyUnionTheme::kGoldHex);
     const QColor cyan(GhosttyUnionTheme::kCyanHex);
+    const QString lastCmd =
+        (m_terminal->commandTracker() && m_registry)
+            ? m_terminal->commandTracker()->lastTrackedCommand().trimmed()
+            : QString();
+    if (!lastCmd.isEmpty() &&
+        !m_registry->isCommandSaved(lastCmd, m_terminal->presetId(), m_terminal->paneLabel())) {
+        const QFontMetrics fm(menu->font());
+        const QString elided = fm.elidedText(lastCmd, Qt::ElideMiddle, 220);
+        QAction *saveLastAct = menu->addAction(
+            GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Bookmark, gold),
+            escapeMenuMnemonic(QStringLiteral("Save Last Command — %1").arg(elided)));
+        saveLastAct->setObjectName(QStringLiteral("easyCommandsSaveLastAction"));
+        saveLastAct->setData(lastCmd);
+        saveLastAct->setToolTip(Qt::convertFromPlainText(lastCmd));
+        connect(saveLastAct, &QAction::triggered, this, [this, lastCmd]() {
+            saveCommandToGlobal(lastCmd);
+            restoreTerminalFocus(m_terminal);
+        });
+        menu->addSeparator();
+    }
+
     const QList<GhosttyUnionWorkspace::SavedCommand> cmds =
         m_registry ? m_registry->applicableCommands(m_terminal->presetId(), m_terminal->paneLabel())
                    : QList<GhosttyUnionWorkspace::SavedCommand>{};
@@ -270,7 +304,7 @@ void PaneCommandOverlay::openEasyCommandsMenu() {
             connect(act, &QAction::triggered, this, [this, cmdText = cmd.command]() {
                 if (m_terminal) {
                     m_terminal->insertSavedCommand(cmdText);
-                    m_terminal->setFocus(Qt::OtherFocusReason);
+                    restoreTerminalFocus(m_terminal);
                 }
             });
         }
@@ -311,36 +345,44 @@ void PaneCommandOverlay::refreshRowSaveState() {
     m_rowSaveButton->style()->polish(m_rowSaveButton);
 }
 
-void PaneCommandOverlay::handleRowSaveClicked() {
-    if (!m_hoveredMatch.has_value() || !m_terminal || !m_registry) return;
-    const QString cmdText = m_hoveredMatch->normalizedCommand;
-    if (m_registry->isCommandSaved(cmdText, m_terminal->presetId(), m_terminal->paneLabel())) return;
-    GhosttyUnionWorkspace::SavedCommand cmd;
-    cmd.command = cmdText;
-    cmd.scope = GhosttyUnionWorkspace::CommandScope::Global;
-    QString err;
-    if (!m_registry->upsertCommand(cmd, &err)) {
-        logSuggestionSaveFailed(QStringLiteral("store_write_failed"));
-        Q_EMIT m_terminal->commandInsertionBlocked(err.isEmpty() ? QStringLiteral("Failed to save command.") : err);
-        return;
+bool PaneCommandOverlay::saveCommandToGlobal(const QString &normalizedCommand, QString *errorOut) {
+    if (errorOut) errorOut->clear();
+    const QString trimmed = normalizedCommand.trimmed();
+    if (trimmed.isEmpty() || !m_terminal || !m_registry) return false;
+    if (m_registry->isCommandSaved(trimmed, m_terminal->presetId(), m_terminal->paneLabel())) {
+        refreshRowSaveState();
+        syncGeometry();
+        return true;
     }
-    refreshRowSaveState();
-    syncGeometry();
-}
-
-void PaneCommandOverlay::handleSuggestionSaveClicked() {
-    if (m_suggestedCommand.isEmpty() || !m_terminal || !m_registry) return;
     GhosttyUnionWorkspace::SavedCommand cmd;
-    cmd.command = m_suggestedCommand;
+    cmd.command = trimmed;
     cmd.scope = GhosttyUnionWorkspace::CommandScope::Global;
     QString err;
     if (!m_registry->upsertCommand(cmd, &err)) {
         logSuggestionSaveFailed(QStringLiteral("store_write_failed"));
         const QString msg = err.isEmpty() ? QStringLiteral("Failed to save command.") : err;
+        if (errorOut) *errorOut = msg;
+        Q_EMIT m_terminal->commandInsertionBlocked(msg);
+        return false;
+    }
+    refreshRowSaveState();
+    syncGeometry();
+    return true;
+}
+
+void PaneCommandOverlay::handleRowSaveClicked() {
+    if (!m_hoveredMatch.has_value()) return;
+    saveCommandToGlobal(m_hoveredMatch->normalizedCommand);
+}
+
+void PaneCommandOverlay::handleSuggestionSaveClicked() {
+    if (m_suggestedCommand.isEmpty() || !m_terminal || !m_registry) return;
+    QString err;
+    if (!saveCommandToGlobal(m_suggestedCommand, &err)) {
+        const QString msg = err.isEmpty() ? QStringLiteral("Failed to save command.") : err;
         m_toastErrorLabel->setText(msg);
         m_toastErrorLabel->show();
         syncGeometry();
-        Q_EMIT m_terminal->commandInsertionBlocked(msg);
         return;
     }
     hideSuggestion();

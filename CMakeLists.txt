@@ -247,6 +247,7 @@ ghostty_union_add_qt_test(ghostty-union-command-tracker-tests tests/command_trac
 ghostty_union_add_qt_test(ghostty-union-workspace-ui-tests tests/workspace_ui_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-vpn-tests tests/vpn_manager_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-transient-prompt-tests tests/transient_prompt_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-command-save-ui-tests tests/command_save_ui_test.cpp)
 
 include(GNUInstallDirs)
 
@@ -307,6 +308,7 @@ ghostty_union_add_test(ghostty_union_command_tracker_tests ghostty-union-command
 ghostty_union_add_test(ghostty_union_workspace_ui_tests ghostty-union-workspace-ui-tests)
 ghostty_union_add_test(ghostty_union_vpn_tests ghostty-union-vpn-tests)
 ghostty_union_add_test(ghostty_union_transient_prompt_tests ghostty-union-transient-prompt-tests)
+ghostty_union_add_test(ghostty_union_command_save_ui_tests ghostty-union-command-save-ui-tests)
 if(GHOSTTY_UNION_LINUX)
     ghostty_union_add_test(ghostty_union_smoke ghostty-union-tests
         "GHOSTTY_UNION_BUILD_DESKTOP=${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop")
