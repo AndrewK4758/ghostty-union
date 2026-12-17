@@ -66,6 +66,7 @@ private:
     void pruneDeadRows();
 
     std::deque<TrackedEntry> m_trackedRows;
+    GhosttyTrackedGridRef m_promptStartRef = nullptr;
     GhosttyTrackedGridRef m_pendingInputRef = nullptr;
     bool m_seenInputStart = false;
     bool m_hasContinuationPrompt = false;

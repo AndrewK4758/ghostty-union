@@ -181,6 +181,37 @@ bool rowEndsWithSemanticInput(GhosttyTerminal terminal, uint32_t screenY, uint16
     return false;
 }
 
+bool rowHasSemanticInputInRange(GhosttyTerminal terminal,
+                                uint32_t screenY,
+                                uint16_t startCol,
+                                uint16_t endColExclusive) {
+    if (!terminal || startCol >= endColExclusive) return false;
+    uint16_t cols = 0;
+    if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLS, &cols) != GHOSTTY_SUCCESS || cols == 0) {
+        return false;
+    }
+    const uint16_t limit = std::min(endColExclusive, cols);
+    for (uint16_t col = startCol; col < limit; ++col) {
+        const GhosttyPoint pt{.tag = GHOSTTY_POINT_TAG_SCREEN,
+                              .value = {.coordinate = {.x = col, .y = screenY}}};
+        GhosttyGridRef cellRef{};
+        if (ghostty_terminal_grid_ref(terminal, pt, &cellRef) != GHOSTTY_SUCCESS) break;
+        GhosttyCell cell{};
+        if (ghostty_grid_ref_cell(&cellRef, &cell) != GHOSTTY_SUCCESS) continue;
+        GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+        if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide) == GHOSTTY_SUCCESS &&
+            (wide == GHOSTTY_CELL_WIDE_SPACER_HEAD || wide == GHOSTTY_CELL_WIDE_SPACER_TAIL)) {
+            continue;
+        }
+        GhosttyCellSemanticContent sem = GHOSTTY_CELL_SEMANTIC_OUTPUT;
+        if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &sem) == GHOSTTY_SUCCESS &&
+            sem == GHOSTTY_CELL_SEMANTIC_INPUT) {
+            return true;
+        }
+    }
+    return false;
+}
+
 uint32_t walkUpWrapContinuations(GhosttyTerminal terminal, uint32_t screenY) {
     uint32_t steps = 0;
     while (screenY > 0 && steps < kMaxScrapedRows && isRowWrapContinuation(terminal, screenY)) {
@@ -225,6 +256,7 @@ bool isScreenRowBlank(GhosttyTerminal terminal, uint32_t screenY, uint16_t cols)
 }
 
 AnchorResolution resolveAnchorForOutputStart(GhosttyTerminal terminal,
+                                             GhosttyTrackedGridRef promptStartRef,
                                              GhosttyTrackedGridRef pendingRef) {
     AnchorResolution res;
     uint16_t cols = 0;
@@ -242,6 +274,29 @@ AnchorResolution resolveAnchorForOutputStart(GhosttyTerminal terminal,
     res.pendingStartY = startCoord.y;
 
     if (hasPending) {
+        GhosttyPointCoordinate promptStartCoord{0, 0};
+        const bool hasPromptStart =
+            promptStartRef &&
+            ghostty_tracked_grid_ref_point(promptStartRef, GHOSTTY_POINT_TAG_SCREEN, &promptStartCoord) ==
+                GHOSTTY_SUCCESS;
+        if (hasPromptStart && promptStartCoord.y < startCoord.y) {
+            const uint32_t scanStartY = (startCoord.y - promptStartCoord.y > kMaxScrapedRows)
+                                            ? (startCoord.y - kMaxScrapedRows)
+                                            : promptStartCoord.y;
+            for (uint32_t y = scanStartY; y < startCoord.y; ++y) {
+                if (rowHasSemanticInputInRange(terminal, y, 0, cols)) {
+                    res.anchorCoord = GhosttyPointCoordinate{0, walkUpWrapContinuations(terminal, y)};
+                    res.collapsedUpward = true;
+                    return res;
+                }
+            }
+        } else if (hasPromptStart && promptStartCoord.y == startCoord.y && startCoord.x > 0 &&
+                   rowHasSemanticInputInRange(terminal, startCoord.y, 0, startCoord.x)) {
+            res.anchorCoord = GhosttyPointCoordinate{0, startCoord.y};
+            res.collapsedUpward = true;
+            return res;
+        }
+
         const bool collapsedMultiRow = (startCoord.y > endCoord.y);
         const bool collapsedSingleRow =
             (startCoord.y == endCoord.y && curX == 0 && endCoord.y > 0 &&
@@ -304,7 +359,7 @@ QString scrapeSemanticInputCluster(GhosttyTerminal terminal,
                 break;
             }
             if (foundInput) {
-                if (y > start.y && !prevWrapped && !combined.isEmpty() && !rowText.isEmpty()) {
+                if (y > start.y && !prevWrapped && !rowText.isEmpty()) {
                     combined.append(QLatin1Char('\n'));
                 }
                 combined.append(rowText);

@@ -277,6 +277,51 @@ void TransientPromptTest::testUnwrappedMultilineBareOsc133AndPowerShellSecretRej
     QCOMPARE(tracker->trackedRowCount(), 0);
     QVERIFY(multiLog.contains(qs("branch_taken=rejected_control_or_size")));
 
+    // Normal 1-line prompt + blank first line multiline bare 133;C fails closed as ControlChars.
+    term.feedVtBytes("\x1b[2J\x1b[H");
+    const QString blankFirstLog = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007$ \x1b]133;B\007\r\necho second_line\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 0);
+    QVERIFY(blankFirstLog.contains(qs("branch_taken=rejected_control_or_size")));
+
+    // 2-line transient prompt + 2-line pasted/Esc+Enter command (secret & benign) with bare 133;C fail closed.
+    for (const QByteArray &pair : {QByteArray(" export API_KEY=supersecret\r\n  echo secret_live_widget_leak"),
+                                   QByteArray("echo first_line\r\necho second_line")}) {
+        tracker->resetSessionTracking();
+        term.feedVtBytes("\x1b[2J\x1b[H");
+        const QString log2 = captureStderr([&]() {
+            term.feedVtBytes("\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007" + pair +
+                             "\r\x1b[2A\x1b[J> " + pair + "\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+        });
+        QCOMPARE(tracker->trackedRowCount(), 0);
+        QVERIFY(tracker->lastTrackedCommand().isEmpty());
+        QVERIFY(log2.contains(qs("branch_taken=rejected_empty")) && !log2.contains(qs("secret_live_widget_leak")));
+    }
+
+    // 1-line unwrapped leftward transient prompt + secret bare 133;C fails closed (zero tail leak).
+    tracker->resetSessionTracking();
+    term.feedVtBytes("\x1b[2J\x1b[H");
+    const QString leftLog = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007user@host:/very/long/dir$ \x1b]133;B\007 export API_KEY=supersecret_tail_leak"
+                         "\r\x1b[J>  export API_KEY=supersecret_tail_leak\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 0);
+    QVERIFY(tracker->lastTrackedCommand().isEmpty() && leftLog.contains(qs("branch_taken=rejected_empty")));
+
+    // Normal 2-line prompt (no collapse): 1-line command accepted; 2-line pasted command rejected as ControlChars.
+    tracker->resetSessionTracking();
+    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007git status\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+    QCOMPARE(tracker->trackedRowCount(), 1);
+    QCOMPARE(tracker->lastTrackedCommand(), qs("git status"));
+    tracker->resetSessionTracking();
+    term.feedVtBytes("\x1b[2J\x1b[H");
+    const QString norm2Log = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007echo line1\r\necho line2\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 0);
+    QVERIFY(norm2Log.contains(qs("branch_taken=rejected_control_or_size")));
+
     // PowerShell bare 133;C secret variable assignments fail closed in CommandFilter.
     for (const QByteArray &secretCmd : {QByteArray("$env:API_KEY = 'supersecret123'"),
                                         QByteArray("$env:TOKEN=secret"),

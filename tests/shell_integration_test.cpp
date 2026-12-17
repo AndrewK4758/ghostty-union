@@ -1,3 +1,4 @@
+#include "CommandTracker.h"
 #include "PaneHistory.h"
 #include "ShellIntegrationScripts.h"
 #include "ShellLauncher.h"
@@ -114,12 +115,72 @@ void ShellIntegrationTest::testLiveZshPromptOneHandoffSecretFilterAndOptOut() {
     QVERIFY(coordOut.contains("\x1b]133;C;cmdline_url=git%20commit%20-m%20%27a%3Bb%3Dc%20100%25%20caf%C3%A9%27\x07"));
     QVERIFY(coordOut.contains("\x1b]2;git commit -m 'a;b=c 100% caf") && coordOut.contains("\x1b[0 q") && coordOut.contains("|STATE=1|PS1=$ |HASOLD=0|"));
 
-    // Standalone Zsh (no Ghostty): PS1 receives 133;B and preexec emits 133;C;cmdline_url.
+    // Standalone Zsh (no Ghostty): PS1 receives leading 133;P;k=i and trailing 133;B, preexec emits cmdline_url.
     const QByteArray standaloneOut = runZsh(qs(
-        "source \"$1\"; PS1='$ '; _ghostty_union_osc133_precmd >/dev/null; "
+        "source \"$1\"; PS1='$ '; _ghostty_union_osc133_precmd >/dev/null; _ghostty_union_osc133_precmd >/dev/null; "
         "print -rn -- \"PS1=$PS1|\"; _ghostty_union_osc133_preexec 'cargo build --release'"));
-    QVERIFY(standaloneOut.contains("\x1b]133;B\x07") && standaloneOut.count("\x1b]133;C") == 1);
+    QCOMPARE(standaloneOut.count("\x1b]133;P;k=i\x07"), 1);
+    QCOMPARE(standaloneOut.count("\x1b]133;B\x07"), 1);
+    QCOMPARE(standaloneOut.count("\x1b]133;C"), 1);
     QVERIFY(standaloneOut.contains("\x1b]133;C;cmdline_url=cargo%20build%20--release\x07"));
+
+    // Live fallback Zsh & Bash wrapped-prompt redraw (Ctrl+L) must preserve row-1 anchoring with zero reanchor_applied.
+    const QByteArray zshScript = GhosttyUnionHistory::zshEnvWrapperScript();
+    const QByteArray bashScript = GhosttyUnionHistory::bashRcWrapperScript();
+    QVERIFY(zshScript.contains("133;P;k=i") && bashScript.contains("133;P;k=i") && !bashScript.contains("133;P;k=s"));
+
+    const QByteArray zshWrapPs1 = runZsh(qs(
+        "source \"$1\"; PS1=\"user@host:/$(printf 'p%.0s' {1..78})\\$ \"; "
+        "_ghostty_union_osc133_precmd >/dev/null; print -rn -- \"${(%)PS1}\""));
+    QVERIFY(zshWrapPs1.contains("\x1b]133;P;k=i\x07") && zshWrapPs1.contains("\x1b]133;B\x07"));
+    TerminalWidget term(dir.path(), nullptr, /*startShell=*/false);
+    const int cw = std::max(1, term.cellSize().width());
+    term.resize(term.activeViewportOffset().x() + term.activeRightPad() + 71 * cw, 360);
+    QCoreApplication::processEvents();
+    const QString zshRedrawLog = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007" + zshWrapPs1 + "x" "\x1b[2J\x1b[H" + zshWrapPs1 +
+                         "git status\r\n\x1b]133;C;cmdline_url=git%20status\007ok\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(term.commandTracker()->trackedRowCount(), 1);
+    QVERIFY(term.commandTracker()->trackedCommandAtViewportRow(1).has_value());
+    QVERIFY(!zshRedrawLog.contains(qs("workspace.capture.reanchor_applied")));
+
+    if (const QString bashExe = QStandardPaths::findExecutable(qs("bash")); !bashExe.isEmpty()) {
+        const QString bashRcPath = dir.filePath(qs("check.bashrc"));
+        QFile bf(bashRcPath);
+        QVERIFY(bf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(bf.write(bashScript), bashScript.size());
+        bf.close();
+        QProcess bproc;
+        QProcessEnvironment benv = QProcessEnvironment::systemEnvironment();
+        benv.insert(qs("HOME"), dir.path());
+        benv.insert(qs("GHOSTTY_RESOURCES_DIR"), dir.filePath(qs("no-ghostty")));
+        benv.remove(qs("GHOSTTY_UNION_NO_OSC133")); benv.remove(qs("BASH_ENV"));
+        bproc.setProcessEnvironment(benv);
+        bproc.start(bashExe, {qs("--norc"), qs("--noprofile"), qs("-c"),
+                              qs("unset _ghostty_executing; source \"$1\"; "
+                                 "if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then echo SKIP; exit 0; fi; "
+                                 "PS1=\"user@host:/$(printf 'p%.0s' {1..78})\\$ \"; "
+                                 "_ghostty_union_bash_osc133_prompt >/dev/null; _ghostty_union_bash_osc133_prompt >/dev/null; "
+                                 "p=\"${PS1@P}\"; printf '%s' \"${p//[$'\\001\\002']/}\""),
+                              qs("--"), bashRcPath});
+        QVERIFY(bproc.waitForFinished(5000));
+        const QByteArray bashWrapPs1 = bproc.readAllStandardOutput();
+        if (bashWrapPs1 != "SKIP") {
+            QCOMPARE(bashWrapPs1.count("\x1b]133;P;k=i\x07"), 1);
+            QCOMPARE(bashWrapPs1.count("\x1b]133;B\x07"), 1);
+            term.commandTracker()->resetSessionTracking();
+            term.feedVtBytes("\x1b[2J\x1b[H");
+            const QString bashRedrawLog = captureStderr([&]() {
+                term.feedVtBytes("\x1b]133;A\007" + bashWrapPs1 + "x" "\x1b[2J\x1b[H" + bashWrapPs1 +
+                                 "git status\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+            });
+            QCOMPARE(term.commandTracker()->trackedRowCount(), 1);
+            QVERIFY(term.commandTracker()->trackedCommandAtViewportRow(1).has_value());
+            QCOMPARE(term.commandTracker()->trackedCommandAtViewportRow(1)->normalizedCommand, qs("git status"));
+            QVERIFY(!bashRedrawLog.contains(qs("workspace.capture.reanchor_applied")));
+        }
+    }
 
     // Fail-closed emitter guards: leading space, LF, ESC, >4096B, AND inline secrets omit cmdline_url.
     const QByteArray guardOut = runZsh(qs(
