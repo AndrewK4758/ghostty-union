@@ -67,7 +67,6 @@ private:
 
     std::deque<TrackedEntry> m_trackedRows;
     GhosttyTrackedGridRef m_pendingInputRef = nullptr;
-    bool m_pendingInputWasWrapCont = false;
     bool m_seenInputStart = false;
     bool m_hasContinuationPrompt = false;
     bool m_outputActive = false;

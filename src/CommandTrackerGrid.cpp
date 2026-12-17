@@ -135,33 +135,6 @@ QString scrapeInputRow(GhosttyTerminal terminal,
     return rowText;
 }
 
-bool rowStartsWithSemanticPrompt(GhosttyTerminal terminal, uint32_t screenY) {
-    const GhosttyPoint pt{.tag = GHOSTTY_POINT_TAG_SCREEN,
-                          .value = {.coordinate = {.x = 0, .y = screenY}}};
-    GhosttyGridRef cellRef{};
-    if (ghostty_terminal_grid_ref(terminal, pt, &cellRef) != GHOSTTY_SUCCESS) {
-        return false;
-    }
-    GhosttyCell cell{};
-    if (ghostty_grid_ref_cell(&cellRef, &cell) != GHOSTTY_SUCCESS) {
-        return false;
-    }
-    GhosttyCellSemanticContent sem = GHOSTTY_CELL_SEMANTIC_OUTPUT;
-    return ghostty_cell_get(cell, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &sem) == GHOSTTY_SUCCESS &&
-           sem == GHOSTTY_CELL_SEMANTIC_PROMPT;
-}
-
-uint32_t walkUpWrapContinuations(GhosttyTerminal terminal, uint32_t screenY) {
-    uint32_t steps = 0;
-    while (screenY > 0 && steps < kMaxScrapedRows && isRowWrapContinuation(terminal, screenY)) {
-        --screenY;
-        ++steps;
-    }
-    return screenY;
-}
-
-} // namespace
-
 bool isRowWrapContinuation(GhosttyTerminal terminal, uint32_t screenY) {
     if (!terminal) {
         return false;
@@ -180,6 +153,44 @@ bool isRowWrapContinuation(GhosttyTerminal terminal, uint32_t screenY) {
     ghostty_row_get(grow, GHOSTTY_ROW_DATA_WRAP_CONTINUATION, &wrapCont);
     return wrapCont;
 }
+
+bool rowEndsWithSemanticInput(GhosttyTerminal terminal, uint32_t screenY, uint16_t cols) {
+    if (!terminal || cols == 0) {
+        return false;
+    }
+    for (int col = static_cast<int>(cols) - 1; col >= 0; --col) {
+        const GhosttyPoint pt{.tag = GHOSTTY_POINT_TAG_SCREEN,
+                              .value = {.coordinate = {.x = static_cast<uint16_t>(col), .y = screenY}}};
+        GhosttyGridRef cellRef{};
+        if (ghostty_terminal_grid_ref(terminal, pt, &cellRef) != GHOSTTY_SUCCESS) {
+            return false;
+        }
+        GhosttyCell cell{};
+        if (ghostty_grid_ref_cell(&cellRef, &cell) != GHOSTTY_SUCCESS) {
+            return false;
+        }
+        GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+        if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide) == GHOSTTY_SUCCESS &&
+            (wide == GHOSTTY_CELL_WIDE_SPACER_HEAD || wide == GHOSTTY_CELL_WIDE_SPACER_TAIL)) {
+            continue;
+        }
+        GhosttyCellSemanticContent sem = GHOSTTY_CELL_SEMANTIC_OUTPUT;
+        return ghostty_cell_get(cell, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &sem) == GHOSTTY_SUCCESS &&
+               sem == GHOSTTY_CELL_SEMANTIC_INPUT;
+    }
+    return false;
+}
+
+uint32_t walkUpWrapContinuations(GhosttyTerminal terminal, uint32_t screenY) {
+    uint32_t steps = 0;
+    while (screenY > 0 && steps < kMaxScrapedRows && isRowWrapContinuation(terminal, screenY)) {
+        --screenY;
+        ++steps;
+    }
+    return screenY;
+}
+
+} // namespace
 
 bool isScreenRowBlank(GhosttyTerminal terminal, uint32_t screenY, uint16_t cols) {
     if (!terminal || cols == 0) {
@@ -214,8 +225,7 @@ bool isScreenRowBlank(GhosttyTerminal terminal, uint32_t screenY, uint16_t cols)
 }
 
 AnchorResolution resolveAnchorForOutputStart(GhosttyTerminal terminal,
-                                             GhosttyTrackedGridRef pendingRef,
-                                             bool pendingWasWrapCont) {
+                                             GhosttyTrackedGridRef pendingRef) {
     AnchorResolution res;
     uint16_t cols = 0;
     uint16_t curX = 0;
@@ -236,11 +246,9 @@ AnchorResolution resolveAnchorForOutputStart(GhosttyTerminal terminal,
         const bool collapsedSingleRow =
             (startCoord.y == endCoord.y && curX == 0 && endCoord.y > 0 &&
              isScreenRowBlank(terminal, endCoord.y, cols));
-        const bool isStartWrapCont = isRowWrapContinuation(terminal, startCoord.y);
-        const uint32_t topStartWrapY =
-            isStartWrapCont ? walkUpWrapContinuations(terminal, startCoord.y) : startCoord.y;
         const bool collapsedWrapCont =
-            !pendingWasWrapCont && isStartWrapCont && !rowStartsWithSemanticPrompt(terminal, topStartWrapY);
+            isRowWrapContinuation(terminal, startCoord.y) && startCoord.y > 0 &&
+            rowEndsWithSemanticInput(terminal, startCoord.y - 1, cols);
         if (collapsedMultiRow || collapsedSingleRow || collapsedWrapCont) {
             uint32_t collapsedY = (curX == 0 && endCoord.y > 0) ? (endCoord.y - 1) : endCoord.y;
             collapsedY = walkUpWrapContinuations(terminal, collapsedY);
