@@ -1,0 +1,273 @@
+#include "CommandTrackerGrid.h"
+
+#include "CommandFilter.h"
+
+#include <algorithm>
+#include <vector>
+
+namespace GhosttyUnionWorkspace {
+
+namespace {
+
+constexpr uint32_t kMaxScrapedRows = 32;
+
+bool appendCellGraphemes(const GhosttyGridRef &ref, QString &out) {
+    uint32_t stackBuf[8]{};
+    size_t count = 0;
+    GhosttyResult res = ghostty_grid_ref_graphemes(&ref, stackBuf, 8, &count);
+    if (res == GHOSTTY_SUCCESS && count > 0) {
+        for (size_t i = 0; i < count; ++i) {
+            out.append(QString::fromUcs4(reinterpret_cast<const char32_t *>(&stackBuf[i]), 1));
+        }
+        return true;
+    }
+    if (res == GHOSTTY_OUT_OF_SPACE && count > 0 && count <= 64) {
+        std::vector<uint32_t> heapBuf(count);
+        if (ghostty_grid_ref_graphemes(&ref, heapBuf.data(), heapBuf.size(), &count) == GHOSTTY_SUCCESS) {
+            for (size_t i = 0; i < count; ++i) {
+                out.append(QString::fromUcs4(reinterpret_cast<const char32_t *>(&heapBuf[i]), 1));
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool resolveCursorScreenState(GhosttyTerminal terminal,
+                              uint16_t &colsOut,
+                              uint16_t &curXOut,
+                              GhosttyPointCoordinate &endCoordOut) {
+    uint16_t curY = 0;
+    if (!terminal ||
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLS, &colsOut) != GHOSTTY_SUCCESS ||
+        colsOut == 0 ||
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X, &curXOut) != GHOSTTY_SUCCESS ||
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &curY) != GHOSTTY_SUCCESS) {
+        return false;
+    }
+
+    const GhosttyPoint curActive{.tag = GHOSTTY_POINT_TAG_ACTIVE,
+                                 .value = {.coordinate = {.x = curXOut, .y = curY}}};
+    GhosttyGridRef curRef{};
+    endCoordOut = GhosttyPointCoordinate{curXOut, curY};
+    if (ghostty_terminal_grid_ref(terminal, curActive, &curRef) == GHOSTTY_SUCCESS) {
+        ghostty_terminal_point_from_grid_ref(terminal, &curRef, GHOSTTY_POINT_TAG_SCREEN, &endCoordOut);
+    }
+    return true;
+}
+
+QString scrapeInputRow(GhosttyTerminal terminal,
+                       uint32_t screenY,
+                       uint16_t startCol,
+                       uint16_t cols,
+                       bool &outFoundInput,
+                       bool &outRowWrapped,
+                       bool &outIsContinuation) {
+    outFoundInput = false;
+    outRowWrapped = false;
+    outIsContinuation = false;
+
+    const GhosttyPoint rowPt{.tag = GHOSTTY_POINT_TAG_SCREEN,
+                             .value = {.coordinate = {.x = 0, .y = screenY}}};
+    GhosttyGridRef rowRef{};
+    if (ghostty_terminal_grid_ref(terminal, rowPt, &rowRef) != GHOSTTY_SUCCESS) {
+        return {};
+    }
+    GhosttyRow grow{};
+    if (ghostty_grid_ref_row(&rowRef, &grow) == GHOSTTY_SUCCESS) {
+        bool wrap = false;
+        bool wrapCont = false;
+        GhosttyRowSemanticPrompt promptKind = GHOSTTY_ROW_SEMANTIC_NONE;
+        ghostty_row_get(grow, GHOSTTY_ROW_DATA_WRAP, &wrap);
+        ghostty_row_get(grow, GHOSTTY_ROW_DATA_WRAP_CONTINUATION, &wrapCont);
+        ghostty_row_get(grow, GHOSTTY_ROW_DATA_SEMANTIC_PROMPT, &promptKind);
+        outRowWrapped = wrap;
+        outIsContinuation = wrapCont || (promptKind == GHOSTTY_ROW_SEMANTIC_PROMPT_CONTINUATION);
+    }
+
+    QString rowText;
+    for (uint16_t col = startCol; col < cols; ++col) {
+        const GhosttyPoint pt{.tag = GHOSTTY_POINT_TAG_SCREEN,
+                              .value = {.coordinate = {.x = col, .y = screenY}}};
+        GhosttyGridRef cellRef{};
+        if (ghostty_terminal_grid_ref(terminal, pt, &cellRef) != GHOSTTY_SUCCESS) {
+            break;
+        }
+        GhosttyCell cell{};
+        if (ghostty_grid_ref_cell(&cellRef, &cell) != GHOSTTY_SUCCESS) {
+            continue;
+        }
+        GhosttyCellSemanticContent sem = GHOSTTY_CELL_SEMANTIC_OUTPUT;
+        if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &sem) != GHOSTTY_SUCCESS ||
+            sem != GHOSTTY_CELL_SEMANTIC_INPUT) {
+            continue;
+        }
+        GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+        if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide) == GHOSTTY_SUCCESS &&
+            (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD)) {
+            continue;
+        }
+
+        outFoundInput = true;
+        bool hasText = false;
+        ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_TEXT, &hasText);
+        if (hasText) {
+            if (!appendCellGraphemes(cellRef, rowText)) {
+                uint32_t cp = 0;
+                if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CODEPOINT, &cp) == GHOSTTY_SUCCESS &&
+                    cp != 0) {
+                    rowText.append(QString::fromUcs4(reinterpret_cast<const char32_t *>(&cp), 1));
+                }
+            }
+        } else {
+            rowText.append(QLatin1Char(' '));
+        }
+
+        if (rowText.size() > kMaxCapturedCommandBytes) {
+            break;
+        }
+    }
+    if (!outRowWrapped) {
+        while (rowText.endsWith(QLatin1Char(' '))) {
+            rowText.chop(1);
+        }
+    }
+    return rowText;
+}
+
+} // namespace
+
+bool isScreenRowBlank(GhosttyTerminal terminal, uint32_t screenY, uint16_t cols) {
+    if (!terminal || cols == 0) {
+        return false;
+    }
+    for (uint16_t col = 0; col < cols; ++col) {
+        const GhosttyPoint pt{.tag = GHOSTTY_POINT_TAG_SCREEN,
+                              .value = {.coordinate = {.x = col, .y = screenY}}};
+        GhosttyGridRef cellRef{};
+        if (ghostty_terminal_grid_ref(terminal, pt, &cellRef) != GHOSTTY_SUCCESS) {
+            return false;
+        }
+        GhosttyCell cell{};
+        if (ghostty_grid_ref_cell(&cellRef, &cell) != GHOSTTY_SUCCESS) {
+            continue;
+        }
+        bool hasText = false;
+        ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_TEXT, &hasText);
+        if (!hasText) {
+            continue;
+        }
+        uint32_t cp = 0;
+        if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CODEPOINT, &cp) == GHOSTTY_SUCCESS) {
+            if (cp != 0 && cp != 0x20U) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+AnchorResolution resolveAnchorForOutputStart(GhosttyTerminal terminal,
+                                             GhosttyTrackedGridRef pendingRef) {
+    AnchorResolution res;
+    uint16_t cols = 0;
+    uint16_t curX = 0;
+    GhosttyPointCoordinate endCoord{0, 0};
+    if (!resolveCursorScreenState(terminal, cols, curX, endCoord)) {
+        return res;
+    }
+    res.cursorEndY = endCoord.y;
+
+    GhosttyPointCoordinate startCoord{0, endCoord.y};
+    const bool hasPending =
+        pendingRef &&
+        ghostty_tracked_grid_ref_point(pendingRef, GHOSTTY_POINT_TAG_SCREEN, &startCoord) == GHOSTTY_SUCCESS;
+    res.pendingStartY = startCoord.y;
+
+    if (hasPending) {
+        const bool collapsedMultiRow = (startCoord.y > endCoord.y);
+        const bool collapsedSingleRow =
+            (startCoord.y == endCoord.y && curX == 0 && endCoord.y > 0 &&
+             isScreenRowBlank(terminal, endCoord.y, cols));
+        if (collapsedMultiRow || collapsedSingleRow) {
+            const uint32_t collapsedY = (curX == 0 && endCoord.y > 0) ? (endCoord.y - 1) : endCoord.y;
+            res.anchorCoord = GhosttyPointCoordinate{0, collapsedY};
+            res.collapsedUpward = true;
+            return res;
+        }
+        res.anchorCoord = startCoord;
+        return res;
+    }
+
+    const uint32_t fallbackY =
+        (curX == 0 && endCoord.y > 0 && isScreenRowBlank(terminal, endCoord.y, cols))
+            ? (endCoord.y - 1)
+            : endCoord.y;
+    res.anchorCoord = GhosttyPointCoordinate{0, fallbackY};
+    return res;
+}
+
+QString scrapeSemanticInputCluster(GhosttyTerminal terminal,
+                                   GhosttyTrackedGridRef pendingRef,
+                                   const AnchorResolution &resolution,
+                                   GhosttyPointCoordinate &anchorOut) {
+    uint16_t cols = 0;
+    uint16_t curX = 0;
+    GhosttyPointCoordinate endCoord{0, 0};
+    if (!resolveCursorScreenState(terminal, cols, curX, endCoord)) {
+        return {};
+    }
+
+    GhosttyPointCoordinate startCoord = resolution.anchorCoord;
+    bool useStartCol = false;
+    if (!resolution.collapsedUpward && pendingRef &&
+        ghostty_tracked_grid_ref_point(pendingRef, GHOSTTY_POINT_TAG_SCREEN, &startCoord) ==
+            GHOSTTY_SUCCESS) {
+        useStartCol = true;
+    }
+
+    anchorOut = startCoord;
+
+    auto scrapeRange = [&](GhosttyPointCoordinate start, uint32_t limitY, bool honorStartX) -> QString {
+        QString combined;
+        const uint32_t maxY = std::min<uint32_t>(limitY, start.y + kMaxScrapedRows);
+        bool prevWrapped = false;
+        for (uint32_t y = start.y; y <= maxY; ++y) {
+            const uint16_t col0 = (y == start.y && honorStartX) ? start.x : 0;
+            bool foundInput = false;
+            bool wrapped = false;
+            bool isCont = false;
+            const QString rowText = scrapeInputRow(terminal, y, col0, cols, foundInput, wrapped, isCont);
+            if (y > start.y && !prevWrapped && !isCont && !foundInput) {
+                break;
+            }
+            if (foundInput) {
+                if (y > start.y && !prevWrapped && !combined.isEmpty() && !rowText.isEmpty()) {
+                    combined.append(QLatin1Char(' '));
+                }
+                combined.append(rowText);
+            }
+            prevWrapped = wrapped;
+            if (combined.size() > kMaxCapturedCommandBytes) {
+                break;
+            }
+        }
+        return combined;
+    };
+
+    const uint32_t limitY = std::max(startCoord.y, endCoord.y);
+    QString raw = scrapeRange(startCoord, limitY, useStartCol);
+    if (!useStartCol && !resolution.collapsedUpward && raw.isEmpty() && curX == 0 && endCoord.y > 0 &&
+        startCoord.y == endCoord.y) {
+        const GhosttyPointCoordinate prevRow{0, endCoord.y - 1};
+        raw = scrapeRange(prevRow, prevRow.y, false);
+        if (!raw.isEmpty()) {
+            anchorOut = prevRow;
+        }
+    }
+    return raw;
+}
+
+} // namespace GhosttyUnionWorkspace

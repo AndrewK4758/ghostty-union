@@ -60,6 +60,8 @@ const char *captureRejectReasonToken(CaptureRejectReason reason) {
         return "rejected_control_or_size";
     case CaptureRejectReason::SensitivePattern:
         return "rejected_sensitive";
+    case CaptureRejectReason::DuplicateOutputStart:
+        return "rejected_duplicate";
     }
     return "rejected_empty";
 }
@@ -89,6 +91,24 @@ CommandValidationResult validateSavedCommandInput(const QString &rawInput) {
                     .arg(kMaxCommandLength)};
     }
     return {true, normalized, {}};
+}
+
+CommandValidationResult validateSelectionForQuickSave(const QString &rawSelection,
+                                                      bool *rejectedSensitiveOut) {
+    if (rejectedSensitiveOut) {
+        *rejectedSensitiveOut = false;
+    }
+    const CommandValidationResult base = validateSavedCommandInput(rawSelection);
+    if (!base.valid) {
+        return base;
+    }
+    if (isSensitiveCommand(base.normalized)) {
+        if (rejectedSensitiveOut) {
+            *rejectedSensitiveOut = true;
+        }
+        return {false, {}, QStringLiteral("Selection contains sensitive credentials.")};
+    }
+    return base;
 }
 
 bool isSensitiveCommand(const QString &normalizedCommand) {

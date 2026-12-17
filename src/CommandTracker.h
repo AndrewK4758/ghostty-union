@@ -55,6 +55,7 @@ public:
     [[nodiscard]] int repeatCountFor(const QString &normalizedCommand) const {
         return m_repeatCounts.value(normalizedCommand, 0);
     }
+    [[nodiscard]] QString lastTrackedCommand() const { return m_lastTrackedCommand; }
 
 private:
     struct TrackedEntry {
@@ -68,6 +69,8 @@ private:
     GhosttyTrackedGridRef m_pendingInputRef = nullptr;
     bool m_seenInputStart = false;
     bool m_hasContinuationPrompt = false;
+    bool m_outputActive = false;
+    QString m_lastTrackedCommand;
     QHash<QString, int> m_repeatCounts;
     std::deque<QString> m_repeatOrder;
     QSet<QString> m_dismissedCommands;
