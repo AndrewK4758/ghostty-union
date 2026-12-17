@@ -256,7 +256,7 @@ if ($__gu_h) {
         if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) {
             Set-PSReadLineOption -HistorySavePath $__gu_h -HistorySaveStyle SaveIncrementally
         }
-    } catch {}
+    } catch { $null = $_ }
 }
 Remove-Variable __gu_h -ErrorAction SilentlyContinue
 )ps");
@@ -285,7 +285,7 @@ Remove-Variable __gu_h -ErrorAction SilentlyContinue
     }
     try {
         if (-not (Get-Module PSReadLine)) { Import-Module PSReadLine -ErrorAction SilentlyContinue }
-    } catch {}
+    } catch { $null = $_ }
     if ($function:PSConsoleHostReadLine) {
         $global:__gu_orig_readline = $function:PSConsoleHostReadLine
         function global:PSConsoleHostReadLine {
