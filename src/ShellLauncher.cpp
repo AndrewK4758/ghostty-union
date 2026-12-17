@@ -26,11 +26,27 @@ bool isPosixGuestLikePath(const QString &path) {
 
 bool hasConflictingPowerShellHistoryArgs(const QStringList &args) {
     for (const QString &arg : args) {
-        const QString lower = arg.trimmed().toLower();
-        if (lower == QLatin1String("-command") || lower == QLatin1String("-c") ||
-            lower == QLatin1String("-file") || lower == QLatin1String("-f") ||
-            lower == QLatin1String("-encodedcommand") || lower == QLatin1String("-e") ||
-            lower == QLatin1String("-ec")) {
+        const QString trimmed = arg.trimmed();
+        if (trimmed.size() < 2 ||
+            (trimmed.at(0) != QLatin1Char('-') && trimmed.at(0) != QLatin1Char('/'))) {
+            continue;
+        }
+        const qsizetype colonIdx = trimmed.indexOf(QLatin1Char(':'), 1);
+        const QString flag =
+            (colonIdx > 1 ? trimmed.mid(1, colonIdx - 1) : trimmed.mid(1)).toLower();
+        if (flag.isEmpty()) {
+            continue;
+        }
+        const bool isCmd = (flag == QLatin1String("cmd")) ||
+                           QLatin1String("command").startsWith(flag);
+        const bool isCmdWithArgs = (flag == QLatin1String("cwa")) ||
+                                   (flag.size() >= 8 && QLatin1String("commandwithargs").startsWith(flag));
+        const bool isFile = QLatin1String("file").startsWith(flag);
+        const bool isEncoded = (flag == QLatin1String("e") || flag == QLatin1String("ec")) ||
+                               (flag.size() >= 2 && QLatin1String("encodedcommand").startsWith(flag));
+        const bool isNonInteractive =
+            flag.size() >= 4 && QLatin1String("noninteractive").startsWith(flag);
+        if (isCmd || isCmdWithArgs || isFile || isEncoded || isNonInteractive) {
             return true;
         }
     }
