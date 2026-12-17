@@ -7,6 +7,7 @@
 #include "KeyMap.h"
 #include "PaneHistory.h"
 #include "SessionState.h"
+#include "ShellIntegrationScripts.h"
 #include "Theme.h"
 
 #include <QAction>
@@ -1710,6 +1711,22 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExi
     launchReq.enablePaneHistory = true;
     launchReq.paneHistoryPath = GhosttyUnionHistory::historyFilePath(m_paneId);
 
+    const Qt::CaseSensitivity envCase =
+        (launchReq.targetOs == GhosttyUnionShell::TargetOs::Windows) ? Qt::CaseInsensitive : Qt::CaseSensitive;
+    QString osc133OptOut;
+    bool hasProfileOsc133 = false;
+    for (auto it = m_shellProfile.env.constBegin(); it != m_shellProfile.env.constEnd(); ++it) {
+        if (it.key().compare(QLatin1String("GHOSTTY_UNION_NO_OSC133"), envCase) == 0) {
+            osc133OptOut = it.value().trimmed();
+            hasProfileOsc133 = true;
+            break;
+        }
+    }
+    if (!hasProfileOsc133) {
+        osc133OptOut = qEnvironmentVariable("GHOSTTY_UNION_NO_OSC133").trimmed();
+    }
+    launchReq.disableOsc133Integration = (osc133OptOut == QLatin1String("1"));
+
 #ifndef Q_OS_WIN
     const auto tiDetect = GhosttyUnionVtConfig::detectGhosttyTerminfo();
     launchReq.hasGhosttyTerminfo = tiDetect.hasGhostty;
@@ -1717,12 +1734,10 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExi
     if (m_config) {
         launchReq.terminfoOverride = m_config->terminal.terminfo;
     }
-    launchReq.hasGhosttyResources = QFileInfo(QStringLiteral("/usr/share/ghostty")).isDir();
-    const QString osc133OptOut =
-        m_shellProfile.env.contains(QStringLiteral("GHOSTTY_UNION_NO_OSC133"))
-            ? m_shellProfile.env.value(QStringLiteral("GHOSTTY_UNION_NO_OSC133")).trimmed()
-            : qEnvironmentVariable("GHOSTTY_UNION_NO_OSC133").trimmed();
-    launchReq.disableOsc133Integration = (osc133OptOut == QLatin1String("1"));
+    const auto ghosttyRes = GhosttyUnionHistory::detectGhosttyResources();
+    launchReq.hasGhosttyResources = ghosttyRes.found;
+    launchReq.ghosttyResourcesDir = ghosttyRes.resourcesDir;
+    launchReq.ghosttyBinDir = ghosttyRes.binDir;
     if (m_shellProfile.kind == GhosttyUnionShell::ShellKind::PosixZsh) {
         launchReq.zshWrapperDir = GhosttyUnionHistory::ensureZshWrapperDir();
         launchReq.ghosttyZshEnvPath = GhosttyUnionHistory::detectGhosttyZshEnvPath();
@@ -1760,8 +1775,11 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExi
         }
     } else {
         m_historyFileCreated = false;
-        if (!plan.diagnosticMessage.isEmpty()) {
-            QTextStream(stderr) << "ghostty-union: " << plan.diagnosticMessage << "\n";
+    }
+    if (!plan.diagnosticMessage.isEmpty()) {
+        const QStringList diagLines = plan.diagnosticMessage.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        for (const QString &diagLine : diagLines) {
+            QTextStream(stderr) << "ghostty-union: " << diagLine << "\n";
         }
     }
 
