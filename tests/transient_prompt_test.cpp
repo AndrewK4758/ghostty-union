@@ -166,6 +166,49 @@ void TransientPromptTest::testSoftWrappedTransientPromptAnchorsFirstVisibleRow()
     QCOMPARE(r0ThreeLine->normalizedCommand, QString::fromLatin1(longCmd));
     QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value());
     QVERIFY(!tracker->trackedCommandAtViewportRow(2).has_value());
+
+    // Normal non-transient soft-wrapped single-line prompt (90-char prompt on 71-col pane) must NOT be
+    // treated as a transient collapse: bare 133;C captures on row 1, cmdline_url anchors on row 1, zero reanchor_applied.
+    const QByteArray deepPrompt = "user@host:/" + QByteArray(78, 'p') + "$ ";
+    tracker->clearTrackedRows();
+    term.feedVtBytes("\x1b[2J\x1b[H");
+    const QString bareWrapLog = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007" + deepPrompt + "\x1b]133;B\007git status\r\n"
+                         "\x1b]133;C\007clean\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 1);
+    const auto bareWrapRow1 = tracker->trackedCommandAtViewportRow(1);
+    QVERIFY(bareWrapRow1.has_value());
+    QCOMPARE(bareWrapRow1->normalizedCommand, qs("git status"));
+    QVERIFY(!tracker->trackedCommandAtViewportRow(0).has_value());
+    QVERIFY(!bareWrapLog.contains(qs("workspace.capture.reanchor_applied")));
+
+    tracker->clearTrackedRows();
+    term.feedVtBytes("\x1b[2J\x1b[H");
+    const QString urlWrapLog = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007" + deepPrompt + "\x1b]133;B\007git status\r\n"
+                         "\x1b]133;C;cmdline_url=git%20status\007clean\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 1);
+    const auto urlWrapRow1 = tracker->trackedCommandAtViewportRow(1);
+    QVERIFY(urlWrapRow1.has_value());
+    QCOMPARE(urlWrapRow1->normalizedCommand, qs("git status"));
+    QVERIFY(!tracker->trackedCommandAtViewportRow(0).has_value());
+    QVERIFY(!urlWrapLog.contains(qs("workspace.capture.reanchor_applied")));
+
+    // Mid-prompt narrow resize causing a normal prompt to reflow onto a wrap-continuation row before bare 133;C.
+    tracker->clearTrackedRows();
+    term.resize(padX + term.activeRightPad() + 100 * cw, 360);
+    QCoreApplication::processEvents();
+    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007" + deepPrompt + "\x1b]133;B\007git diff");
+    term.resize(padX + term.activeRightPad() + 60 * cw, 360);
+    QCoreApplication::processEvents();
+    const QString reflowLog = captureStderr([&]() {
+        term.feedVtBytes("\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 1);
+    QCOMPARE(tracker->lastTrackedCommand(), qs("git diff"));
+    QVERIFY(!reflowLog.contains(qs("workspace.capture.reanchor_applied")));
 }
 
 void TransientPromptTest::testUnwrappedMultilineBareOsc133AndPowerShellSecretRejection() {

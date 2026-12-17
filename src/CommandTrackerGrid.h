@@ -16,8 +16,10 @@ struct AnchorResolution {
 };
 
 [[nodiscard]] bool isScreenRowBlank(GhosttyTerminal terminal, uint32_t screenY, uint16_t cols);
+[[nodiscard]] bool isRowWrapContinuation(GhosttyTerminal terminal, uint32_t screenY);
 [[nodiscard]] AnchorResolution resolveAnchorForOutputStart(GhosttyTerminal terminal,
-                                                           GhosttyTrackedGridRef pendingRef);
+                                                           GhosttyTrackedGridRef pendingRef,
+                                                           bool pendingWasWrapCont = false);
 [[nodiscard]] QString scrapeSemanticInputCluster(GhosttyTerminal terminal,
                                                  GhosttyTrackedGridRef pendingRef,
                                                  const AnchorResolution &resolution,
