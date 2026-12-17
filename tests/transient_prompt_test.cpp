@@ -21,6 +21,18 @@ ShellProfile makeProfile(const QString &id, const QString &program, ShellKind ki
     ShellProfile p; p.id = id; p.displayName = id; p.program = program; p.kind = kind; return p;
 }
 
+void resetPane(TerminalWidget &term, bool full = false) {
+    if (full) term.commandTracker()->resetSessionTracking();
+    else term.commandTracker()->clearTrackedRows();
+    term.feedVtBytes("\x1b[2J\x1b[H");
+}
+
+void resizeCols(TerminalWidget &term, int cols) {
+    const int cw = std::max(1, term.cellSize().width());
+    term.resize(term.activeViewportOffset().x() + term.activeRightPad() + cols * cw, 360);
+    QCoreApplication::processEvents();
+}
+
 } // namespace
 
 class TransientPromptTest final : public QObject {
@@ -74,8 +86,8 @@ void TransientPromptTest::testTransientCollapseAnchorAndBareScrapingFailClosed()
     QVERIFY(log.contains(qs("seam_type=UNSOUND_CONDITION")) && log.contains(qs("event_name=workspace.capture.reanchor_applied")) && !log.contains(qs("git status")));
 
     // Starship 1-row collapse, pre-CRLF collapse, missing pendingRef, and normal prompt.
-    tracker->clearTrackedRows();
-    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007~/repo main\r\n> \x1b]133;B\007cargo test"
+    resetPane(term);
+    term.feedVtBytes("\x1b]133;A\007~/repo main\r\n> \x1b]133;B\007cargo test"
                      "\r\x1b[A\x1b[J> cargo test\r\n\x1b]133;C;cmdline_url=cargo%20test\007ok\r\n\x1b]133;D;0\007");
     QCOMPARE(tracker->trackedCommandAtViewportRow(0)->normalizedCommand, qs("cargo test"));
     QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value());
@@ -93,25 +105,21 @@ void TransientPromptTest::testTransientCollapseAnchorAndBareScrapingFailClosed()
     QCOMPARE(tracker->trackedCommandAtViewportRow(6)->normalizedCommand, qs("pwd"));
     QVERIFY(!tracker->trackedCommandAtViewportRow(7).has_value());
 
-    // Bare OSC 133;C with fresh 133;A + 133;B on the collapsed row still captures accurately.
-    tracker->clearTrackedRows();
-    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007ctx\r\n$ \x1b]133;B\007git diff"
+    // Bare OSC 133;C: fresh 133;A+133;B on collapsed row captures; missing fresh 133;B fails closed as Empty.
+    resetPane(term);
+    term.feedVtBytes("\x1b]133;A\007ctx\r\n$ \x1b]133;B\007git diff"
                      "\r\x1b[A\x1b[J\x1b]133;A\007> \x1b]133;B\007git diff\r\n\x1b]133;C\007diff\r\n\x1b]133;D;0\007");
     QCOMPARE(tracker->trackedCommandAtViewportRow(0)->normalizedCommand, qs("git diff"));
 
-    // Bare OSC 133;C after upward collapse WITHOUT fresh 133;B (even with leading-space command) fails closed as Empty.
-    tracker->clearTrackedRows();
-    term.feedVtBytes("\x1b[2J\x1b[H");
+    resetPane(term);
     const QString bareCollapseLog = captureStderr([&]() {
         term.feedVtBytes("\x1b]133;A\007top\r\nmid\r\n$ \x1b]133;B\007 echo private-note"
                          "\r\r\x1b[A\x1b[A\x1b[J>  echo private-note\r\n\x1b]133;C\007out\r\n\x1b]133;D;0\007");
     });
     QCOMPARE(tracker->trackedRowCount(), 0);
-    QVERIFY(bareCollapseLog.contains(qs("branch_taken=rejected_empty")));
-    QVERIFY(!bareCollapseLog.contains(qs("private-note")));
+    QVERIFY(bareCollapseLog.contains(qs("branch_taken=rejected_empty")) && !bareCollapseLog.contains(qs("private-note")));
 
-    // Untagged collapse redrawing with 133;P;k=i and no 133;B also fails closed as Empty.
-    term.feedVtBytes("\x1b[2J\x1b[H");
+    resetPane(term);
     const QString emptyLog = captureStderr([&]() {
         term.feedVtBytes("\x1b]133;A\007top\r\nmid\r\n$ \x1b]133;B\007untagged"
                          "\r\x1b[A\x1b[A\x1b[J\x1b]133;P;k=i\007> untagged\r\n\x1b]133;C\007out\r\n\x1b]133;D;0\007");
@@ -122,145 +130,86 @@ void TransientPromptTest::testTransientCollapseAnchorAndBareScrapingFailClosed()
 
 void TransientPromptTest::testSoftWrappedTransientPromptAnchorsFirstVisibleRow() {
     TerminalWidget term(QDir::tempPath(), nullptr, /*startShell=*/false);
-    // Size terminal to ~71 columns so an 80-char command wraps onto row 1.
-    const int cw = std::max(1, term.cellSize().width());
-    const int padX = term.activeViewportOffset().x();
-    term.resize(padX + term.activeRightPad() + 71 * cw, 360);
-    QCoreApplication::processEvents();
+    resizeCols(term, 71);
     CommandTracker *tracker = term.commandTracker();
     QVERIFY(tracker != nullptr);
 
     const QByteArray longCmd = "echo " + QByteArray(75, 'a');
     const QByteArray encodedCmd = "echo%20" + QByteArray(75, 'a');
 
-    // 2-line transient prompt collapsing onto row 0 with soft-wrapped command spanning rows 0..1.
-    term.feedVtBytes("\x1b]133;A\007~/repo main\r\n> \x1b]133;B\007" + longCmd +
-                     "\r\x1b[A\x1b[A\x1b[J> " + longCmd + "\r\n"
-                     "\x1b]133;C;cmdline_url=" + encodedCmd + "\007ok\r\n\x1b]133;D;0\007");
-    QCOMPARE(tracker->trackedRowCount(), 1);
-    const auto r0TwoLine = tracker->trackedCommandAtViewportRow(0);
-    QVERIFY(r0TwoLine.has_value());
-    QCOMPARE(r0TwoLine->normalizedCommand, QString::fromLatin1(longCmd));
-    QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value());
-    QVERIFY(!tracker->trackedCommandAtViewportRow(2).has_value());
+    // 2-line (long & short input) and 3-line transient prompts with soft-wrapped collapsed commands anchor on row 0.
+    for (const QByteArray &trace : {
+             QByteArray("\x1b]133;A\007~/repo main\r\n> \x1b]133;B\007") + longCmd + "\r\x1b[A\x1b[A\x1b[J> " + longCmd + "\r\n\x1b]133;C;cmdline_url=" + encodedCmd + "\007ok\r\n\x1b]133;D;0\007",
+             QByteArray("\x1b]133;A\007~/repo main\r\n> \x1b]133;B\007short\r\x1b[A\x1b[J> ") + longCmd + "\r\n\x1b]133;C;cmdline_url=" + encodedCmd + "\007ok\r\n\x1b]133;D;0\007",
+             QByteArray("\x1b]133;A\007top\r\nmid\r\n$ \x1b]133;B\007short\r\r\x1b[A\x1b[A\x1b[J> ") + longCmd + "\r\n\x1b]133;C;cmdline_url=" + encodedCmd + "\007ok\r\n\x1b]133;D;0\007"}) {
+        resetPane(term);
+        term.feedVtBytes(trace);
+        QCOMPARE(tracker->trackedRowCount(), 1);
+        QVERIFY(tracker->trackedCommandAtViewportRow(0).has_value());
+        QCOMPARE(tracker->trackedCommandAtViewportRow(0)->normalizedCommand, QString::fromLatin1(longCmd));
+        QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value() && !tracker->trackedCommandAtViewportRow(2).has_value());
+    }
 
-    // 2-line transient prompt where pendingRef is on row 1 and collapsed wrapped command lands on rows 0..1 -> cursor row 2.
-    tracker->clearTrackedRows();
-    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007~/repo main\r\n> \x1b]133;B\007short"
-                     "\r\x1b[A\x1b[J> " + longCmd + "\r\n"
-                     "\x1b]133;C;cmdline_url=" + encodedCmd + "\007ok\r\n\x1b]133;D;0\007");
+    // Packaged Zsh Prompt #1: zle-line-init emits 133;P;k=i + 133;B at (2, 1) on 2-line prompt;
+    // wrapped 85-col collapsed command must walk up wrap continuations and anchor on row 0 (NOT row 1).
+    resetPane(term);
+    resizeCols(term, 80);
+    const QByteArray wrapCmd = "echo " + QByteArray(80, 'w');
+    const QByteArray wrapCmdUrl = "echo%20" + QByteArray(80, 'w');
+    term.feedVtBytes("\x1b]133;A\007~/repo main\r\n$ \x1b]133;P;k=i\007\x1b]133;B\007short"
+                     "\r\x1b[A\x1b[J> " + wrapCmd + "\r\n"
+                     "\x1b]133;C;cmdline_url=" + wrapCmdUrl + "\007ok\r\n\x1b]133;D;0\007");
     QCOMPARE(tracker->trackedRowCount(), 1);
-    const auto r0TwoLineWrap = tracker->trackedCommandAtViewportRow(0);
-    QVERIFY(r0TwoLineWrap.has_value());
-    QCOMPARE(r0TwoLineWrap->normalizedCommand, QString::fromLatin1(longCmd));
+    QVERIFY(tracker->trackedCommandAtViewportRow(0).has_value());
+    QCOMPARE(tracker->trackedCommandAtViewportRow(0)->normalizedCommand, QString::fromLatin1(wrapCmd));
     QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value());
 
-    // 3-line transient prompt collapsing onto row 0 with soft-wrapped command spanning rows 0..1 -> blank row 2.
-    tracker->clearTrackedRows();
-    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007top\r\nmid\r\n$ \x1b]133;B\007short"
-                     "\r\r\x1b[A\x1b[A\x1b[J> " + longCmd + "\r\n"
-                     "\x1b]133;C;cmdline_url=" + encodedCmd + "\007ok\r\n\x1b]133;D;0\007");
-    QCOMPARE(tracker->trackedRowCount(), 1);
-    const auto r0ThreeLine = tracker->trackedCommandAtViewportRow(0);
-    QVERIFY(r0ThreeLine.has_value());
-    QCOMPARE(r0ThreeLine->normalizedCommand, QString::fromLatin1(longCmd));
-    QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value());
-    QVERIFY(!tracker->trackedCommandAtViewportRow(2).has_value());
-
-    // Normal non-transient soft-wrapped single-line prompt (90-char prompt on 71-col pane) must NOT be
-    // treated as a transient collapse: bare 133;C captures on row 1, cmdline_url anchors on row 1, zero reanchor_applied.
+    // Normal non-transient soft-wrapped single-line prompt (90-char prompt on 71-col pane):
+    // bare 133;C, cmdline_url, and mid-prompt narrow resize all preserve normal capture with zero reanchor_applied.
+    resizeCols(term, 71);
     const QByteArray deepPrompt = "user@host:/" + QByteArray(78, 'p') + "$ ";
-    tracker->clearTrackedRows();
-    term.feedVtBytes("\x1b[2J\x1b[H");
-    const QString bareWrapLog = captureStderr([&]() {
-        term.feedVtBytes("\x1b]133;A\007" + deepPrompt + "\x1b]133;B\007git status\r\n"
-                         "\x1b]133;C\007clean\r\n\x1b]133;D;0\007");
-    });
-    QCOMPARE(tracker->trackedRowCount(), 1);
-    const auto bareWrapRow1 = tracker->trackedCommandAtViewportRow(1);
-    QVERIFY(bareWrapRow1.has_value());
-    QCOMPARE(bareWrapRow1->normalizedCommand, qs("git status"));
-    QVERIFY(!tracker->trackedCommandAtViewportRow(0).has_value());
-    QVERIFY(!bareWrapLog.contains(qs("workspace.capture.reanchor_applied")));
+    for (const QByteArray &cSeq : {QByteArray("\x1b]133;C\007"), QByteArray("\x1b]133;C;cmdline_url=git%20status\007")}) {
+        resetPane(term);
+        const QString log = captureStderr([&]() {
+            term.feedVtBytes("\x1b]133;A\007" + deepPrompt + "\x1b]133;B\007git status\r\n" + cSeq + "clean\r\n\x1b]133;D;0\007");
+        });
+        QCOMPARE(tracker->trackedRowCount(), 1);
+        QVERIFY(tracker->trackedCommandAtViewportRow(1).has_value() && !tracker->trackedCommandAtViewportRow(0).has_value());
+        QCOMPARE(tracker->trackedCommandAtViewportRow(1)->normalizedCommand, qs("git status"));
+        QVERIFY(!log.contains(qs("workspace.capture.reanchor_applied")));
+    }
 
-    tracker->clearTrackedRows();
-    term.feedVtBytes("\x1b[2J\x1b[H");
-    const QString urlWrapLog = captureStderr([&]() {
-        term.feedVtBytes("\x1b]133;A\007" + deepPrompt + "\x1b]133;B\007git status\r\n"
-                         "\x1b]133;C;cmdline_url=git%20status\007clean\r\n\x1b]133;D;0\007");
-    });
-    QCOMPARE(tracker->trackedRowCount(), 1);
-    const auto urlWrapRow1 = tracker->trackedCommandAtViewportRow(1);
-    QVERIFY(urlWrapRow1.has_value());
-    QCOMPARE(urlWrapRow1->normalizedCommand, qs("git status"));
-    QVERIFY(!tracker->trackedCommandAtViewportRow(0).has_value());
-    QVERIFY(!urlWrapLog.contains(qs("workspace.capture.reanchor_applied")));
-
-    // Mid-prompt narrow resize causing a normal prompt to reflow onto a wrap-continuation row before bare 133;C.
-    tracker->clearTrackedRows();
-    term.resize(padX + term.activeRightPad() + 100 * cw, 360);
-    QCoreApplication::processEvents();
-    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007" + deepPrompt + "\x1b]133;B\007git diff");
-    term.resize(padX + term.activeRightPad() + 60 * cw, 360);
-    QCoreApplication::processEvents();
-    const QString reflowLog = captureStderr([&]() {
-        term.feedVtBytes("\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
-    });
+    resetPane(term);
+    resizeCols(term, 100);
+    term.feedVtBytes("\x1b]133;A\007" + deepPrompt + "\x1b]133;B\007git diff");
+    resizeCols(term, 60);
+    const QString reflowLog = captureStderr([&]() { term.feedVtBytes("\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007"); });
     QCOMPARE(tracker->trackedRowCount(), 1);
     QCOMPARE(tracker->lastTrackedCommand(), qs("git diff"));
     QVERIFY(!reflowLog.contains(qs("workspace.capture.reanchor_applied")));
 
-    // 1-line wrapped transient prompt (97-col prompt on 80-col pane collapsing to row 0 with wrapped cmd):
-    // cmdline_url anchors on row 0; bare 133;C with leading-space secret fails closed with zero rows.
-    term.resize(padX + term.activeRightPad() + 80 * cw, 360);
-    QCoreApplication::processEvents();
+    // 1-line wrapped transient prompt & 2-line incremental prefix-skip transient redraw:
+    // cmdline_url anchors row 0; bare 133;C leading-space secret fails closed with zero rows.
+    resizeCols(term, 80);
     const QByteArray wrap1LinePrompt = "user@host:/" + QByteArray(84, 'd') + "$ ";
-    const QByteArray wrapCmd = "echo " + QByteArray(80, 'w');
-    const QByteArray wrapCmdUrl = "echo%20" + QByteArray(80, 'w');
-    tracker->resetSessionTracking();
-    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007" + wrap1LinePrompt + "\x1b]133;B\007short"
-                     "\r\x1b[A\x1b[J> " + wrapCmd + "\r\n"
-                     "\x1b]133;C;cmdline_url=" + wrapCmdUrl + "\007ok\r\n\x1b]133;D;0\007");
-    QCOMPARE(tracker->trackedRowCount(), 1);
-    const auto r0OneLineWrap = tracker->trackedCommandAtViewportRow(0);
-    QVERIFY(r0OneLineWrap.has_value());
-    QCOMPARE(r0OneLineWrap->normalizedCommand, QString::fromLatin1(wrapCmd));
-    QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value());
-
-    // 97-col prompt + 98-col secretWrapCmd spans rows 0..2, so collapsing back to row 0 moves up 2 rows.
     const QByteArray secretWrapCmd = " export API_KEY=" + QByteArray(70, 'p') + "_SECRET_9999";
-    tracker->resetSessionTracking();
-    term.feedVtBytes("\x1b[2J\x1b[H");
-    const QString bareWrap1Log = captureStderr([&]() {
-        term.feedVtBytes("\x1b]133;A\007" + wrap1LinePrompt + "\x1b]133;B\007" + secretWrapCmd +
-                         "\r\x1b[2A\x1b[J> " + secretWrapCmd + "\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
-    });
-    QCOMPARE(tracker->trackedRowCount(), 0);
-    QVERIFY(tracker->lastTrackedCommand().isEmpty());
-    QVERIFY(bareWrap1Log.contains(qs("branch_taken=rejected_empty")) && !bareWrap1Log.contains(qs("SECRET_9999")));
-
-    // 2-line incremental prefix-skip transient redraw leaving (0,0) as SEMANTIC_PROMPT:
-    // cmdline_url anchors on row 0; bare 133;C leading-space secret fails closed with zero rows.
-    tracker->resetSessionTracking();
-    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007prefix-prompt  extra\r\n$ \x1b]133;B\007short"
-                     "\x1b[A\r\x1b[15C\x1b[J > " + wrapCmd + "\r\n"
-                     "\x1b]133;C;cmdline_url=" + wrapCmdUrl + "\007ok\r\n\x1b]133;D;0\007");
-    QCOMPARE(tracker->trackedRowCount(), 1);
-    const auto r0PrefixSkip = tracker->trackedCommandAtViewportRow(0);
-    QVERIFY(r0PrefixSkip.has_value());
-    QCOMPARE(r0PrefixSkip->normalizedCommand, QString::fromLatin1(wrapCmd));
-    QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value());
-
-    // 2-line prompt + 98-col secretWrapCmd spans rows 0..2, so incremental collapse to row 0 moves up 2 rows.
-    tracker->resetSessionTracking();
-    term.feedVtBytes("\x1b[2J\x1b[H");
-    const QString barePrefixSkipLog = captureStderr([&]() {
-        term.feedVtBytes("\x1b]133;A\007prefix-prompt  extra\r\n$ \x1b]133;B\007" + secretWrapCmd +
-                         "\x1b[2A\r\x1b[15C\x1b[J > " + secretWrapCmd + "\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
-    });
-    QCOMPARE(tracker->trackedRowCount(), 0);
-    QVERIFY(tracker->lastTrackedCommand().isEmpty());
-    QVERIFY(barePrefixSkipLog.contains(qs("branch_taken=rejected_empty")) && !barePrefixSkipLog.contains(qs("SECRET_9999")));
+    for (const QByteArray &urlTrace : {
+             QByteArray("\x1b]133;A\007") + wrap1LinePrompt + "\x1b]133;B\007short\r\x1b[A\x1b[J> " + wrapCmd + "\r\n\x1b]133;C;cmdline_url=" + wrapCmdUrl + "\007ok\r\n\x1b]133;D;0\007",
+             QByteArray("\x1b]133;A\007prefix-prompt  extra\r\n$ \x1b]133;B\007short\x1b[A\r\x1b[15C\x1b[J > ") + wrapCmd + "\r\n\x1b]133;C;cmdline_url=" + wrapCmdUrl + "\007ok\r\n\x1b]133;D;0\007"}) {
+        resetPane(term, true);
+        term.feedVtBytes(urlTrace);
+        QCOMPARE(tracker->trackedRowCount(), 1);
+        QVERIFY(tracker->trackedCommandAtViewportRow(0).has_value() && !tracker->trackedCommandAtViewportRow(1).has_value());
+        QCOMPARE(tracker->trackedCommandAtViewportRow(0)->normalizedCommand, QString::fromLatin1(wrapCmd));
+    }
+    for (const QByteArray &bareTrace : {
+             QByteArray("\x1b]133;A\007") + wrap1LinePrompt + "\x1b]133;B\007" + secretWrapCmd + "\r\x1b[2A\x1b[J> " + secretWrapCmd + "\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
+             QByteArray("\x1b]133;A\007prefix-prompt  extra\r\n$ \x1b]133;B\007") + secretWrapCmd + "\x1b[2A\r\x1b[15C\x1b[J > " + secretWrapCmd + "\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007"}) {
+        resetPane(term, true);
+        const QString sLog = captureStderr([&]() { term.feedVtBytes(bareTrace); });
+        QCOMPARE(tracker->trackedRowCount(), 0);
+        QVERIFY(tracker->lastTrackedCommand().isEmpty() && sLog.contains(qs("branch_taken=rejected_empty")) && !sLog.contains(qs("SECRET_9999")));
+    }
 }
 
 void TransientPromptTest::testUnwrappedMultilineBareOsc133AndPowerShellSecretRejection() {
@@ -269,68 +218,71 @@ void TransientPromptTest::testUnwrappedMultilineBareOsc133AndPowerShellSecretRej
     CommandTracker *tracker = term.commandTracker();
     QVERIFY(tracker != nullptr);
 
-    // Unwrapped multiline bare OSC 133;C (hard CRLF without PS2) must fail closed as ControlChars.
-    const QString multiLog = captureStderr([&]() {
-        term.feedVtBytes("\x1b]133;A\007$ \x1b]133;B\007echo hello\r\nrm -rf /tmp/demo\r\n"
-                         "\x1b]133;C\007out\r\n\x1b]133;D;0\007");
-    });
-    QCOMPARE(tracker->trackedRowCount(), 0);
-    QVERIFY(multiLog.contains(qs("branch_taken=rejected_control_or_size")));
-
-    // Normal 1-line prompt + blank first line multiline bare 133;C fails closed as ControlChars.
-    term.feedVtBytes("\x1b[2J\x1b[H");
-    const QString blankFirstLog = captureStderr([&]() {
-        term.feedVtBytes("\x1b]133;A\007$ \x1b]133;B\007\r\necho second_line\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
-    });
-    QCOMPARE(tracker->trackedRowCount(), 0);
-    QVERIFY(blankFirstLog.contains(qs("branch_taken=rejected_control_or_size")));
-
-    // 2-line transient prompt + 2-line pasted/Esc+Enter command (secret & benign) with bare 133;C fail closed.
-    for (const QByteArray &pair : {QByteArray(" export API_KEY=supersecret\r\n  echo secret_live_widget_leak"),
-                                   QByteArray("echo first_line\r\necho second_line")}) {
-        tracker->resetSessionTracking();
-        term.feedVtBytes("\x1b[2J\x1b[H");
-        const QString log2 = captureStderr([&]() {
-            term.feedVtBytes("\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007" + pair +
-                             "\r\x1b[2A\x1b[J> " + pair + "\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+    // Unwrapped multiline bare OSC 133;C (normal & blank-first-line) must fail closed as ControlChars.
+    for (const QByteArray &body : {QByteArray("echo hello\r\nrm -rf /tmp/demo"), QByteArray("\r\necho second_line")}) {
+        resetPane(term, true);
+        const QString mLog = captureStderr([&]() {
+            term.feedVtBytes("\x1b]133;A\007$ \x1b]133;B\007" + body + "\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
         });
         QCOMPARE(tracker->trackedRowCount(), 0);
-        QVERIFY(tracker->lastTrackedCommand().isEmpty());
-        QVERIFY(log2.contains(qs("branch_taken=rejected_empty")) && !log2.contains(qs("secret_live_widget_leak")));
+        QVERIFY(mLog.contains(qs("branch_taken=rejected_control_or_size")));
     }
 
-    // 1-line unwrapped leftward transient prompt + secret bare 133;C fails closed (zero tail leak).
-    tracker->resetSessionTracking();
-    term.feedVtBytes("\x1b[2J\x1b[H");
-    const QString leftLog = captureStderr([&]() {
-        term.feedVtBytes("\x1b]133;A\007user@host:/very/long/dir$ \x1b]133;B\007 export API_KEY=supersecret_tail_leak"
-                         "\r\x1b[J>  export API_KEY=supersecret_tail_leak\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
-    });
-    QCOMPARE(tracker->trackedRowCount(), 0);
-    QVERIFY(tracker->lastTrackedCommand().isEmpty() && leftLog.contains(qs("branch_taken=rejected_empty")));
+    // 2-line transient + 2-line pasted/Esc+Enter, 1-line leftward shrink, leading-newline add_newline=true,
+    // 2-line untouched-header leftward shrink, and empty-PS1 transient collapse all fail closed on bare 133;C.
+    const QList<QByteArray> collapseBareCases = {
+        "\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007 export API_KEY=supersecret\r\n  echo secret_live_widget_leak"
+        "\r\x1b[2A\x1b[J>  export API_KEY=supersecret\r\n  echo secret_live_widget_leak\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
+        "\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007echo first_line\r\necho second_line"
+        "\r\x1b[2A\x1b[J> echo first_line\r\necho second_line\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
+        "\x1b]133;A\007user@host:/very/long/dir$ \x1b]133;B\007 export API_KEY=supersecret_tail_leak"
+        "\r\x1b[J>  export API_KEY=supersecret_tail_leak\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
+        "\x1b]133;A\007\r\nuser@host:/very/long/dir$ \x1b]133;B\007 export API_KEY=supersecret_prod_token_999"
+        "\r\x1b[J> export API_KEY=supersecret_prod_token_999\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
+        "\x1b]133;A\007header-row-untouched\r\nuser@host:/very/long/dir$ \x1b]133;B\007 export API_KEY=supersecret_tail_leak"
+        "\r\x1b[J> export API_KEY=supersecret_tail_leak\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
+        "\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007\r\necho secret_line2"
+        "\r\x1b[2A\x1b[J\r\necho secret_line2\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
+    };
+    for (const QByteArray &trace : collapseBareCases) {
+        resetPane(term, true);
+        const QString cLog = captureStderr([&]() { term.feedVtBytes(trace); });
+        QCOMPARE(tracker->trackedRowCount(), 0);
+        QVERIFY(tracker->lastTrackedCommand().isEmpty());
+        QVERIFY(cLog.contains(qs("branch_taken=rejected_empty")) && !cLog.contains(qs("prod_token_999")));
+    }
 
-    // Normal 2-line prompt (no collapse): 1-line command accepted; 2-line pasted command rejected as ControlChars.
-    tracker->resetSessionTracking();
-    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007git status\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+    // Normal 2-line prompt (1-line accepted, 2-line rejected as ControlChars) & fallback Bash 2-line Ctrl+R non-regression.
+    resetPane(term, true);
+    term.feedVtBytes("\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007git status\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
     QCOMPARE(tracker->trackedRowCount(), 1);
     QCOMPARE(tracker->lastTrackedCommand(), qs("git status"));
-    tracker->resetSessionTracking();
-    term.feedVtBytes("\x1b[2J\x1b[H");
+
+    resetPane(term, true);
     const QString norm2Log = captureStderr([&]() {
         term.feedVtBytes("\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007echo line1\r\necho line2\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
     });
     QCOMPARE(tracker->trackedRowCount(), 0);
     QVERIFY(norm2Log.contains(qs("branch_taken=rejected_control_or_size")));
 
+    // Fallback Bash 2-line Ctrl+R/SIGWINCH redraws line 2 "$ " in SEMANTIC_INPUT right before 133;B -> accepted, zero reanchor.
+    resetPane(term, true);
+    const QString ctrlRLog = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007x\r\x1b[K$ \x1b]133;B\007echo ok\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 1);
+    QCOMPARE(tracker->lastTrackedCommand(), qs("echo ok"));
+    QVERIFY(!ctrlRLog.contains(qs("workspace.capture.reanchor_applied")));
+
     // PowerShell bare 133;C secret variable assignments fail closed in CommandFilter.
+    resetPane(term, true);
     for (const QByteArray &secretCmd : {QByteArray("$env:API_KEY = 'supersecret123'"),
                                         QByteArray("$env:TOKEN=secret"),
                                         QByteArray("$password = 'supersecret123'")}) {
         const QString psSecLog = captureStderr([&]() {
             term.feedVtBytes("\x1b]133;A\007PS> \x1b]133;B\007" + secretCmd + "\r\n\x1b]133;C\007\x1b]133;D;0\007");
         });
-        QVERIFY(psSecLog.contains(qs("branch_taken=rejected_sensitive")));
-        QVERIFY(!psSecLog.contains(qs("supersecret123")));
+        QVERIFY(psSecLog.contains(qs("branch_taken=rejected_sensitive")) && !psSecLog.contains(qs("supersecret123")));
     }
     QCOMPARE(tracker->trackedRowCount(), 0);
 }

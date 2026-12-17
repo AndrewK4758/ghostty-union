@@ -181,6 +181,17 @@ bool rowEndsWithSemanticInput(GhosttyTerminal terminal, uint32_t screenY, uint16
     return false;
 }
 
+uint32_t walkUpWrapContinuations(GhosttyTerminal terminal, uint32_t screenY) {
+    uint32_t steps = 0;
+    while (screenY > 0 && steps < kMaxScrapedRows && isRowWrapContinuation(terminal, screenY)) {
+        --screenY;
+        ++steps;
+    }
+    return screenY;
+}
+
+} // namespace
+
 bool rowHasSemanticInputInRange(GhosttyTerminal terminal,
                                 uint32_t screenY,
                                 uint16_t startCol,
@@ -211,17 +222,6 @@ bool rowHasSemanticInputInRange(GhosttyTerminal terminal,
     }
     return false;
 }
-
-uint32_t walkUpWrapContinuations(GhosttyTerminal terminal, uint32_t screenY) {
-    uint32_t steps = 0;
-    while (screenY > 0 && steps < kMaxScrapedRows && isRowWrapContinuation(terminal, screenY)) {
-        --screenY;
-        ++steps;
-    }
-    return screenY;
-}
-
-} // namespace
 
 bool isScreenRowBlank(GhosttyTerminal terminal, uint32_t screenY, uint16_t cols) {
     if (!terminal || cols == 0) {
@@ -257,7 +257,8 @@ bool isScreenRowBlank(GhosttyTerminal terminal, uint32_t screenY, uint16_t cols)
 
 AnchorResolution resolveAnchorForOutputStart(GhosttyTerminal terminal,
                                              GhosttyTrackedGridRef promptStartRef,
-                                             GhosttyTrackedGridRef pendingRef) {
+                                             GhosttyTrackedGridRef pendingRef,
+                                             bool pendingPrefixHadInput) {
     AnchorResolution res;
     uint16_t cols = 0;
     uint16_t curX = 0;
@@ -290,9 +291,10 @@ AnchorResolution resolveAnchorForOutputStart(GhosttyTerminal terminal,
                     return res;
                 }
             }
-        } else if (hasPromptStart && promptStartCoord.y == startCoord.y && startCoord.x > 0 &&
-                   rowHasSemanticInputInRange(terminal, startCoord.y, 0, startCoord.x)) {
-            res.anchorCoord = GhosttyPointCoordinate{0, startCoord.y};
+        }
+        if (startCoord.x > 0 && !pendingPrefixHadInput &&
+            rowHasSemanticInputInRange(terminal, startCoord.y, 0, startCoord.x)) {
+            res.anchorCoord = GhosttyPointCoordinate{0, walkUpWrapContinuations(terminal, startCoord.y)};
             res.collapsedUpward = true;
             return res;
         }

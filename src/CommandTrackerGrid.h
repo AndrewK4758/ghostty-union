@@ -16,9 +16,14 @@ struct AnchorResolution {
 };
 
 [[nodiscard]] bool isScreenRowBlank(GhosttyTerminal terminal, uint32_t screenY, uint16_t cols);
+[[nodiscard]] bool rowHasSemanticInputInRange(GhosttyTerminal terminal,
+                                              uint32_t screenY,
+                                              uint16_t startCol,
+                                              uint16_t endColExclusive);
 [[nodiscard]] AnchorResolution resolveAnchorForOutputStart(GhosttyTerminal terminal,
                                                            GhosttyTrackedGridRef promptStartRef,
-                                                           GhosttyTrackedGridRef pendingRef);
+                                                           GhosttyTrackedGridRef pendingRef,
+                                                           bool pendingPrefixHadInput = false);
 [[nodiscard]] QString scrapeSemanticInputCluster(GhosttyTerminal terminal,
                                                  GhosttyTrackedGridRef pendingRef,
                                                  const AnchorResolution &resolution,
