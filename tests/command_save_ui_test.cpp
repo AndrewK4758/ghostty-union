@@ -89,6 +89,9 @@ void CommandSaveUiTest::testIsolationAndSelectionValidatorContract() {
     QVERIFY(!validateSelectionForQuickSave(qs("echo \x1b[31m"), &sensitive).valid && !sensitive);
     QVERIFY(!validateSelectionForQuickSave(QString(kMaxCommandLength + 1, QLatin1Char('a')), &sensitive).valid && !sensitive);
     QVERIFY(!validateSelectionForQuickSave(qs("export API_KEY=supersecret123"), &sensitive).valid && sensitive);
+    QVERIFY(!validateSelectionForQuickSave(qs("$env:API_KEY = 'supersecret123'"), &sensitive).valid && sensitive);
+    QVERIFY(!validateSelectionForQuickSave(qs("$env:TOKEN=secret"), &sensitive).valid && sensitive);
+    QVERIFY(!validateSelectionForQuickSave(qs("$password = 'supersecret123'"), &sensitive).valid && sensitive);
     QVERIFY(!validateSelectionForQuickSave(qs("curl -u user:pass https://x"), &sensitive).valid && sensitive);
     QVERIFY(!validateSelectionForQuickSave(qs("gh auth login ghp_1234567890abcdef"), &sensitive).valid && sensitive);
 }

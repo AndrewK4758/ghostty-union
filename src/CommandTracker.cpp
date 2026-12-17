@@ -167,7 +167,7 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
         }
         rawCommand = QString::fromUtf8(reinterpret_cast<const char *>(event->command.ptr),
                                        static_cast<qsizetype>(event->command.len));
-    } else {
+    } else if (!resolution.collapsedUpward) {
         rawCommand = scrapeSemanticInputCluster(terminal, pending.ref, resolution, anchorCoord);
     }
 

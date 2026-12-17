@@ -135,6 +135,31 @@ QString scrapeInputRow(GhosttyTerminal terminal,
     return rowText;
 }
 
+bool isRowWrapContinuation(GhosttyTerminal terminal, uint32_t screenY) {
+    const GhosttyPoint rowPt{.tag = GHOSTTY_POINT_TAG_SCREEN,
+                             .value = {.coordinate = {.x = 0, .y = screenY}}};
+    GhosttyGridRef rowRef{};
+    if (ghostty_terminal_grid_ref(terminal, rowPt, &rowRef) != GHOSTTY_SUCCESS) {
+        return false;
+    }
+    GhosttyRow grow{};
+    if (ghostty_grid_ref_row(&rowRef, &grow) != GHOSTTY_SUCCESS) {
+        return false;
+    }
+    bool wrapCont = false;
+    ghostty_row_get(grow, GHOSTTY_ROW_DATA_WRAP_CONTINUATION, &wrapCont);
+    return wrapCont;
+}
+
+uint32_t walkUpWrapContinuations(GhosttyTerminal terminal, uint32_t screenY) {
+    uint32_t steps = 0;
+    while (screenY > 0 && steps < kMaxScrapedRows && isRowWrapContinuation(terminal, screenY)) {
+        --screenY;
+        ++steps;
+    }
+    return screenY;
+}
+
 } // namespace
 
 bool isScreenRowBlank(GhosttyTerminal terminal, uint32_t screenY, uint16_t cols) {
@@ -191,8 +216,10 @@ AnchorResolution resolveAnchorForOutputStart(GhosttyTerminal terminal,
         const bool collapsedSingleRow =
             (startCoord.y == endCoord.y && curX == 0 && endCoord.y > 0 &&
              isScreenRowBlank(terminal, endCoord.y, cols));
-        if (collapsedMultiRow || collapsedSingleRow) {
-            const uint32_t collapsedY = (curX == 0 && endCoord.y > 0) ? (endCoord.y - 1) : endCoord.y;
+        const bool collapsedWrapCont = isRowWrapContinuation(terminal, startCoord.y);
+        if (collapsedMultiRow || collapsedSingleRow || collapsedWrapCont) {
+            uint32_t collapsedY = (curX == 0 && endCoord.y > 0) ? (endCoord.y - 1) : endCoord.y;
+            collapsedY = walkUpWrapContinuations(terminal, collapsedY);
             res.anchorCoord = GhosttyPointCoordinate{0, collapsedY};
             res.collapsedUpward = true;
             return res;
@@ -201,10 +228,11 @@ AnchorResolution resolveAnchorForOutputStart(GhosttyTerminal terminal,
         return res;
     }
 
-    const uint32_t fallbackY =
+    uint32_t fallbackY =
         (curX == 0 && endCoord.y > 0 && isScreenRowBlank(terminal, endCoord.y, cols))
             ? (endCoord.y - 1)
             : endCoord.y;
+    fallbackY = walkUpWrapContinuations(terminal, fallbackY);
     res.anchorCoord = GhosttyPointCoordinate{0, fallbackY};
     return res;
 }
@@ -245,7 +273,7 @@ QString scrapeSemanticInputCluster(GhosttyTerminal terminal,
             }
             if (foundInput) {
                 if (y > start.y && !prevWrapped && !combined.isEmpty() && !rowText.isEmpty()) {
-                    combined.append(QLatin1Char(' '));
+                    combined.append(QLatin1Char('\n'));
                 }
                 combined.append(rowText);
             }

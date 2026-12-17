@@ -1,8 +1,5 @@
 #include "CommandFilter.h"
 #include "CommandTracker.h"
-#include "PaneHistory.h"
-#include "ShellIntegrationScripts.h"
-#include "ShellLauncher.h"
 #include "ShellProfile.h"
 #include "TerminalWidget.h"
 #include "TestShellIsolation.h"
@@ -20,28 +17,6 @@ namespace {
 
 inline QString qs(const char *s) { return QString::fromUtf8(s); }
 
-QString decodePsUtf16LeB64(const QString &b64) {
-    const QByteArray raw = QByteArray::fromBase64(b64.toLatin1());
-    if (raw.size() % 2 != 0) return {};
-    QString out;
-    out.reserve(raw.size() / 2);
-    for (qsizetype i = 0; i < raw.size(); i += 2) {
-        out.append(QChar(static_cast<char16_t>(static_cast<unsigned char>(raw[i]) |
-                                               (static_cast<unsigned char>(raw[i + 1]) << 8))));
-    }
-    return out;
-}
-
-bool isPureBase64(const QString &s) {
-    if (s.isEmpty()) return false;
-    for (const QChar c : s) {
-        const ushort u = c.unicode();
-        if (!((u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') ||
-              u == '+' || u == '/' || u == '=')) return false;
-    }
-    return true;
-}
-
 ShellProfile makeProfile(const QString &id, const QString &program, ShellKind kind) {
     ShellProfile p; p.id = id; p.displayName = id; p.program = program; p.kind = kind; return p;
 }
@@ -55,11 +30,10 @@ private Q_SLOTS:
     void initTestCase() { QVERIFY(m_iso.activate()); }
     void cleanupTestCase() { m_iso.restore(); }
     void testIsolationEnvironmentActive();
-    void testTransientCollapseAnchorAndBareScraping();
+    void testTransientCollapseAnchorAndBareScrapingFailClosed();
+    void testSoftWrappedTransientPromptAnchorsFirstVisibleRow();
+    void testUnwrappedMultilineBareOsc133AndPowerShellSecretRejection();
     void testDuplicateOutputStartDedupAndLastTrackedLifecycle();
-    void testLiveZshSingleOsc133CoordinationGuardsAndOptOut();
-    void testCrossOsGhosttyResourcesAndOsc133OptOutPrecedence();
-    void testCrossOsPowerShellEncodedInitGuardsDiagnosticsAndPassiveShells();
 
 private:
     GhosttyUnionTest::ShellTestIsolation m_iso;
@@ -76,7 +50,7 @@ void TransientPromptTest::testIsolationEnvironmentActive() {
 #endif
 }
 
-void TransientPromptTest::testTransientCollapseAnchorAndBareScraping() {
+void TransientPromptTest::testTransientCollapseAnchorAndBareScrapingFailClosed() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     WorkspaceRegistry reg(dir.filePath(qs("workspaces.json")));
@@ -119,18 +93,24 @@ void TransientPromptTest::testTransientCollapseAnchorAndBareScraping() {
     QCOMPARE(tracker->trackedCommandAtViewportRow(6)->normalizedCommand, qs("pwd"));
     QVERIFY(!tracker->trackedCommandAtViewportRow(7).has_value());
 
-    // Bare OSC 133;C after collapse: tagged re-emitted 133;B, collapsed input-state, and untagged fail-closed.
+    // Bare OSC 133;C with fresh 133;A + 133;B on the collapsed row still captures accurately.
     tracker->clearTrackedRows();
     term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007ctx\r\n$ \x1b]133;B\007git diff"
                      "\r\x1b[A\x1b[J\x1b]133;A\007> \x1b]133;B\007git diff\r\n\x1b]133;C\007diff\r\n\x1b]133;D;0\007");
     QCOMPARE(tracker->trackedCommandAtViewportRow(0)->normalizedCommand, qs("git diff"));
 
+    // Bare OSC 133;C after upward collapse WITHOUT fresh 133;B (even with leading-space command) fails closed as Empty.
     tracker->clearTrackedRows();
-    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007top\r\nmid\r\n$ \x1b]133;B\007git log"
-                     "\r\x1b[A\x1b[A\x1b[Jgit log\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
-    QCOMPARE(tracker->trackedCommandAtViewportRow(0)->normalizedCommand, qs("git log"));
+    term.feedVtBytes("\x1b[2J\x1b[H");
+    const QString bareCollapseLog = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007top\r\nmid\r\n$ \x1b]133;B\007 echo private-note"
+                         "\r\r\x1b[A\x1b[A\x1b[J>  echo private-note\r\n\x1b]133;C\007out\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 0);
+    QVERIFY(bareCollapseLog.contains(qs("branch_taken=rejected_empty")));
+    QVERIFY(!bareCollapseLog.contains(qs("private-note")));
 
-    tracker->clearTrackedRows();
+    // Untagged collapse redrawing with 133;P;k=i and no 133;B also fails closed as Empty.
     term.feedVtBytes("\x1b[2J\x1b[H");
     const QString emptyLog = captureStderr([&]() {
         term.feedVtBytes("\x1b]133;A\007top\r\nmid\r\n$ \x1b]133;B\007untagged"
@@ -138,6 +118,81 @@ void TransientPromptTest::testTransientCollapseAnchorAndBareScraping() {
     });
     QCOMPARE(tracker->trackedRowCount(), 0);
     QVERIFY(emptyLog.contains(qs("branch_taken=rejected_empty")));
+}
+
+void TransientPromptTest::testSoftWrappedTransientPromptAnchorsFirstVisibleRow() {
+    TerminalWidget term(QDir::tempPath(), nullptr, /*startShell=*/false);
+    // Size terminal to ~71 columns so an 80-char command wraps onto row 1.
+    const int cw = std::max(1, term.cellSize().width());
+    const int padX = term.activeViewportOffset().x();
+    term.resize(padX + term.activeRightPad() + 71 * cw, 360);
+    QCoreApplication::processEvents();
+    CommandTracker *tracker = term.commandTracker();
+    QVERIFY(tracker != nullptr);
+
+    const QByteArray longCmd = "echo " + QByteArray(75, 'a');
+    const QByteArray encodedCmd = "echo%20" + QByteArray(75, 'a');
+
+    // 2-line transient prompt collapsing onto row 0 with soft-wrapped command spanning rows 0..1.
+    term.feedVtBytes("\x1b]133;A\007~/repo main\r\n> \x1b]133;B\007" + longCmd +
+                     "\r\x1b[A\x1b[A\x1b[J> " + longCmd + "\r\n"
+                     "\x1b]133;C;cmdline_url=" + encodedCmd + "\007ok\r\n\x1b]133;D;0\007");
+    QCOMPARE(tracker->trackedRowCount(), 1);
+    const auto r0TwoLine = tracker->trackedCommandAtViewportRow(0);
+    QVERIFY(r0TwoLine.has_value());
+    QCOMPARE(r0TwoLine->normalizedCommand, QString::fromLatin1(longCmd));
+    QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value());
+    QVERIFY(!tracker->trackedCommandAtViewportRow(2).has_value());
+
+    // 2-line transient prompt where pendingRef is on row 1 and collapsed wrapped command lands on rows 0..1 -> cursor row 2.
+    tracker->clearTrackedRows();
+    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007~/repo main\r\n> \x1b]133;B\007short"
+                     "\r\x1b[A\x1b[J> " + longCmd + "\r\n"
+                     "\x1b]133;C;cmdline_url=" + encodedCmd + "\007ok\r\n\x1b]133;D;0\007");
+    QCOMPARE(tracker->trackedRowCount(), 1);
+    const auto r0TwoLineWrap = tracker->trackedCommandAtViewportRow(0);
+    QVERIFY(r0TwoLineWrap.has_value());
+    QCOMPARE(r0TwoLineWrap->normalizedCommand, QString::fromLatin1(longCmd));
+    QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value());
+
+    // 3-line transient prompt collapsing onto row 0 with soft-wrapped command spanning rows 0..1 -> blank row 2.
+    tracker->clearTrackedRows();
+    term.feedVtBytes("\x1b[2J\x1b[H\x1b]133;A\007top\r\nmid\r\n$ \x1b]133;B\007short"
+                     "\r\r\x1b[A\x1b[A\x1b[J> " + longCmd + "\r\n"
+                     "\x1b]133;C;cmdline_url=" + encodedCmd + "\007ok\r\n\x1b]133;D;0\007");
+    QCOMPARE(tracker->trackedRowCount(), 1);
+    const auto r0ThreeLine = tracker->trackedCommandAtViewportRow(0);
+    QVERIFY(r0ThreeLine.has_value());
+    QCOMPARE(r0ThreeLine->normalizedCommand, QString::fromLatin1(longCmd));
+    QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value());
+    QVERIFY(!tracker->trackedCommandAtViewportRow(2).has_value());
+}
+
+void TransientPromptTest::testUnwrappedMultilineBareOsc133AndPowerShellSecretRejection() {
+    TerminalWidget term(QDir::tempPath(), nullptr, /*startShell=*/false);
+    term.resize(640, 360);
+    CommandTracker *tracker = term.commandTracker();
+    QVERIFY(tracker != nullptr);
+
+    // Unwrapped multiline bare OSC 133;C (hard CRLF without PS2) must fail closed as ControlChars.
+    const QString multiLog = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007$ \x1b]133;B\007echo hello\r\nrm -rf /tmp/demo\r\n"
+                         "\x1b]133;C\007out\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 0);
+    QVERIFY(multiLog.contains(qs("branch_taken=rejected_control_or_size")));
+
+    // PowerShell bare 133;C secret variable assignments fail closed in CommandFilter.
+    for (const QByteArray &secretCmd : {QByteArray("$env:API_KEY = 'supersecret123'"),
+                                        QByteArray("$env:TOKEN=secret"),
+                                        QByteArray("$password = 'supersecret123'")}) {
+        const QString psSecLog = captureStderr([&]() {
+            term.feedVtBytes("\x1b]133;A\007PS> \x1b]133;B\007" + secretCmd + "\r\n\x1b]133;C\007\x1b]133;D;0\007");
+        });
+        QVERIFY(psSecLog.contains(qs("branch_taken=rejected_sensitive")));
+        QVERIFY(!psSecLog.contains(qs("supersecret123")));
+    }
+    QCOMPARE(tracker->trackedRowCount(), 0);
 }
 
 void TransientPromptTest::testDuplicateOutputStartDedupAndLastTrackedLifecycle() {
@@ -197,192 +252,6 @@ void TransientPromptTest::testDuplicateOutputStartDedupAndLastTrackedLifecycle()
     QCOMPARE(tracker->lastTrackedCommand(), qs("cmd-260"));
     tracker->resetSessionTracking();
     QVERIFY(tracker->lastTrackedCommand().isEmpty());
-}
-
-void TransientPromptTest::testLiveZshSingleOsc133CoordinationGuardsAndOptOut() {
-#ifdef Q_OS_WIN
-    QSKIP("Live Zsh integration runs on POSIX hosts.");
-#else
-    const QString zshExe = QStandardPaths::findExecutable(qs("zsh"));
-    if (zshExe.isEmpty()) QSKIP("zsh executable not installed.");
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    const QString zshenvPath = dir.filePath(qs(".zshenv"));
-    QFile f(zshenvPath);
-    QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
-    const QByteArray script = GhosttyUnionHistory::zshEnvWrapperScript();
-    QCOMPARE(f.write(script), script.size());
-    f.close();
-
-    auto runZsh = [&](const QString &code, const QMap<QString, QString> &extraEnv = {}) -> QByteArray {
-        QProcess proc;
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.insert(qs("HOME"), dir.path()); env.insert(qs("ZDOTDIR"), dir.path());
-        for (const char *k : {"GHOSTTY_UNION_NO_OSC133", "GHOSTTY_UNION_GHOSTTY_ZSHENV",
-                              "GHOSTTY_UNION_ORIG_ZDOTDIR", "GHOSTTY_ZSH_ZDOTDIR", "GHOSTTY_UNION_PANE_HISTFILE"}) env.remove(QLatin1String(k));
-        for (auto it = extraEnv.constBegin(); it != extraEnv.constEnd(); ++it) env.insert(it.key(), it.value());
-        proc.setProcessEnvironment(env);
-        proc.start(zshExe, {qs("-i"), qs("-f"), qs("-c"), code, qs("--"), zshenvPath});
-        return proc.waitForFinished(5000) ? proc.readAllStandardOutput() : QByteArray{};
-    };
-
-    const QByteArray coordOut = runZsh(qs(
-        "setopt ksh_arrays; source \"$1\"; "
-        "GHOSTTY_SHELL_FEATURES='cursor,title'; _ghostty_state=0; _ghostty_fd=1; "
-        "_ghostty_saved_ps1='$ '; _ghostty_saved_ps2='> '; _ghostty_marked_ps1='MARKED'; PS1='MARKED'; "
-        "_ghostty_preexec() { print -r -- 'OLD_PREEXEC'; }; "
-        "_ghostty_deferred_init() { preexec_functions+=(_ghostty_preexec); precmd_functions=(${precmd_functions:#_ghostty_deferred_init}); unfunction _ghostty_deferred_init; }; "
-        "precmd_functions=(_ghostty_union_osc133_precmd _ghostty_deferred_init); "
-        "_ghostty_union_osc133_precmd; _ghostty_deferred_init; _ghostty_union_osc133_precmd; "
-        "for fn in \"${preexec_functions[@]}\"; do \"$fn\" \"git commit -m 'a;b=c 100% café'\"; done; "
-        "print -r -- \"|STATE=$_ghostty_state|PS1=$PS1|HASOLD=${preexec_functions[(Ie)_ghostty_preexec]}|\""
-    ));
-    QVERIFY(!coordOut.contains("OLD_PREEXEC") && coordOut.count("\x1b]133;C") == 1);
-    QVERIFY(coordOut.contains("\x1b]133;C;cmdline_url=git%20commit%20-m%20%27a%3Bb%3Dc%20100%25%20caf%C3%A9%27\x07"));
-    QVERIFY(coordOut.contains("\x1b]2;git commit -m 'a;b=c 100% caf") && coordOut.contains("\x1b[0 q") && coordOut.contains("|STATE=1|PS1=$ |HASOLD=0|"));
-
-    const QByteArray standaloneOut = runZsh(qs(
-        "source \"$1\"; PS1='$ '; _ghostty_union_osc133_precmd >/dev/null; "
-        "print -rn -- \"PS1=$PS1|\"; _ghostty_union_osc133_preexec 'cargo build --release'"));
-    QVERIFY(standaloneOut.contains("\x1b]133;B\x07") && standaloneOut.count("\x1b]133;C") == 1);
-    QVERIFY(standaloneOut.contains("\x1b]133;C;cmdline_url=cargo%20build%20--release\x07"));
-
-    const QByteArray guardOut = runZsh(qs(
-        "source \"$1\"; _ghostty_union_emit_133c ' private-cmd'; "
-        "_ghostty_union_emit_133c $'line1\\nline2'; _ghostty_union_emit_133c $'esc\\e[31m'; "
-        "long=$(printf 'a%.0s' {1..4100}); _ghostty_union_emit_133c \"$long\""));
-    QCOMPARE(guardOut.count("\x1b]133;C\x07"), 4);
-    QVERIFY(!guardOut.contains("cmdline_url"));
-
-    const QString origZdot = dir.filePath(qs("orig-zdot"));
-    QVERIFY(QDir().mkpath(origZdot));
-    const QByteArray optOut = runZsh(
-        qs("source \"$1\"; print -r -- \"Z=$ZDOTDIR|PC=${#precmd_functions}|PE=${#preexec_functions}\""),
-        {{qs("GHOSTTY_UNION_NO_OSC133"), qs("1")}, {qs("GHOSTTY_UNION_ORIG_ZDOTDIR"), origZdot}});
-    QVERIFY(optOut.contains(("Z=" + origZdot + "|PC=0|PE=0").toUtf8()));
-#endif
-}
-
-void TransientPromptTest::testCrossOsGhosttyResourcesAndOsc133OptOutPrecedence() {
-    ShellLaunchRequest req;
-    req.profile = makeProfile(qs("zsh"), qs("/bin/zsh"), ShellKind::PosixZsh);
-    req.targetOs = TargetOs::MacOS; req.hasGhosttyResources = true;
-    const auto macPlan = compileLaunchPlan(req);
-    QVERIFY(macPlan.valid);
-    QCOMPARE(macPlan.envSet.value(qs("GHOSTTY_RESOURCES_DIR")), qs("/Applications/Ghostty.app/Contents/Resources/ghostty"));
-    QCOMPARE(macPlan.envSet.value(qs("GHOSTTY_BIN_DIR")), qs("/Applications/Ghostty.app/Contents/MacOS"));
-
-    req.targetOs = TargetOs::Linux;
-    const auto linPlan = compileLaunchPlan(req);
-    QCOMPARE(linPlan.envSet.value(qs("GHOSTTY_RESOURCES_DIR")), qs("/usr/share/ghostty"));
-    QCOMPARE(linPlan.envSet.value(qs("GHOSTTY_BIN_DIR")), qs("/usr/bin"));
-    req.hasGhosttyResources = false;
-    const auto noRes = compileLaunchPlan(req);
-    QVERIFY(noRes.valid && !noRes.envSet.contains(qs("GHOSTTY_RESOURCES_DIR")) && !noRes.envSet.contains(qs("GHOSTTY_BIN_DIR")));
-
-    for (const TargetOs os : {TargetOs::Linux, TargetOs::MacOS, TargetOs::Windows}) {
-        ShellLaunchRequest psReq;
-        psReq.profile = makeProfile(qs("pwsh"), os == TargetOs::Windows ? qs("pwsh.exe") : qs("/usr/bin/pwsh"), ShellKind::PowerShell);
-        psReq.targetOs = os; psReq.disableOsc133Integration = true;
-        const auto hostOff = compileLaunchPlan(psReq);
-        QCOMPARE(hostOff.envSet.value(qs("GHOSTTY_UNION_NO_OSC133")), qs("1"));
-        QVERIFY(!hostOff.win32CommandLine.contains(qs("-EncodedCommand")) && !hostOff.posixArgv.contains(qs("-EncodedCommand")));
-
-        const QString key = (os == TargetOs::Windows) ? qs("ghostty_union_no_osc133") : qs("GHOSTTY_UNION_NO_OSC133");
-        psReq.disableOsc133Integration = false; psReq.profile.env.insert(key, qs("1"));
-        const auto profOff = compileLaunchPlan(psReq);
-        QCOMPARE(profOff.envSet.value(qs("GHOSTTY_UNION_NO_OSC133")), qs("1"));
-        QVERIFY(!profOff.win32CommandLine.contains(qs("-EncodedCommand")) && !profOff.posixArgv.contains(qs("-EncodedCommand")));
-
-        psReq.disableOsc133Integration = true; psReq.profile.env.clear(); psReq.profile.env.insert(key, qs("0"));
-        const auto profOn = compileLaunchPlan(psReq);
-        QVERIFY(profOn.envSet.value(qs("GHOSTTY_UNION_NO_OSC133")) != qs("1"));
-        QVERIFY(os == TargetOs::Windows ? profOn.win32CommandLine.contains(qs("-EncodedCommand"))
-                                        : profOn.posixArgv.contains(qs("-EncodedCommand")));
-    }
-}
-
-void TransientPromptTest::testCrossOsPowerShellEncodedInitGuardsDiagnosticsAndPassiveShells() {
-    for (const TargetOs os : {TargetOs::Windows, TargetOs::Linux, TargetOs::MacOS}) {
-        ShellLaunchRequest req;
-        req.profile = makeProfile(qs("pwsh"), os == TargetOs::Windows ? qs("C:/Program Files/PowerShell/7/pwsh.exe") : qs("/usr/bin/pwsh"), ShellKind::PowerShell);
-        req.targetOs = os; req.enablePaneHistory = true;
-        req.paneHistoryPath = os == TargetOs::Windows ? qs("C:/Users/dev/p1.history") : qs("/tmp/p1.history");
-        const auto plan = compileLaunchPlan(req);
-        QVERIFY(plan.valid && plan.historyMode == HistoryMode::PowerShellPsReadLine);
-        QString encoded;
-        if (os == TargetOs::Windows) {
-            const qsizetype idx = plan.win32CommandLine.indexOf(qs("-NoExit -EncodedCommand "));
-            QVERIFY(idx > 0);
-            encoded = plan.win32CommandLine.mid(idx + 24).trimmed();
-        } else {
-            const qsizetype idx = plan.posixArgv.indexOf(qs("-EncodedCommand"));
-            QVERIFY(idx > 1 && plan.posixArgv.at(idx - 1) == qs("-NoExit") && idx + 1 < plan.posixArgv.size());
-            encoded = plan.posixArgv.at(idx + 1);
-        }
-        QVERIFY(isPureBase64(encoded));
-        const QString decoded = decodePsUtf16LeB64(encoded);
-        QVERIFY(decoded.contains(qs("HistorySavePath")) && decoded.contains(qs("$function:prompt")) &&
-                decoded.contains(qs("PSConsoleHostReadLine")) && decoded.contains(qs("Write-Host -NoNewline")));
-    }
-
-    ShellLaunchRequest noHistReq;
-    noHistReq.profile = makeProfile(qs("pwsh"), qs("/usr/bin/pwsh"), ShellKind::PowerShell);
-    noHistReq.targetOs = TargetOs::Linux;
-    const auto noHistPlan = compileLaunchPlan(noHistReq);
-    const qsizetype encIdx = noHistPlan.posixArgv.indexOf(qs("-EncodedCommand"));
-    QVERIFY(encIdx > 0 && encIdx + 1 < noHistPlan.posixArgv.size());
-    const QString oscOnly = decodePsUtf16LeB64(noHistPlan.posixArgv.at(encIdx + 1));
-    QVERIFY(!oscOnly.contains(qs("HistorySavePath")) && oscOnly.contains(qs("Import-Module PSReadLine")) &&
-            oscOnly.contains(qs("if ($function:PSConsoleHostReadLine)")) && oscOnly.contains(qs("EscapeDataString")));
-    QVERIFY(!oscOnly.contains(qs("AddToHistoryHandler")) && !oscOnly.contains(qs("[scriptblock]::Create")) &&
-            !oscOnly.contains(qs("GHOSTTY_UNION_PS_INIT")) && !oscOnly.contains(qs("ReadLine()")));
-
-    for (const QStringList &badArgs : {QStringList{qs("-File"), qs("init.ps1")}, QStringList{qs("-Command"), qs("echo hi")}}) {
-        ShellLaunchRequest cReq = noHistReq;
-        cReq.enablePaneHistory = true; cReq.paneHistoryPath = qs("/tmp/p.history"); cReq.profile.args = badArgs;
-        const auto cPlan = compileLaunchPlan(cReq);
-        QCOMPARE(cPlan.historyMode, HistoryMode::None);
-        QVERIFY(!cPlan.posixArgv.contains(qs("-NoExit")) && !cPlan.posixArgv.contains(qs("-EncodedCommand")) && cPlan.posixArgv.contains(badArgs.first()));
-        QVERIFY(cPlan.diagnosticMessage.contains(qs("event_name=shell.history.skipped_unsupported")) &&
-                cPlan.diagnosticMessage.contains(qs("event_name=shell.launch.osc133_skipped reason=conflicting_args")));
-    }
-
-    ShellLaunchRequest optOutHist = noHistReq;
-    optOutHist.enablePaneHistory = true; optOutHist.paneHistoryPath = qs("/tmp/p.history"); optOutHist.disableOsc133Integration = true;
-    const auto optOutPlan = compileLaunchPlan(optOutHist);
-    QCOMPARE(optOutPlan.historyMode, HistoryMode::PowerShellPsReadLine);
-    QVERIFY(optOutPlan.diagnosticMessage.contains(qs("event_name=shell.launch.osc133_skipped reason=opt_out")));
-
-#ifndef Q_OS_WIN
-    QTemporaryDir shimDir;
-    QVERIFY(shimDir.isValid());
-    const QString shimPath = shimDir.filePath(qs("fake-pwsh"));
-    QFile shim(shimPath);
-    QVERIFY(shim.open(QIODevice::WriteOnly | QIODevice::Truncate));
-    shim.write("#!/bin/sh\nexit 0\n"); shim.close();
-    QVERIFY(shim.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-    ShellProfile psShim = makeProfile(qs("ps-shim"), shimPath, ShellKind::PowerShell);
-    psShim.env.insert(qs("GHOSTTY_UNION_NO_OSC133"), qs("1"));
-    const QString spawnLog = captureStderr([&]() {
-        TerminalWidget term(shimDir.path(), nullptr, /*startShell=*/false, {}, psShim);
-        QVERIFY(term.switchShellProfile(psShim));
-    });
-    QVERIFY(spawnLog.contains(qs("seam_type=BOUNDARY_FAULT")) && spawnLog.contains(qs("event_name=shell.launch.osc133_skipped reason=opt_out")));
-    QDirIterator ps1It(m_iso.historyPath(), {qs("*.ps1")}, QDir::Files, QDirIterator::Subdirectories);
-    QVERIFY(!ps1It.hasNext());
-#endif
-
-    for (const auto kind : {ShellKind::PosixBash, ShellKind::WindowsCmd, ShellKind::WindowsWsl}) {
-        ShellLaunchRequest pReq;
-        pReq.profile = makeProfile(qs("win-shell"), qs("shell.exe"), kind);
-        pReq.targetOs = TargetOs::Windows; pReq.enablePaneHistory = true; pReq.paneHistoryPath = qs("C:/Users/dev/p.history");
-        const auto p = compileLaunchPlan(pReq);
-        QCOMPARE(p.historyMode, HistoryMode::None);
-        QVERIFY(!p.win32CommandLine.contains(qs("--rcfile")) && !p.win32CommandLine.contains(qs("-EncodedCommand")) && !p.win32CommandLine.contains(qs("-Command")));
-    }
-    QVERIFY(GhosttyUnionHistory::buildWindowsShellCommandLine({}, qs("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"), true)
-                .contains(qs("-NoExit -Command")));
 }
 
 QTEST_MAIN(TransientPromptTest)

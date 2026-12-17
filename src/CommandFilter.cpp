@@ -15,7 +15,7 @@ const QVector<QRegularExpression> &sensitivePatterns() {
     static const QVector<QRegularExpression> kPatterns = {
         QRegularExpression(
             QStringLiteral(
-                R"((?:^|[\s;|&(])(?:export\s+|env\s+|set\s+)?[A-Za-z0-9_.-]*(?:PASS|SECRET|TOKEN|API_KEY|PRIVATE_KEY|ACCESS_KEY|AUTH|CREDENTIAL|COOKIE)[A-Za-z0-9_.-]*=\S)"),
+                R"((?:^|[\s;|&(])(?:export\s+|env\s+|set\s+|\$(?:(?:env|global|script|local|private):)?)?[A-Za-z0-9_.-]*(?:PASS|SECRET|TOKEN|API_KEY|PRIVATE_KEY|ACCESS_KEY|AUTH|CREDENTIAL|COOKIE)[A-Za-z0-9_.-]*\s*=\s*\S)"),
             QRegularExpression::CaseInsensitiveOption),
         QRegularExpression(
             QStringLiteral(R"((?:^|[\s;|&(])(?:curl|wget)\b.*\s(?:-u|--user)(?:\s+\S|=\S|\S))"),
