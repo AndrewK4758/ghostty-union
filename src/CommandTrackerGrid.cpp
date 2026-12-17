@@ -44,23 +44,28 @@ bool isWideSpacer(GhosttyCell cell) {
 }
 
 template <typename Fn>
-void visitCellTextCodepoints(const GhosttyGridRef &ref, GhosttyCell cell, Fn &&fn) {
+bool visitCellTextCodepoints(const GhosttyGridRef &ref, GhosttyCell cell, Fn &&fn) {
     uint32_t stackBuf[8]{};
     size_t count = 0;
     const GhosttyResult res = ghostty_grid_ref_graphemes(&ref, stackBuf, 8, &count);
     if (res == GHOSTTY_SUCCESS && count > 0) {
         for (size_t i = 0; i < count; ++i) fn(stackBuf[i]);
-        return;
+        return true;
     }
     if (res == GHOSTTY_OUT_OF_SPACE && count > 0 && count <= 64) {
         std::vector<uint32_t> heapBuf(count);
-        if (ghostty_grid_ref_graphemes(&ref, heapBuf.data(), heapBuf.size(), &count) == GHOSTTY_SUCCESS) {
+        if (ghostty_grid_ref_graphemes(&ref, heapBuf.data(), heapBuf.size(), &count) == GHOSTTY_SUCCESS &&
+            count > 0) {
             for (size_t i = 0; i < count; ++i) fn(heapBuf[i]);
-            return;
+            return true;
         }
     }
     uint32_t cp = 0;
-    if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CODEPOINT, &cp) == GHOSTTY_SUCCESS && cp != 0) fn(cp);
+    if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CODEPOINT, &cp) == GHOSTTY_SUCCESS && cp != 0) {
+        fn(cp);
+        return true;
+    }
+    return false;
 }
 
 bool getRowBool(GhosttyTerminal terminal, uint32_t screenY, GhosttyRowData field) {
@@ -180,32 +185,6 @@ bool rowEndsWithSemanticInput(GhosttyTerminal terminal, uint32_t screenY, uint16
     return false;
 }
 
-bool rowHasSemanticInputInRange(GhosttyTerminal terminal,
-                                uint32_t screenY,
-                                uint16_t startCol,
-                                uint16_t endColExclusive) {
-    if (!terminal || startCol >= endColExclusive) return false;
-    uint16_t cols = 0;
-    if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLS, &cols) != GHOSTTY_SUCCESS || cols == 0) {
-        return false;
-    }
-    const uint16_t limit = std::min(endColExclusive, cols);
-    for (uint16_t col = startCol; col < limit; ++col) {
-        GhosttyGridRef cellRef{};
-        if (ghostty_terminal_grid_ref(terminal, makeScreenPoint(col, screenY), &cellRef) != GHOSTTY_SUCCESS) {
-            break;
-        }
-        GhosttyCell cell{};
-        if (ghostty_grid_ref_cell(&cellRef, &cell) != GHOSTTY_SUCCESS || isWideSpacer(cell)) continue;
-        GhosttyCellSemanticContent sem = GHOSTTY_CELL_SEMANTIC_OUTPUT;
-        if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &sem) == GHOSTTY_SUCCESS &&
-            sem == GHOSTTY_CELL_SEMANTIC_INPUT) {
-            return true;
-        }
-    }
-    return false;
-}
-
 } // namespace
 
 bool isScreenRowBlank(GhosttyTerminal terminal, uint32_t screenY, uint16_t cols) {
@@ -239,31 +218,56 @@ std::optional<uint64_t> computePromptPrefixHash(GhosttyTerminal terminal,
         cols == 0 || !resolveTrackedScreenPoint(pendingRef, pendingCoord)) {
         return std::nullopt;
     }
-    GhosttyPointCoordinate promptStartCoord{0, 0};
-    const bool hasPromptStart = resolveTrackedScreenPoint(promptStartRef, promptStartCoord);
-    uint32_t baseStartY =
-        (hasPromptStart && promptStartCoord.y <= pendingCoord.y) ? promptStartCoord.y : pendingCoord.y;
-    baseStartY = walkUpWrapContinuations(terminal, baseStartY);
-    const uint32_t scanStartY = (pendingCoord.y - baseStartY > kMaxScrapedRows)
-                                    ? (pendingCoord.y - kMaxScrapedRows)
-                                    : baseStartY;
-
+    const uint32_t inputLineStartY = walkUpWrapContinuations(terminal, pendingCoord.y);
     uint64_t hash = kFnv1aOffsetBasis;
-    for (uint32_t y = scanStartY; y <= pendingCoord.y; ++y) {
-        const uint16_t rowEndCol = (y == pendingCoord.y) ? std::min(pendingCoord.x, cols) : cols;
-        for (uint16_t col = 0; col < rowEndCol; ++col) {
-            GhosttyGridRef cellRef{};
-            GhosttyCell cell{};
-            if (!getCellAt(terminal, col, y, cellRef, cell) || isWideSpacer(cell)) continue;
-            bool hasText = false;
-            ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_TEXT, &hasText);
-            if (!hasText) continue;
-            visitCellTextCodepoints(cellRef, cell, [&](uint32_t cp) {
-                if (cp != 0 && cp != 0x20U) mixFnv1aCodepoint(hash, cp);
-            });
+    if (pendingCoord.x > 0 || inputLineStartY < pendingCoord.y) {
+        mixFnv1aCodepoint(hash, 0x120000U);
+        const uint32_t scanStartY = (pendingCoord.y - inputLineStartY > kMaxScrapedRows)
+                                        ? (pendingCoord.y - kMaxScrapedRows)
+                                        : inputLineStartY;
+        for (uint32_t y = scanStartY; y <= pendingCoord.y; ++y) {
+            const uint16_t rowEndCol = (y == pendingCoord.y) ? std::min(pendingCoord.x, cols) : cols;
+            for (uint16_t col = 0; col < rowEndCol; ++col) {
+                GhosttyGridRef cellRef{};
+                GhosttyCell cell{};
+                if (!getCellAt(terminal, col, y, cellRef, cell) || isWideSpacer(cell)) continue;
+                GhosttyCellSemanticContent sem = GHOSTTY_CELL_SEMANTIC_OUTPUT;
+                ghostty_cell_get(cell, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &sem);
+                mixFnv1aCodepoint(hash, 0x110000U + static_cast<uint32_t>(sem));
+                bool hasText = false;
+                ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_TEXT, &hasText);
+                const bool visited = hasText && visitCellTextCodepoints(cellRef, cell, [&](uint32_t cp) {
+                                         mixFnv1aCodepoint(hash, cp == 0 ? 0x20U : cp);
+                                     });
+                if (!visited) mixFnv1aCodepoint(hash, 0x20U);
+            }
         }
-        if (y < pendingCoord.y && !getRowBool(terminal, y, GHOSTTY_ROW_DATA_WRAP)) {
-            mixFnv1aCodepoint(hash, 0x0AU);
+        return hash;
+    }
+
+    mixFnv1aCodepoint(hash, 0x120001U);
+    GhosttyPointCoordinate promptStartCoord{0, 0};
+    if (resolveTrackedScreenPoint(promptStartRef, promptStartCoord) &&
+        promptStartCoord.y < pendingCoord.y) {
+        const uint32_t baseStartY = walkUpWrapContinuations(terminal, promptStartCoord.y);
+        const uint32_t scanStartY = (pendingCoord.y - baseStartY > kMaxScrapedRows)
+                                        ? (pendingCoord.y - kMaxScrapedRows)
+                                        : baseStartY;
+        for (uint32_t y = scanStartY; y < pendingCoord.y; ++y) {
+            for (uint16_t col = 0; col < cols; ++col) {
+                GhosttyGridRef cellRef{};
+                GhosttyCell cell{};
+                if (!getCellAt(terminal, col, y, cellRef, cell) || isWideSpacer(cell)) continue;
+                bool hasText = false;
+                ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_TEXT, &hasText);
+                if (!hasText) continue;
+                visitCellTextCodepoints(cellRef, cell, [&](uint32_t cp) {
+                    if (cp != 0 && cp != 0x20U) mixFnv1aCodepoint(hash, cp);
+                });
+            }
+            if (!getRowBool(terminal, y, GHOSTTY_ROW_DATA_WRAP)) {
+                mixFnv1aCodepoint(hash, 0x0AU);
+            }
         }
     }
     return hash;
@@ -301,31 +305,8 @@ AnchorResolution resolveAnchorForOutputStart(GhosttyTerminal terminal,
             getRowBool(terminal, startCoord.y, GHOSTTY_ROW_DATA_WRAP_CONTINUATION) &&
             startCoord.y > 0 && rowEndsWithSemanticInput(terminal, startCoord.y - 1, cols);
         if (promptContentChanged || collapsedMultiRow || collapsedSingleRow || collapsedWrapCont) {
-            GhosttyPointCoordinate promptStartCoord{0, 0};
-            const bool hasPromptStart = resolveTrackedScreenPoint(promptStartRef, promptStartCoord);
-            uint32_t anchorY = startCoord.y;
-            bool resolvedAnchor = false;
-            if (hasPromptStart && promptStartCoord.y < startCoord.y) {
-                const uint32_t scanStartY = (startCoord.y - promptStartCoord.y > kMaxScrapedRows)
-                                                ? (startCoord.y - kMaxScrapedRows)
-                                                : promptStartCoord.y;
-                for (uint32_t y = scanStartY; y < startCoord.y; ++y) {
-                    if (rowHasSemanticInputInRange(terminal, y, 0, cols)) {
-                        anchorY = walkUpWrapContinuations(terminal, y);
-                        resolvedAnchor = true;
-                        break;
-                    }
-                }
-            }
-            if (!resolvedAnchor) {
-                if (collapsedMultiRow || collapsedSingleRow || collapsedWrapCont) {
-                    const uint32_t collapsedY = (curX == 0 && endCoord.y > 0) ? (endCoord.y - 1) : endCoord.y;
-                    anchorY = walkUpWrapContinuations(terminal, collapsedY);
-                } else {
-                    anchorY = walkUpWrapContinuations(terminal, startCoord.y);
-                }
-            }
-            res.anchorCoord = GhosttyPointCoordinate{0, anchorY};
+            const uint32_t collapsedY = (curX == 0 && endCoord.y > 0) ? (endCoord.y - 1) : endCoord.y;
+            res.anchorCoord = GhosttyPointCoordinate{0, walkUpWrapContinuations(terminal, collapsedY)};
             res.collapsedUpward = true;
             return res;
         }

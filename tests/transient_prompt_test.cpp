@@ -160,9 +160,20 @@ void TransientPromptTest::testSoftWrappedTransientPromptAnchorsFirstVisibleRow()
                      "\r\x1b[A\x1b[J> " + wrapCmd + "\r\n"
                      "\x1b]133;C;cmdline_url=" + wrapCmdUrl + "\007ok\r\n\x1b]133;D;0\007");
     QCOMPARE(tracker->trackedRowCount(), 1);
-    QVERIFY(tracker->trackedCommandAtViewportRow(0).has_value());
+    QVERIFY(tracker->trackedCommandAtViewportRow(0).has_value() && !tracker->trackedCommandAtViewportRow(1).has_value());
     QCOMPARE(tracker->trackedCommandAtViewportRow(0)->normalizedCommand, QString::fromLatin1(wrapCmd));
-    QVERIFY(!tracker->trackedCommandAtViewportRow(1).has_value());
+
+    // 3->2 (short + 85-col soft-wrapped) and 2->2 transient collapses anchor on visible command row 1 (NOT header row 0).
+    for (const auto &c : QList<std::pair<QByteArray, QString>>{
+             {"\x1b]133;A\007line1\r\nline2\r\n> \x1b]133;B\007echo yyyyy\r\x1b[2A\x1b[Jshort1\r\n> echo yyyyy\r\n\x1b]133;C;cmdline_url=echo%20yyyyy\007ok\r\n\x1b]133;D;0\007", qs("echo yyyyy")},
+             {"\x1b]133;A\007line1\r\nline2\r\n> \x1b]133;B\007short\r\x1b[2A\x1b[Jshort1\r\n> " + wrapCmd + "\r\n\x1b]133;C;cmdline_url=" + wrapCmdUrl + "\007ok\r\n\x1b]133;D;0\007", QString::fromLatin1(wrapCmd)},
+             {"\x1b]133;A\007~/long/dir\r\nuser@host$ \x1b]133;B\007echo two_to_two\r\x1b[A\x1b[J~/dir\r\n> echo two_to_two\r\n\x1b]133;C;cmdline_url=echo%20two_to_two\007ok\r\n\x1b]133;D;0\007", qs("echo two_to_two")}}) {
+        resetPane(term, true);
+        term.feedVtBytes(c.first);
+        QCOMPARE(tracker->trackedRowCount(), 1);
+        QVERIFY(!tracker->trackedCommandAtViewportRow(0).has_value() && tracker->trackedCommandAtViewportRow(1).has_value() && !tracker->trackedCommandAtViewportRow(2).has_value());
+        QCOMPARE(tracker->trackedCommandAtViewportRow(1)->normalizedCommand, c.second);
+    }
 
     // Normal non-transient soft-wrapped single-line prompt (90-char prompt on 71-col pane):
     // bare 133;C, cmdline_url, and mid-prompt narrow resize all preserve normal capture with zero reanchor_applied.
@@ -187,6 +198,16 @@ void TransientPromptTest::testSoftWrappedTransientPromptAnchorsFirstVisibleRow()
     QCOMPARE(tracker->trackedRowCount(), 1);
     QCOMPARE(tracker->lastTrackedCommand(), qs("git diff"));
     QVERIFY(!reflowLog.contains(qs("workspace.capture.reanchor_applied")));
+
+    // Wide CJK glyph at right margin across 20->19 col SIGWINCH reflow preserves prompt fingerprint cleanly.
+    resetPane(term);
+    resizeCols(term, 20);
+    term.feedVtBytes("\x1b]133;A\007123456789012345678\xE4\xB8\xAD $ \x1b]133;B\007echo cjk_ok");
+    resizeCols(term, 19);
+    const QString cjkLog = captureStderr([&]() { term.feedVtBytes("\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007"); });
+    QCOMPARE(tracker->trackedRowCount(), 1);
+    QCOMPARE(tracker->lastTrackedCommand(), qs("echo cjk_ok"));
+    QVERIFY(!cjkLog.contains(qs("workspace.capture.reanchor_applied")));
 
     // 1-line wrapped transient prompt & 2-line incremental prefix-skip transient redraw:
     // cmdline_url anchors row 0; bare 133;C leading-space secret fails closed with zero rows.
@@ -228,8 +249,8 @@ void TransientPromptTest::testUnwrappedMultilineBareOsc133AndPowerShellSecretRej
         QVERIFY(mLog.contains(qs("branch_taken=rejected_control_or_size")));
     }
 
-    // 2-line transient + 2-line pasted/Esc+Enter, 1-line leftward shrink, leading-newline add_newline=true,
-    // 2-line untouched-header leftward shrink, and empty-PS1 transient collapse all fail closed on bare 133;C.
+    // Transient collapses (2-line pasted, leftward shrink, add_newline, empty-PS1, PS0-after-WINCH,
+    // newline-terminated -> empty, whitespace-shrink, and space-only prompt) all fail closed on bare 133;C.
     const QList<QByteArray> collapseBareCases = {
         "\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007 export API_KEY=supersecret\r\n  echo secret_live_widget_leak"
         "\r\x1b[2A\x1b[J>  export API_KEY=supersecret\r\n  echo secret_live_widget_leak\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
@@ -243,6 +264,11 @@ void TransientPromptTest::testUnwrappedMultilineBareOsc133AndPowerShellSecretRej
         "\r\x1b[J> export API_KEY=supersecret_tail_leak\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
         "\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007\r\necho secret_line2"
         "\r\x1b[2A\x1b[J\r\necho secret_line2\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
+        "\x1b]133;A\007~/dir\r\nuser@host:/very/long/dir$ \x1b]133;B\007x\r\x1b[Kuser@host:/very/long/dir$ \x1b]133;B\007 export API_KEY=supersecret_after_winch_999"
+        "\r\x1b[J> export API_KEY=supersecret_after_winch_999\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
+        "\x1b]133;A\007user@host ~/repo\r\n\x1b]133;B\007 export API_KEY=supersecret\r\x1b[A\x1b[J\r\nexport API_KEY=supersecret\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
+        "\x1b]133;A\007user@host $ \x1b]133;B\007 my_private_cmd\r\x1b[Juser@host$  my_private_cmd\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
+        "\x1b]133;A\007    \x1b]133;B\007 secret_cmd\r\x1b[J    secret_cmd\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007",
     };
     for (const QByteArray &trace : collapseBareCases) {
         resetPane(term, true);
@@ -252,7 +278,7 @@ void TransientPromptTest::testUnwrappedMultilineBareOsc133AndPowerShellSecretRej
         QVERIFY(cLog.contains(qs("branch_taken=rejected_empty")) && !cLog.contains(qs("prod_token_999")));
     }
 
-    // Normal 2-line prompt (1-line accepted, 2-line rejected as ControlChars) & fallback Bash 2-line Ctrl+R non-regression.
+    // Normal 2-line prompt (1-line accepted, 2-line rejected as ControlChars) & non-regression cases.
     resetPane(term, true);
     term.feedVtBytes("\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007git status\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
     QCOMPARE(tracker->trackedRowCount(), 1);
@@ -265,47 +291,21 @@ void TransientPromptTest::testUnwrappedMultilineBareOsc133AndPowerShellSecretRej
     QCOMPARE(tracker->trackedRowCount(), 0);
     QVERIFY(norm2Log.contains(qs("branch_taken=rejected_control_or_size")));
 
-    // Fallback Bash 2-line Ctrl+R/SIGWINCH redraws line 2 "$ " in SEMANTIC_INPUT right before 133;B -> accepted, zero reanchor.
-    resetPane(term, true);
-    const QString ctrlRLog = captureStderr([&]() {
-        term.feedVtBytes("\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007x\r\x1b[K$ \x1b]133;B\007echo ok\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
-    });
-    QCOMPARE(tracker->trackedRowCount(), 1);
-    QCOMPARE(tracker->lastTrackedCommand(), qs("echo ok"));
-    QVERIFY(!ctrlRLog.contains(qs("workspace.capture.reanchor_applied")));
-
-    // Fallback Bash 2-line PS1 redrawn in SEMANTIC_INPUT before 133;B, THEN overwritten leftward by PS0 transient -> fail closed.
-    resetPane(term, true);
-    const QString ps0AfterWinchLog = captureStderr([&]() {
-        term.feedVtBytes("\x1b]133;A\007~/dir\r\nuser@host:/very/long/dir$ \x1b]133;B\007x"
-                         "\r\x1b[Kuser@host:/very/long/dir$ \x1b]133;B\007 export API_KEY=supersecret_after_winch_999"
-                         "\r\x1b[J> export API_KEY=supersecret_after_winch_999\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
-    });
-    QCOMPARE(tracker->trackedRowCount(), 0);
-    QVERIFY(tracker->lastTrackedCommand().isEmpty() && ps0AfterWinchLog.contains(qs("branch_taken=rejected_empty")));
-
-    // Fallback Bash 2-line PS1 whose 2nd line wraps across 2 rows in SEMANTIC_INPUT before 133;B -> normal command accepted.
+    // Non-regression: Bash 2-line Ctrl+R, Bash 2-line wrapped line 2 redraw, and 2-line line-1 right-side status clear.
     resizeCols(term, 71);
-    resetPane(term, true);
     const QByteArray wrapLine2 = "user@host:/" + QByteArray(78, 'p') + "$ ";
-    const QString bash2WrapLog = captureStderr([&]() {
-        term.feedVtBytes("\x1b]133;A\007~/dir\r\n" + wrapLine2 + "\x1b]133;B\007x"
-                         "\r\x1b[A\x1b[J" + wrapLine2 + "\x1b]133;B\007echo bash_2line_wrap_winch\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
-    });
-    QCOMPARE(tracker->trackedRowCount(), 1);
-    QCOMPARE(tracker->lastTrackedCommand(), qs("echo bash_2line_wrap_winch"));
-    QVERIFY(!bash2WrapLog.contains(qs("workspace.capture.reanchor_applied")));
+    for (const auto &okCase : QList<std::pair<QByteArray, QString>>{
+             {"\x1b]133;A\007~/dir\r\n$ \x1b]133;B\007x\r\x1b[K$ \x1b]133;B\007echo ok\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007", qs("echo ok")},
+             {"\x1b]133;A\007~/dir\r\n" + wrapLine2 + "\x1b]133;B\007x\r\x1b[A\x1b[J" + wrapLine2 + "\x1b]133;B\007echo bash_2line_wrap_winch\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007", qs("echo bash_2line_wrap_winch")},
+             {"\x1b]133;A\007~/repo   git:main\r\n$ \x1b]133;B\007echo line1_rprompt_cleared\r\n\x1b[2A\x1b[9G\x1b[K\x1b[2B\r\x1b]133;C\007ok\r\n\x1b]133;D;0\007", qs("echo line1_rprompt_cleared")}}) {
+        resetPane(term, true);
+        const QString okLog = captureStderr([&]() { term.feedVtBytes(okCase.first); });
+        QCOMPARE(tracker->trackedRowCount(), 1);
+        QCOMPARE(tracker->lastTrackedCommand(), okCase.second);
+        QVERIFY(!okLog.contains(qs("workspace.capture.reanchor_applied")));
+    }
 
-    // Newline-terminated PROMPT=$'user@host ~/repo\n' (startCoord.x == 0) collapsing to empty PROMPT='' fails closed;
-    // degenerate PROMPT=$'\n' -> '' with explicit %20 sentinel fails closed as LeadingWhitespace.
-    resetPane(term, true);
-    const QString nlCollapseLog = captureStderr([&]() {
-        term.feedVtBytes("\x1b]133;A\007user@host ~/repo\r\n\x1b]133;B\007 export API_KEY=supersecret"
-                         "\r\x1b[A\x1b[J\r\nexport API_KEY=supersecret\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
-    });
-    QCOMPARE(tracker->trackedRowCount(), 0);
-    QVERIFY(tracker->lastTrackedCommand().isEmpty() && nlCollapseLog.contains(qs("branch_taken=rejected_empty")));
-
+    // Explicit %20 sentinel on degenerate PROMPT=$'\n' -> '' fails closed as LeadingWhitespace.
     resetPane(term, true);
     const QString sentinelLog = captureStderr([&]() {
         term.feedVtBytes("\x1b]133;A\007\r\n\x1b]133;B\007echo secret_tail\r\n\x1b]133;C;cmdline_url=%20\007ok\r\n\x1b]133;D;0\007");
