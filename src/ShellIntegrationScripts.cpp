@@ -101,7 +101,7 @@ QByteArray zshEnvWrapperScript() {
         "        'builtin' 'local' '_gu_fd'=\"${_ghostty_fd:-1}\"\n"
         "        'builtin' 'local' '_gu_cmd'=\"${1-}\"\n"
         "        if [[ -z \"$_gu_cmd\" || \"$_gu_cmd\" == [[:space:]]* || \"$_gu_cmd\" == *[[:cntrl:]]* ]] || (( ${#_gu_cmd} > 4096 )); then\n"
-        "            'builtin' 'print' '-rnu' \"$_gu_fd\" -- $'\\e]133;C\\a'\n"
+        "            'builtin' 'print' '-rnu' \"$_gu_fd\" -- $'\\e]133;C;cmdline_url=%20\\a'\n"
         "            return\n"
         "        fi\n"
         "        'builtin' 'setopt' 'nocasematch'\n"
@@ -112,14 +112,14 @@ QByteArray zshEnvWrapperScript() {
         "           || \"$_gu_cmd\" =~ '(^|[[:space:];|&(])sshpass($|[^[:alnum:]_])' \\\n"
         "           || \"$_gu_cmd\" =~ '(^|[[:space:];|&(])sudo[[:space:]](.*[[:space:]])?-[A-Za-z]*S($|[^[:alnum:]_])' \\\n"
         "           || \"$_gu_cmd\" =~ '[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]/@]*:[^[:space:]/@]+@' ]]; then\n"
-        "            'builtin' 'print' '-rnu' \"$_gu_fd\" -- $'\\e]133;C\\a'\n"
+        "            'builtin' 'print' '-rnu' \"$_gu_fd\" -- $'\\e]133;C;cmdline_url=%20\\a'\n"
         "            return\n"
         "        fi\n"
         "        'builtin' 'unsetopt' 'nocasematch'\n"
         "        if [[ \"$_gu_cmd\" =~ '(^|[^[:alnum:]_])Basic[[:space:]]+[A-Za-z0-9+/=]{4,}' \\\n"
         "           || \"$_gu_cmd\" =~ '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----' \\\n"
         "           || \"$_gu_cmd\" =~ \"(^|[[:space:]\\\"'=:])(ghp_[A-Za-z0-9_]+|gho_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]+)\" ]]; then\n"
-        "            'builtin' 'print' '-rnu' \"$_gu_fd\" -- $'\\e]133;C\\a'\n"
+        "            'builtin' 'print' '-rnu' \"$_gu_fd\" -- $'\\e]133;C;cmdline_url=%20\\a'\n"
         "            return\n"
         "        fi\n"
         "        'builtin' 'local' '_gu_enc'=\"\" '_gu_c' '_gu_hex'\n"
@@ -358,7 +358,7 @@ Remove-Variable __gu_h -ErrorAction SilentlyContinue
                             $__gu_enc = [System.Uri]::EscapeDataString($__gu_line)
                             [System.Console]::Write("$__gu_e]133;C;cmdline_url=$__gu_enc$__gu_b")
                         } else {
-                            [System.Console]::Write("$__gu_e]133;C$__gu_b")
+                            [System.Console]::Write("$__gu_e]133;C;cmdline_url=%20$__gu_b")
                         }
                     } catch {
                         $global:__gu_osc133_clm = $true

@@ -182,7 +182,7 @@ void ShellIntegrationTest::testLiveZshPromptOneHandoffSecretFilterAndOptOut() {
         }
     }
 
-    // Fail-closed emitter guards: leading space, LF, ESC, >4096B, AND inline secrets omit cmdline_url.
+    // Fail-closed emitter guards: emit explicit %20 sentinel with zero user bytes on the wire.
     const QByteArray guardOut = runZsh(qs(
         "source \"$1\"; "
         "_ghostty_union_emit_133c ' private-cmd'; "
@@ -193,8 +193,10 @@ void ShellIntegrationTest::testLiveZshPromptOneHandoffSecretFilterAndOptOut() {
         "_ghostty_union_emit_133c 'curl -u user:pass https://x'; "
         "_ghostty_union_emit_133c 'gh auth login ghp_1234567890abcdef'; "
         "_ghostty_union_emit_133c 'sudo -S id'"));
-    QCOMPARE(guardOut.count("\x1b]133;C\x07"), 8);
-    QVERIFY(!guardOut.contains("cmdline_url"));
+    QCOMPARE(guardOut.count("\x1b]133;C;cmdline_url=%20\x07"), 8);
+    for (const char *leaked : {"private-cmd", "line1", "supersecret", "user:pass", "ghp_"}) {
+        QVERIFY(!guardOut.contains(leaked));
+    }
 
     // Benign commands with lowercase 'basic' or substring 'sk-' MUST emit cmdline_url.
     const QByteArray benignOut = runZsh(qs(
@@ -291,6 +293,7 @@ void ShellIntegrationTest::testCrossOsPowerShellEncodedInitGuardsConflictArgsAnd
     QVERIFY(oscOnly.contains(qs("Test-Path Variable:global:LASTEXITCODE")) && oscOnly.contains(qs("$(Get-Location)")));
     QVERIFY(!oscOnly.contains(qs("$executionContext.SessionState.Path.CurrentLocation")));
     QVERIFY(oscOnly.contains(qs("Write-Error '' -ErrorAction Ignore")) && oscOnly.contains(qs("$global:__gu_osc133_clm")));
+    QVERIFY(oscOnly.contains(qs("]133;C;cmdline_url=%20$__gu_b")) && oscOnly.contains(qs("Write-Host -NoNewline (\"$__gu_e]133;C$__gu_b\")")));
     QVERIFY(oscOnly.contains(qs("-cnotmatch")) && oscOnly.contains(qs("sudo\\b")) && oscOnly.contains(qs("global|script|local|private")));
     QVERIFY(!oscOnly.contains(qs("AddToHistoryHandler")) && !oscOnly.contains(qs("[scriptblock]::Create")) &&
             !oscOnly.contains(qs("GHOSTTY_UNION_PS_INIT")) && !oscOnly.contains(qs("ReadLine()")));

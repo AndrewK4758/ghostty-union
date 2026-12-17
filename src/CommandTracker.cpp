@@ -50,7 +50,7 @@ void CommandTracker::clearTrackedRows() {
         ghostty_tracked_grid_ref_free(m_pendingInputRef);
         m_pendingInputRef = nullptr;
     }
-    m_pendingPrefixHadInput = false;
+    m_pendingPromptHash.reset();
     m_seenInputStart = false;
     m_hasContinuationPrompt = false;
     m_outputActive = false;
@@ -103,7 +103,7 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
             ghostty_tracked_grid_ref_free(m_promptStartRef);
             m_promptStartRef = nullptr;
         }
-        m_pendingPrefixHadInput = false;
+        m_pendingPromptHash.reset();
         m_seenInputStart = false;
         m_hasContinuationPrompt = false;
         m_outputActive = false;
@@ -119,7 +119,7 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
                 ghostty_tracked_grid_ref_free(m_pendingInputRef);
                 m_pendingInputRef = nullptr;
             }
-            m_pendingPrefixHadInput = false;
+            m_pendingPromptHash.reset();
             m_seenInputStart = false;
             m_hasContinuationPrompt = false;
             m_outputActive = false;
@@ -144,7 +144,7 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
             ghostty_tracked_grid_ref_free(m_pendingInputRef);
             m_pendingInputRef = nullptr;
         }
-        m_pendingPrefixHadInput = false;
+        m_pendingPromptHash.reset();
         m_outputActive = false;
         if (!isPrimaryScreen) return;
         m_seenInputStart = true;
@@ -156,12 +156,8 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
                                   .value = {.coordinate = {.x = curX, .y = curY}}};
             if (ghostty_terminal_grid_ref_track(terminal, pt, &m_pendingInputRef) == GHOSTTY_SUCCESS &&
                 m_pendingInputRef) {
-                GhosttyPointCoordinate initCoord{0, 0};
-                if (ghostty_tracked_grid_ref_point(m_pendingInputRef, GHOSTTY_POINT_TAG_SCREEN, &initCoord) ==
-                        GHOSTTY_SUCCESS &&
-                    initCoord.x > 0) {
-                    m_pendingPrefixHadInput = rowHasSemanticInputInRange(terminal, initCoord.y, 0, initCoord.x);
-                }
+                m_pendingPromptHash =
+                    computePromptPrefixHash(terminal, m_promptStartRef, m_pendingInputRef);
             }
         }
         return;
@@ -170,7 +166,7 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
 
     ScopedTrackedRef promptStart{std::exchange(m_promptStartRef, nullptr)};
     ScopedTrackedRef pending{std::exchange(m_pendingInputRef, nullptr)};
-    const bool pendingPrefixHadInput = std::exchange(m_pendingPrefixHadInput, false);
+    const std::optional<uint64_t> pendingPromptHash = std::exchange(m_pendingPromptHash, std::nullopt);
     m_seenInputStart = false;
     if (m_outputActive) {
         m_hasContinuationPrompt = false;
@@ -194,7 +190,7 @@ void CommandTracker::onSemanticPrompt(GhosttyTerminal terminal,
     }
 
     const AnchorResolution resolution =
-        resolveAnchorForOutputStart(terminal, promptStart.ref, pending.ref, pendingPrefixHadInput);
+        resolveAnchorForOutputStart(terminal, promptStart.ref, pending.ref, pendingPromptHash);
     GhosttyPointCoordinate anchorCoord = resolution.anchorCoord;
     QString rawCommand;
     if (event->command.len > 0 && event->command.ptr != nullptr) {

@@ -274,6 +274,45 @@ void TransientPromptTest::testUnwrappedMultilineBareOsc133AndPowerShellSecretRej
     QCOMPARE(tracker->lastTrackedCommand(), qs("echo ok"));
     QVERIFY(!ctrlRLog.contains(qs("workspace.capture.reanchor_applied")));
 
+    // Fallback Bash 2-line PS1 redrawn in SEMANTIC_INPUT before 133;B, THEN overwritten leftward by PS0 transient -> fail closed.
+    resetPane(term, true);
+    const QString ps0AfterWinchLog = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007~/dir\r\nuser@host:/very/long/dir$ \x1b]133;B\007x"
+                         "\r\x1b[Kuser@host:/very/long/dir$ \x1b]133;B\007 export API_KEY=supersecret_after_winch_999"
+                         "\r\x1b[J> export API_KEY=supersecret_after_winch_999\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 0);
+    QVERIFY(tracker->lastTrackedCommand().isEmpty() && ps0AfterWinchLog.contains(qs("branch_taken=rejected_empty")));
+
+    // Fallback Bash 2-line PS1 whose 2nd line wraps across 2 rows in SEMANTIC_INPUT before 133;B -> normal command accepted.
+    resizeCols(term, 71);
+    resetPane(term, true);
+    const QByteArray wrapLine2 = "user@host:/" + QByteArray(78, 'p') + "$ ";
+    const QString bash2WrapLog = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007~/dir\r\n" + wrapLine2 + "\x1b]133;B\007x"
+                         "\r\x1b[A\x1b[J" + wrapLine2 + "\x1b]133;B\007echo bash_2line_wrap_winch\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 1);
+    QCOMPARE(tracker->lastTrackedCommand(), qs("echo bash_2line_wrap_winch"));
+    QVERIFY(!bash2WrapLog.contains(qs("workspace.capture.reanchor_applied")));
+
+    // Newline-terminated PROMPT=$'user@host ~/repo\n' (startCoord.x == 0) collapsing to empty PROMPT='' fails closed;
+    // degenerate PROMPT=$'\n' -> '' with explicit %20 sentinel fails closed as LeadingWhitespace.
+    resetPane(term, true);
+    const QString nlCollapseLog = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007user@host ~/repo\r\n\x1b]133;B\007 export API_KEY=supersecret"
+                         "\r\x1b[A\x1b[J\r\nexport API_KEY=supersecret\r\n\x1b]133;C\007ok\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 0);
+    QVERIFY(tracker->lastTrackedCommand().isEmpty() && nlCollapseLog.contains(qs("branch_taken=rejected_empty")));
+
+    resetPane(term, true);
+    const QString sentinelLog = captureStderr([&]() {
+        term.feedVtBytes("\x1b]133;A\007\r\n\x1b]133;B\007echo secret_tail\r\n\x1b]133;C;cmdline_url=%20\007ok\r\n\x1b]133;D;0\007");
+    });
+    QCOMPARE(tracker->trackedRowCount(), 0);
+    QVERIFY(tracker->lastTrackedCommand().isEmpty() && sentinelLog.contains(qs("branch_taken=rejected_leading_space")));
+
     // PowerShell bare 133;C secret variable assignments fail closed in CommandFilter.
     resetPane(term, true);
     for (const QByteArray &secretCmd : {QByteArray("$env:API_KEY = 'supersecret123'"),
