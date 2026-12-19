@@ -4,6 +4,7 @@
 #include "ShellLauncher.h"
 #include "ShellProfile.h"
 #include "StatsBarWidget.h"
+#include "VpnPopupWidget.h"
 #include "TerminalLink.h"
 #include "TerminalTabPane.h"
 #include "TerminalWidget.h"
@@ -720,12 +721,13 @@ private Q_SLOTS:
         if (!bar.vpnIp().isEmpty()) {
             QVERIFY(!bar.vpnInterface().isEmpty());
             QCOMPARE(summaries[vpnIdx], QStringLiteral("VPN %1").arg(bar.vpnIp()));
-            QApplication::clipboard()->setText(QStringLiteral("stale"));
-            QTest::mouseClick(vpnCard, Qt::LeftButton, Qt::NoModifier, QPoint(20, 24));
-            QCOMPARE(QApplication::clipboard()->text(), bar.vpnIp());
         } else {
             QCOMPARE(summaries[vpnIdx], QStringLiteral("VPN off"));
         }
+        QVERIFY(bar.vpnPopup() != nullptr);
+        QTest::mouseClick(vpnCard, Qt::LeftButton, Qt::NoModifier, QPoint(20, 24));
+        QVERIFY(bar.vpnPopup()->isVisible());
+        bar.vpnPopup()->hide();
     }
 
     [[maybe_unused]] static void testStatsBarDynamicVpnDetection() {

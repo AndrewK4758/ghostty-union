@@ -24,7 +24,7 @@ A native Qt6 Widgets cross-platform terminal emulator (**Linux**, **WSL2**, **ma
   - Non-destructive manual soft reset (`Ctrl+Shift+K` or right-click **Reset Input Modes**) cancels unfinished escape sequences and restores normal input without clearing scrollback.
 
 ### Mounted System Telemetry Bar (`74px`)
-- **Live oscilloscope cards:** CPU load + max package temperature, RAM used (GiB & %), dynamically enumerated 1-to-N GPU cards (load, temperature, power, plus NVIDIA hotplug detection via `/proc/driver/nvidia/gpus`), network throughput + private/public IPv4 (click top row to copy private IP, bottom row to copy public IP), VPN tunnel beacon (click to copy tunnel IP), and a 1-second chronometer.
+- **Live oscilloscope cards:** CPU load + max package temperature, RAM used (GiB & %), dynamically enumerated 1-to-N GPU cards (load, temperature, power, plus NVIDIA hotplug detection via `/proc/driver/nvidia/gpus`), network throughput + private/public IPv4 (click top row to copy private IP, bottom row to copy public IP), interactive WireGuard VPN tunnel card with per-tunnel `↓`/`↑` traffic indicators (click to open the multi-tunnel VPN menu), and a 1-second chronometer.
 - **Power-aware & resilient:** Automatically unsubscribes from `org.kde.ksystemstats1` sensor updates whenever the window is minimized or hidden, and automatically reconnects, rediscovers GPUs, and re-subscribes across `org.kde.ksystemstats1` / `plasma-ksystemstats.service` restarts (with a 2-second disconnect grace period before clearing stale readouts or triggering D-Bus reactivation).
 
 ### Tabs & Dynamic Splits
@@ -147,7 +147,7 @@ gsettings set org.gnome.desktop.wm.keybindings switch-to-workspace-right "[]"
 | **FiraCode Nerd Font** | Optional | Preferred font (`FiraCode Nerd Font SemBd`); falls back to the system monospace font if not installed. |
 
 ### Telemetry & Network Notes
-- **VPN telemetry card:** Dynamically detects active WireGuard and VPN tunnels across **Linux** (`DEVTYPE=wireguard` in `/sys/class/net/*/uevent`, `tun_flags`, plus `wg*`/`tun*`/`tap*`/`tailscale*`/`zt*`/`nordlynx*`/`mullvad*`/`proton*` names — including custom names like `wg-andrew`, `home-lan`, or `btg`), **macOS** (`utun*`, `wg*`, `tun*`, `tailscale*`, `ipsec*`, `ppp*`), and **Windows** (`GetAdaptersAddresses` matching `"WireGuard Tunnel"`, `Wintun`, `OpenVPN`, `Tailscale`, etc., excluding Hyper-V/WSL/Teredo pseudo-adapters). Displays the active tunnel name and IPv4 address; set `GHOSTTY_UNION_VPN_INTERFACE` to prioritize a specific interface when multiple tunnels are active.
+- **VPN telemetry card & multi-tunnel WireGuard menu:** Dynamically detects active WireGuard and VPN tunnels across **Linux** (`DEVTYPE=wireguard` in `/sys/class/net/*/uevent`, `tun_flags`, plus `wg*`/`tun*`/`tap*`/`tailscale*`/`zt*`/`nordlynx*`/`mullvad*`/`proton*` names — including custom names like `wg-andrew`, `home-lan`, or `btg`), **macOS** (`utun*`, `wg*`, `tun*`, `tailscale*`, `ipsec*`, `ppp*`), and **Windows** (`GetAdaptersAddresses` matching `"WireGuard Tunnel"`, `Wintun`, `OpenVPN`, `Tailscale`, etc., excluding Hyper-V/WSL/Teredo pseudo-adapters). Click the VPN card to open a stay-open Solar Forge menu listing available WireGuard profiles (`nmcli` on Linux, `scutil --nc list` plus filename-only `.conf` discovery on macOS, `sc.exe` services plus filename-only `Configurations` discovery on Windows), toggle any number of tunnels concurrently, copy individual tunnel IPs, and view independent per-tunnel `↓`/`↑` traffic indicators in both the menu and the adaptive `64px` card (`0`, `1`, `2-3`, and `4+` with `+N` overflow badge). Set `GHOSTTY_UNION_VPN_INTERFACE` to prioritize a specific interface when multiple tunnels are active.
 - **Public IP lookup:** Periodically queries `api4.ipify.org` (with fallbacks to `ipv4.icanhazip.com` and `ifconfig.me/ip`) for the NET card's `PUB` readout.
 
 ---
@@ -381,6 +381,7 @@ ghostty-union --help                  # Show CLI options
 │   ├── ShellLauncherCwd.cpp # Shell-aware initial/live/restored CWD and cross-namespace WSL/Windows sanitization
 │   ├── UpdateChecker.{h,cpp} # SemVer release checker, throttle state, & script path resolution
 │   ├── StatsBarWidget.{h,cpp} # 74px live telemetry cockpit bar (ksystemstats + NET/VPN/clock)
+│   ├── Vpn{Types,Backend,Manager,Parsers,CardPainter,PopupStyle,PopupWidget}.* & {Linux,MacOs,Windows}VpnBackend.* # Cross-platform multi-WireGuard VPN menu & per-tunnel traffic indicators
 │   ├── TerminalTabPane.{h,cpp} # Dynamic split tree, drag-and-drop swap/dock/detach, zoom
 │   ├── TerminalWidget.{h,cpp}  # libghostty-vt surface, PTY, renderer, OSC 133;D sanitization
 │   ├── TerminalVtConfig.{h,cpp} # libghostty-vt options, bounded OSC 52/5522 clipboard, & terminfo probe
@@ -391,5 +392,5 @@ ghostty-union --help                  # Show CLI options
 │   ├── TerminalLink{,Launcher}.{h,cpp} & KeyMap.{h,cpp} # Links, direct-argv opener, & Qt->Ghostty key mapping
 │   └── Theme.h              # Solar Forge chrome & terminal palettes (Solar Forge, Ollie)
 ├── third_party/tomlplusplus/ # Vendored MIT-licensed toml++ v3.4.0 single-header parser
-└── tests/                   # QtTest suites: config, keybinds, config_ui, config_reload, help_guide, workspace_{store,ui}, command_tracker, smoke
+└── tests/                   # QtTest suites: config, keybinds, config_ui, config_reload, help_guide, workspace_{store,ui}, command_tracker, vpn, smoke
 ```
