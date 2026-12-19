@@ -1,7 +1,9 @@
 #pragma once
 
 #include "AppConfig.h"
+#include "VpnTypes.h"
 
+#include <QHash>
 #include <QPointer>
 #include <QWidget>
 
@@ -16,6 +18,8 @@ class QNetworkReply;
 class QPaintEvent;
 class QTimer;
 class StatsCardWidget;
+class VpnManager;
+class VpnPopupWidget;
 
 #if GHOSTTY_UNION_USE_KSYSGUARD
 class QDBusServiceWatcher;
@@ -98,6 +102,10 @@ public:
     [[nodiscard]] QString publicIp() const { return m_lastPublicIp; }
     [[nodiscard]] QString vpnIp() const { return m_lastVpnIp; }
     [[nodiscard]] QString vpnInterface() const { return m_lastVpnInterface; }
+    [[nodiscard]] VpnManager *vpnManager() const { return m_vpnManager; }
+    [[nodiscard]] VpnPopupWidget *vpnPopup() const { return m_vpnPopup; }
+    void setVpnManagerForTesting(VpnManager *manager);
+    void setVpnTunnelsForTesting(const QList<VpnCardTunnelRow> &tunnels);
     void setPublicIpForTesting(const QString &ip);
 
     static bool isIntegratedGpuName(const QString &name);
@@ -116,8 +124,11 @@ public:
                                        const QString &sysNetRoot = QStringLiteral("/sys/class/net"));
     static bool isLinuxTunInterface(const QString &ifName,
                                     const QString &sysNetRoot = QStringLiteral("/sys/class/net"));
+    static QList<ActiveVpnInfo> selectActiveVpns(const QList<VpnInterfaceCandidate> &candidates,
+                                                 const QString &preferredInterface = QString());
     static ActiveVpnInfo selectActiveVpn(const QList<VpnInterfaceCandidate> &candidates,
                                          const QString &preferredInterface = QString());
+    static QList<ActiveVpnInfo> queryActiveVpns(const QString &preferredInterface = QString());
     static ActiveVpnInfo queryActiveVpn(const QString &preferredInterface = QString());
 
     static bool parseLinuxProcStat(const QByteArray &content, quint64 &idleTicks, quint64 &totalTicks);
@@ -169,6 +180,8 @@ private:
     void requestPublicIpEndpoint(int endpointIndex);
     void schedulePublicIpRefresh();
     void updateNetToolTip() const;
+    void connectVpnManagerSignals();
+    void syncVpnCardFromState(const QList<ActiveVpnInfo> &osVpns);
     [[nodiscard]] QString formatPercentValue(const QString &sensorId) const;
     [[nodiscard]] QString formatTempValue(const QString &sensorId) const;
     [[nodiscard]] QString formatRateCompact(const QString &sensorId) const;
@@ -211,6 +224,13 @@ private:
     StatsCardWidget *m_vpnCard = nullptr;
     ClockPillWidget *m_clockPill = nullptr;
     QTimer *m_clockTimer = nullptr;
+    VpnManager *m_vpnManager = nullptr;
+    VpnPopupWidget *m_vpnPopup = nullptr;
+    QHash<QString, VpnTrafficSample> m_externalVpnSamples;
+    QHash<QString, double> m_externalVpnRxBps;
+    QHash<QString, double> m_externalVpnTxBps;
+    qint64 m_lastVpnSampleMs = 0;
+    bool m_testingVpnOverride = false;
 
     QNetworkAccessManager *m_netAccess = nullptr;
     QPointer<QNetworkReply> m_publicIpReply;

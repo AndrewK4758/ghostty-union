@@ -1,5 +1,8 @@
 #include "StatsBarWidget.h"
 #include "Theme.h"
+#include "VpnCardPainter.h"
+#include "VpnManager.h"
+#include "VpnPopupWidget.h"
 
 #if GHOSTTY_UNION_USE_KSYSGUARD
 #include <systemstats/DBusInterface.h>
@@ -652,6 +655,12 @@ public:
         update();
     }
 
+    void setVpnTunnels(const QList<VpnCardTunnelRow> &tunnels) {
+        m_vpnTunnels = tunnels;
+        syncVpnPulseState();
+        update();
+    }
+
     void pushGaugeSample(double pct) {
         pushBoundedSample(m_primaryHistory, std::clamp(pct, 0.0, 100.0));
         update();
@@ -1220,106 +1229,21 @@ private:
     }
 
     void paintVpnStatus(QPainter &p) const {
-        constexpr int leftPad = 10;
-        const int rightEdge = width() - 9;
-
-        // Top row: live animated beacon + VPN badge + right status state
-        const qreal cy = 15.0;
-        constexpr qreal cx = 17.0;
-        if (m_online) {
-            const qreal pulse = std::sin(m_vpnPulsePhase * 3.14159265358979323846);
-            const qreal haloR = 5.6 + 3.6 * pulse;
-            QColor halo = m_accent;
-            halo.setAlpha(static_cast<int>(86.0 - 54.0 * pulse));
-            p.setPen(Qt::NoPen);
-            p.setBrush(halo);
-            p.drawEllipse(QPointF(cx, cy), haloR, haloR);
-
-            p.setBrush(m_accent);
-            p.drawEllipse(QPointF(cx, cy), 3.8, 3.8);
-            p.setBrush(QColor(255, 255, 255, 175));
-            p.drawEllipse(QPointF(cx - 1.0, cy - 1.0), 1.15, 1.15);
-        } else {
-            p.setBrush(Qt::NoBrush);
-            p.setPen(QPen(QColor(GhosttyUnionTheme::kDimTextHex), 1.4));
-            p.drawEllipse(QPointF(cx, cy), 3.6, 3.6);
-        }
-
-        const QFontMetrics fmTag(m_tagFont);
-        const QString vpnLabel = QStringLiteral("VPN");
-        const int pillW = std::min(fmTag.horizontalAdvance(vpnLabel) + 10, std::max(0, rightEdge - 26));
-        if (pillW >= 18) {
-            const QRectF pillRect(26.0, 7.0, static_cast<qreal>(pillW), 16.0);
-            QColor pillBg = m_accent;
-            pillBg.setAlpha(m_online ? 38 : 22);
-            QColor pillBorder = m_accent;
-            pillBorder.setAlpha(m_online ? 115 : 65);
-            p.setBrush(pillBg);
-            p.setPen(QPen(pillBorder, 0.9));
-            p.drawRoundedRect(pillRect, 4.5, 4.5);
-
-            p.setFont(m_tagFont);
-            p.setPen(m_online ? m_accent.lighter(118) : QColor(GhosttyUnionTheme::kDimTextHex));
-            p.drawText(pillRect, Qt::AlignCenter, vpnLabel);
-        }
-
-        const int stateLeft = 26 + pillW + 6;
-        const int availStateW = rightEdge - stateLeft;
-        if (availStateW >= 34) {
-            p.setFont(m_microFont);
-            p.setPen(m_online ? QColor(GhosttyUnionTheme::kGreenHex) : QColor(GhosttyUnionTheme::kDimTextHex));
-            const QString rawState = m_online
-                                         ? (!m_vpnInterface.isEmpty() ? m_vpnInterface : QStringLiteral("ACTIVE"))
-                                         : QStringLiteral("IDLE");
-            const QString stateText = QFontMetrics(m_microFont).elidedText(rawState, Qt::ElideRight, availStateW);
-            p.drawText(QRect(stateLeft, 7, availStateW, 16), Qt::AlignVCenter | Qt::AlignRight, stateText);
-        }
-
-        // Middle readout: tunnel IP or status (cleanly stripped of redundant "VPN " prefix)
-        const int textW = std::max(0, rightEdge - leftPad);
-        if (textW > 0) {
-            QString display;
-            if (m_copiedFlash) {
-                display = m_copiedMessage;
-            } else if (m_online && m_valueText.startsWith(QLatin1String("VPN "))) {
-                display = m_valueText.mid(4);
-            } else if (!m_online) {
-                display = QStringLiteral("No tunnel");
-            } else {
-                display = m_valueText;
-            }
-            p.setFont(m_valueFont);
-            p.setPen(m_copiedFlash
-                         ? QColor(GhosttyUnionTheme::kGoldHex)
-                         : (m_online ? QColor(GhosttyUnionTheme::kChromeTextHex)
-                                     : QColor(GhosttyUnionTheme::kDimTextHex)));
-            const QFontMetrics fmVal(m_valueFont);
-            p.drawText(QRect(leftPad, 28, textW, 22), Qt::AlignVCenter | Qt::AlignLeft,
-                       fmVal.elidedText(display, Qt::ElideRight, textW));
-        }
-
-        // Bottom recessed tunnel status bar with breathing live sheen when connected
-        const qreal trackW = std::max(0.0, static_cast<qreal>(rightEdge - leftPad));
-        if (trackW > 4.0) {
-            const QRectF trackRect(static_cast<qreal>(leftPad), 56.5, trackW, 3.6);
-            p.setPen(Qt::NoPen);
-            p.setBrush(QColor(255, 255, 255, 18));
-            p.drawRoundedRect(trackRect, 1.8, 1.8);
-
-            if (m_online) {
-                const qreal pulse = std::sin(m_vpnPulsePhase * 3.14159265358979323846);
-                QLinearGradient liveGrad(trackRect.topLeft(), trackRect.topRight());
-                QColor g0(GhosttyUnionTheme::kGreenHex);
-                g0.setAlpha(160);
-                QColor g1(GhosttyUnionTheme::kTealHex);
-                g1.setAlpha(static_cast<int>(195 + 55 * pulse));
-                liveGrad.setColorAt(0.0, g0);
-                liveGrad.setColorAt(std::clamp(0.15 + 0.7 * m_vpnPulsePhase, 0.05, 0.95), g1.lighter(120));
-                liveGrad.setColorAt(1.0, g0);
-                p.setBrush(liveGrad);
-                p.drawRoundedRect(trackRect, 1.8, 1.8);
-            }
-        }
+        VpnCardPaintParams params;
+        params.width = width();
+        params.height = height();
+        params.online = m_online;
+        params.copiedFlash = m_copiedFlash;
+        params.copiedMessage = m_copiedMessage;
+        params.fallbackValueText = m_valueText;
+        params.fallbackInterface = m_vpnInterface;
+        params.accent = m_accent;
+        params.pulsePhase = m_vpnPulsePhase;
+        params.valueFont = m_valueFont;
+        params.tagFont = m_tagFont;
+        params.microFont = m_microFont;
+        params.tunnels = m_vpnTunnels;
+        VpnCardPainter::paint(p, params);
     }
 
     Mode m_mode;
@@ -1361,6 +1285,7 @@ private:
 
     std::deque<double> m_primaryHistory;
     std::deque<double> m_secondaryHistory;
+    QList<VpnCardTunnelRow> m_vpnTunnels;
 };
 
 bool StatsBarWidget::isIntegratedGpuName(const QString &name) {
@@ -1880,16 +1805,27 @@ void StatsBarWidget::buildUi() {
         return QStringLiteral("Copied Public IP!");
     });
 
+    m_vpnManager = new VpnManager(this);
+    m_vpnPopup = new VpnPopupWidget(m_vpnManager, this);
+    connectVpnManagerSignals();
+
     m_vpnCard = new StatsCardWidget(StatsCardWidget::Mode::VpnStatus, QString(),
                                     m_valueFont, m_tagFont, this);
     m_vpnCard->setWidthSample(QStringLiteral("192.168.100.100"));
-    m_vpnCard->setToolTip(QStringLiteral("VPN tunnel status — click to copy VPN IP"));
+    m_vpnCard->setToolTip(QStringLiteral("WireGuard VPN tunnels — click to open VPN menu"));
     m_vpnCard->setOnClick([this](const QPoint & /*pos*/) -> QString {
-        if (m_lastVpnIp.isEmpty()) {
+        if (!m_vpnPopup) {
             return {};
         }
-        QApplication::clipboard()->setText(m_lastVpnIp);
-        return QStringLiteral("Copied VPN IP!");
+        if (m_vpnPopup->isVisible()) {
+            m_vpnPopup->hide();
+        } else {
+            if (m_vpnManager) {
+                m_vpnManager->refreshProfiles();
+            }
+            m_vpnPopup->showAnchoredTo(m_vpnCard);
+        }
+        return {};
     });
 
     m_rowLayout->addWidget(m_cpuCard);
@@ -2977,7 +2913,7 @@ int classifyVpnCandidateTier(const StatsBarWidget::VpnInterfaceCandidate &candid
 
 } // namespace
 
-StatsBarWidget::ActiveVpnInfo StatsBarWidget::selectActiveVpn(
+QList<StatsBarWidget::ActiveVpnInfo> StatsBarWidget::selectActiveVpns(
     const QList<VpnInterfaceCandidate> &candidates,
     const QString &preferredInterface) {
     struct RankedCandidate {
@@ -3004,31 +2940,43 @@ StatsBarWidget::ActiveVpnInfo StatsBarWidget::selectActiveVpn(
         return {};
     }
 
-    const auto bestIt = std::min_element(
-        matches.cbegin(), matches.cend(),
-        [](const RankedCandidate &a, const RankedCandidate &b) {
-            if (a.tier != b.tier) {
-                return a.tier < b.tier;
-            }
-            if (a.candidate.isRunning != b.candidate.isRunning) {
-                return a.candidate.isRunning && !b.candidate.isRunning;
-            }
-            const bool aHomeLan = (a.candidate.name.compare(QLatin1String("home-lan"), Qt::CaseInsensitive) == 0);
-            const bool bHomeLan = (b.candidate.name.compare(QLatin1String("home-lan"), Qt::CaseInsensitive) == 0);
-            if (aHomeLan != bHomeLan) {
-                return aHomeLan && !bHomeLan;
-            }
-            const int cmp = QString::compare(a.label, b.label, Qt::CaseInsensitive);
-            if (cmp != 0) {
-                return cmp < 0;
-            }
-            return a.candidate.name < b.candidate.name;
-        });
+    std::sort(matches.begin(), matches.end(),
+              [](const RankedCandidate &a, const RankedCandidate &b) {
+                  if (a.tier != b.tier) {
+                      return a.tier < b.tier;
+                  }
+                  if (a.candidate.isRunning != b.candidate.isRunning) {
+                      return a.candidate.isRunning && !b.candidate.isRunning;
+                  }
+                  const bool aHomeLan = (a.candidate.name.compare(QLatin1String("home-lan"), Qt::CaseInsensitive) == 0);
+                  const bool bHomeLan = (b.candidate.name.compare(QLatin1String("home-lan"), Qt::CaseInsensitive) == 0);
+                  if (aHomeLan != bHomeLan) {
+                      return aHomeLan && !bHomeLan;
+                  }
+                  const int cmp = QString::compare(a.label, b.label, Qt::CaseInsensitive);
+                  if (cmp != 0) {
+                      return cmp < 0;
+                  }
+                  return a.candidate.name < b.candidate.name;
+              });
 
-    return ActiveVpnInfo{bestIt->label, bestIt->candidate.ipv4.trimmed()};
+    QList<ActiveVpnInfo> result;
+    result.reserve(matches.size());
+    for (const RankedCandidate &m : matches) {
+        result.append(ActiveVpnInfo{m.label, m.candidate.ipv4.trimmed()});
+    }
+    return result;
 }
 
-StatsBarWidget::ActiveVpnInfo StatsBarWidget::queryActiveVpn(const QString &preferredInterface) {
+StatsBarWidget::ActiveVpnInfo StatsBarWidget::selectActiveVpn(
+    const QList<VpnInterfaceCandidate> &candidates,
+    const QString &preferredInterface) {
+    const QList<ActiveVpnInfo> active = selectActiveVpns(candidates, preferredInterface);
+    return active.isEmpty() ? ActiveVpnInfo{} : active.first();
+}
+
+QList<StatsBarWidget::ActiveVpnInfo> StatsBarWidget::queryActiveVpns(
+    const QString &preferredInterface) {
     QString effectivePreferred = qEnvironmentVariable("GHOSTTY_UNION_VPN_INTERFACE").trimmed();
     if (effectivePreferred.isEmpty()) {
         effectivePreferred = preferredInterface.trimmed();
@@ -3135,7 +3083,12 @@ StatsBarWidget::ActiveVpnInfo StatsBarWidget::queryActiveVpn(const QString &pref
     }
 #endif
 
-    return selectActiveVpn(candidates, effectivePreferred);
+    return selectActiveVpns(candidates, effectivePreferred);
+}
+
+StatsBarWidget::ActiveVpnInfo StatsBarWidget::queryActiveVpn(const QString &preferredInterface) {
+    const QList<ActiveVpnInfo> active = queryActiveVpns(preferredInterface);
+    return active.isEmpty() ? ActiveVpnInfo{} : active.first();
 }
 
 QString StatsBarWidget::queryIpv4ForInterface(const QString &ifName) {
@@ -3345,25 +3298,188 @@ void StatsBarWidget::updateNetToolTip() const {
                               .arg(pri, pub));
 }
 
+void StatsBarWidget::connectVpnManagerSignals() {
+    if (!m_vpnManager) {
+        return;
+    }
+    connect(m_vpnManager, &VpnManager::profilesChanged, this, [this]() {
+        if (!m_testingVpnOverride) {
+            syncVpnCardFromState(queryActiveVpns(m_configuredVpnInterface));
+        }
+    });
+    connect(m_vpnManager, &VpnManager::trafficUpdated, this, [this]() {
+        if (!m_testingVpnOverride) {
+            syncVpnCardFromState(queryActiveVpns(m_configuredVpnInterface));
+        }
+    });
+}
+
+void StatsBarWidget::setVpnManagerForTesting(VpnManager *manager) {
+    if (m_vpnManager && m_vpnManager != manager) {
+        disconnect(m_vpnManager, nullptr, this, nullptr);
+    }
+    m_vpnManager = manager;
+    if (m_vpnPopup) {
+        m_vpnPopup->setManager(manager);
+    }
+    connectVpnManagerSignals();
+}
+
+void StatsBarWidget::setVpnTunnelsForTesting(const QList<VpnCardTunnelRow> &tunnels) {
+    m_testingVpnOverride = true;
+    if (tunnels.isEmpty()) {
+        m_lastVpnIp.clear();
+        m_lastVpnInterface.clear();
+        m_vpnCard->setVpnTunnels({});
+        m_vpnCard->setVpnData(QStringLiteral("VPN off"), false,
+                              QColor(GhosttyUnionTheme::kDimTextHex));
+    } else {
+        m_lastVpnIp = tunnels.first().ipv4;
+        m_lastVpnInterface = tunnels.first().interfaceName.isEmpty()
+                                 ? tunnels.first().name
+                                 : tunnels.first().interfaceName;
+        m_vpnCard->setVpnTunnels(tunnels);
+        m_vpnCard->setVpnData(QStringLiteral("VPN %1").arg(m_lastVpnIp), true,
+                              QColor(GhosttyUnionTheme::kGreenHex), m_lastVpnInterface);
+    }
+}
+
+void StatsBarWidget::syncVpnCardFromState(const QList<ActiveVpnInfo> &osVpns) {
+    QList<VpnCardTunnelRow> rows;
+    QStringList seenIfaces;
+    const QString prefEnv = qEnvironmentVariable("GHOSTTY_UNION_VPN_INTERFACE").trimmed();
+    const QString effectivePref = prefEnv.isEmpty() ? m_configuredVpnInterface.trimmed() : prefEnv;
+
+    if (m_vpnManager) {
+        for (const VpnProfileEntry &entry : m_vpnManager->activeProfiles(effectivePref)) {
+            const QString key = (entry.interfaceName.isEmpty() ? entry.displayName : entry.interfaceName).toLower();
+            if (!seenIfaces.contains(key)) {
+                seenIfaces.append(key);
+            }
+            rows.append(VpnCardTunnelRow{
+                entry.displayName,
+                entry.interfaceName,
+                entry.ipv4,
+                entry.rxBps,
+                entry.txBps,
+            });
+        }
+    }
+
+    for (const ActiveVpnInfo &info : osVpns) {
+        const QString key = info.interfaceName.toLower();
+        if (seenIfaces.contains(key)) {
+            continue;
+        }
+        seenIfaces.append(key);
+        rows.append(VpnCardTunnelRow{
+            info.interfaceName,
+            info.interfaceName,
+            info.ipv4,
+            m_externalVpnRxBps.value(info.interfaceName, 0.0),
+            m_externalVpnTxBps.value(info.interfaceName, 0.0),
+        });
+    }
+
+    if (!effectivePref.isEmpty() && rows.size() > 1) {
+        std::stable_sort(rows.begin(), rows.end(),
+                         [&effectivePref](const VpnCardTunnelRow &a, const VpnCardTunnelRow &b) {
+                             const bool aPref =
+                                 (a.interfaceName.compare(effectivePref, Qt::CaseInsensitive) == 0 ||
+                                  a.name.compare(effectivePref, Qt::CaseInsensitive) == 0);
+                             const bool bPref =
+                                 (b.interfaceName.compare(effectivePref, Qt::CaseInsensitive) == 0 ||
+                                  b.name.compare(effectivePref, Qt::CaseInsensitive) == 0);
+                             return aPref && !bPref;
+                         });
+    }
+
+    if (!rows.isEmpty()) {
+        m_lastVpnIp = rows.first().ipv4;
+        m_lastVpnInterface = !rows.first().interfaceName.isEmpty()
+                                 ? rows.first().interfaceName
+                                 : rows.first().name;
+        m_vpnCard->setVpnTunnels(rows);
+        m_vpnCard->setVpnData(QStringLiteral("VPN %1").arg(m_lastVpnIp), true,
+                              QColor(GhosttyUnionTheme::kGreenHex), m_lastVpnInterface);
+        QStringList tipLines;
+        tipLines.append(QStringLiteral("Active VPN tunnels (%1) — click to open WireGuard menu:").arg(rows.size()));
+        for (const VpnCardTunnelRow &r : rows) {
+            tipLines.append(QStringLiteral("  %1 (%2): ↓%3 ↑%4")
+                                .arg(r.name,
+                                     r.ipv4.isEmpty() ? QStringLiteral("--") : r.ipv4,
+                                     VpnCardPainter::formatRateCompact(r.rxBps),
+                                     VpnCardPainter::formatRateCompact(r.txBps)));
+        }
+        m_vpnCard->setToolTip(tipLines.join(QLatin1Char('\n')));
+    } else {
+        m_lastVpnIp.clear();
+        m_lastVpnInterface.clear();
+        m_vpnCard->setVpnTunnels({});
+        m_vpnCard->setVpnData(QStringLiteral("VPN off"), false,
+                              QColor(GhosttyUnionTheme::kDimTextHex));
+        m_vpnCard->setToolTip(
+            QStringLiteral("WireGuard VPN — no active tunnel. Click to open VPN menu."));
+    }
+}
+
 void StatsBarWidget::refreshVpnAndClock() {
     const QDateTime now = QDateTime::currentDateTime();
     m_clockPill->setDateTimeText(now.toString(QStringLiteral("ddd MMM d")),
                                  now.toString(QStringLiteral("HH:mm:ss")));
 
-    const ActiveVpnInfo vpn = queryActiveVpn(m_configuredVpnInterface);
-    m_lastVpnIp = vpn.ipv4;
-    m_lastVpnInterface = vpn.interfaceName;
-    if (vpn.isActive()) {
-        m_vpnCard->setVpnData(QStringLiteral("VPN %1").arg(m_lastVpnIp), true,
-                              QColor(GhosttyUnionTheme::kGreenHex), m_lastVpnInterface);
-        m_vpnCard->setToolTip(
-            QStringLiteral("Active VPN tunnel (%1: %2) — click to copy VPN IP")
-                .arg(m_lastVpnInterface, m_lastVpnIp));
-    } else {
-        m_vpnCard->setVpnData(QStringLiteral("VPN off"), false,
-                              QColor(GhosttyUnionTheme::kDimTextHex));
-        m_vpnCard->setToolTip(
-            QStringLiteral("VPN tunnel status (WireGuard / OpenVPN / Tailscale / TUN) — no active tunnel"));
+    if (!m_testingVpnOverride) {
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        const double intervalSec = (m_lastVpnSampleMs > 0 && nowMs > m_lastVpnSampleMs)
+                                       ? static_cast<double>(nowMs - m_lastVpnSampleMs) / 1000.0
+                                       : 0.0;
+        m_lastVpnSampleMs = nowMs;
+
+        const QList<ActiveVpnInfo> osVpns = queryActiveVpns(m_configuredVpnInterface);
+        if (m_vpnManager && !osVpns.isEmpty()) {
+            QStringList ifaceNames;
+            ifaceNames.reserve(osVpns.size());
+            for (const ActiveVpnInfo &info : osVpns) {
+                ifaceNames.append(info.interfaceName);
+            }
+            const QHash<QString, VpnTrafficSample> counters =
+                m_vpnManager->sampleInterfaceCounters(ifaceNames);
+            QHash<QString, VpnTrafficSample> nextSamples;
+            QHash<QString, double> nextRxBps;
+            QHash<QString, double> nextTxBps;
+            for (const QString &ifName : ifaceNames) {
+                const auto sampleIt = counters.constFind(ifName);
+                if (sampleIt == counters.cend() || !sampleIt->valid) {
+                    continue;
+                }
+                const auto prevIt = m_externalVpnSamples.constFind(ifName);
+                if (prevIt != m_externalVpnSamples.cend() && prevIt->valid && intervalSec > 0.0) {
+                    const quint64 rxDelta = (sampleIt->rxBytes >= prevIt->rxBytes)
+                                                ? (sampleIt->rxBytes - prevIt->rxBytes)
+                                                : 0ULL;
+                    const quint64 txDelta = (sampleIt->txBytes >= prevIt->txBytes)
+                                                ? (sampleIt->txBytes - prevIt->txBytes)
+                                                : 0ULL;
+                    nextRxBps.insert(ifName, static_cast<double>(rxDelta) / intervalSec);
+                    nextTxBps.insert(ifName, static_cast<double>(txDelta) / intervalSec);
+                } else {
+                    nextRxBps.insert(ifName, 0.0);
+                    nextTxBps.insert(ifName, 0.0);
+                }
+                nextSamples.insert(ifName, *sampleIt);
+            }
+            m_externalVpnSamples = std::move(nextSamples);
+            m_externalVpnRxBps = std::move(nextRxBps);
+            m_externalVpnTxBps = std::move(nextTxBps);
+        } else {
+            m_externalVpnSamples.clear();
+            m_externalVpnRxBps.clear();
+            m_externalVpnTxBps.clear();
+        }
+        if (m_vpnManager && intervalSec > 0.0 && !m_vpnManager->activeProfiles().isEmpty()) {
+            m_vpnManager->sampleTraffic(intervalSec);
+        }
+        syncVpnCardFromState(osVpns);
     }
     schedulePublicIpRefresh();
 
