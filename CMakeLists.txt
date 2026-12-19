@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ghostty-union VERSION 1.4.0 LANGUAGES CXX)
+project(ghostty-union VERSION 1.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -95,6 +95,16 @@ add_library(ghostty-union-core STATIC
     src/ShellProfileDiscovery.cpp
     src/StatsBarWidget.cpp
     src/StatsBarWidget.h
+    src/VpnBackend.h
+    src/VpnCardPainter.cpp
+    src/VpnCardPainter.h
+    src/VpnManager.cpp
+    src/VpnManager.h
+    src/VpnParsers.cpp
+    src/VpnPopupStyle.h
+    src/VpnPopupWidget.cpp
+    src/VpnPopupWidget.h
+    src/VpnTypes.h
     src/TerminalTabPane.cpp
     src/TerminalTabPane.h
     src/TerminalWidget.cpp
@@ -138,6 +148,23 @@ target_link_libraries(ghostty-union-core PUBLIC
     Qt6::Widgets
     Qt6::Network
 )
+if(GHOSTTY_UNION_LINUX)
+    target_sources(ghostty-union-core PRIVATE
+        src/LinuxVpnBackend.cpp
+        src/LinuxVpnBackend.h
+    )
+elseif(APPLE)
+    target_sources(ghostty-union-core PRIVATE
+        src/MacOsVpnBackend.cpp
+        src/MacOsVpnBackend.h
+    )
+elseif(WIN32)
+    target_sources(ghostty-union-core PRIVATE
+        src/WindowsVpnBackend.cpp
+        src/WindowsVpnBackend.h
+    )
+endif()
+
 if(GHOSTTY_UNION_LINUX)
     target_link_libraries(ghostty-union-core PUBLIC Qt6::DBus)
     target_compile_definitions(ghostty-union-core PUBLIC GHOSTTY_UNION_USE_DBUS=1)
@@ -255,6 +282,12 @@ add_executable(ghostty-union-workspace-ui-tests
 target_link_libraries(ghostty-union-workspace-ui-tests PRIVATE ghostty-union-core Qt6::Test)
 target_compile_options(ghostty-union-workspace-ui-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
+add_executable(ghostty-union-vpn-tests
+    tests/vpn_manager_test.cpp
+)
+target_link_libraries(ghostty-union-vpn-tests PRIVATE ghostty-union-core Qt6::Test)
+target_compile_options(ghostty-union-vpn-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
 include(GNUInstallDirs)
 
 function(ghostty_union_add_test test_name target_name)
@@ -312,6 +345,7 @@ ghostty_union_add_test(ghostty_union_help_tests ghostty-union-help-tests)
 ghostty_union_add_test(ghostty_union_workspace_store_tests ghostty-union-workspace-store-tests)
 ghostty_union_add_test(ghostty_union_command_tracker_tests ghostty-union-command-tracker-tests)
 ghostty_union_add_test(ghostty_union_workspace_ui_tests ghostty-union-workspace-ui-tests)
+ghostty_union_add_test(ghostty_union_vpn_tests ghostty-union-vpn-tests)
 if(GHOSTTY_UNION_LINUX)
     ghostty_union_add_test(ghostty_union_smoke ghostty-union-tests
         "GHOSTTY_UNION_BUILD_DESKTOP=${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop")
