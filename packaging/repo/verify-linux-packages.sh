@@ -257,7 +257,7 @@ verify_repo_signatures() {
             || fail_sig "Invalid SHA256SUMS.asc"
         python3 - "$ARTIFACTS_DIR" <<'PY' || fail_sig "SHA256SUMS path or Windows installer parity check failed"
 import pathlib, re, sys, yaml
-ALLOWED_TAGS = {"tag:yaml.org,2002:map": yaml.MappingNode, "tag:yaml.org,2002:seq": yaml.SequenceNode, "tag:yaml.org,2002:str": yaml.ScalarNode, "tag:yaml.org,2002:int": yaml.ScalarNode, "tag:yaml.org,2002:bool": yaml.ScalarNode}
+ALLOWED_TAGS = {"tag:yaml.org,2002:map": yaml.MappingNode, "tag:yaml.org,2002:seq": yaml.SequenceNode, "tag:yaml.org,2002:str": yaml.ScalarNode}
 class StrictLoader(yaml.SafeLoader):
     def compose_node(self, parent, index):
         ev = self.peek_event()
@@ -285,7 +285,7 @@ if inst_yaml.is_symlink(): raise SystemExit("Refusing symlinked winget installer
 if inst_yaml.is_file():
     if inst_yaml.name not in sums: raise SystemExit("winget installer manifest missing from SHA256SUMS")
     try: doc = yaml.load(inst_yaml.read_text(encoding="utf-8"), Loader=StrictLoader)
-    except (yaml.YAMLError, RecursionError): raise SystemExit("Invalid winget YAML")
+    except (yaml.YAMLError, RecursionError, UnicodeDecodeError, ValueError, KeyError, IndexError): raise SystemExit("Invalid winget YAML")
     insts = doc.get("Installers") if isinstance(doc, dict) else None
     sha = insts[0].get("InstallerSha256") if isinstance(insts, list) and len(insts) == 1 and isinstance(insts[0], dict) else None
     setups = [k for k in sums if re.fullmatch(r"ghostty-union-[0-9]+\.[0-9]+\.[0-9]+-windows-x64-setup\.exe", k)]
