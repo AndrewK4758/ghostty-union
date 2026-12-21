@@ -7,6 +7,8 @@
 
 #include <functional>
 
+#include "UpdatePackaging.h"
+
 class QNetworkAccessManager;
 class QNetworkReply;
 
