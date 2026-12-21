@@ -30,6 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Build Arch package as non-root builder
+        shell: bash
         run: |
           set -euo pipefail
           VER="${GITHUB_REF_NAME#v}"
@@ -79,6 +80,7 @@ jobs:
             qt6-wayland fonts-dejavu-core
 
       - name: Build Debian package
+        shell: bash
         run: |
           set -euo pipefail
           VER="${GITHUB_REF_NAME#v}"
@@ -115,6 +117,7 @@ jobs:
             qt6-qtwayland dejavu-sans-fonts
 
       - name: Build Fedora RPM
+        shell: bash
         run: |
           set -euo pipefail
           VER="${GITHUB_REF_NAME#v}"
