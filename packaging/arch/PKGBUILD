@@ -1,11 +1,11 @@
 # Maintainer: Andrew Klapper <ak475826@gmail.com>
 pkgname=ghostty-union
-pkgver=1.6.0
+pkgver=1.6.1
 pkgrel=1
 pkgdesc='Native Qt6 terminal emulator powered by libghostty-vt with telemetry bar and split panes'
 arch=('x86_64')
 url='https://github.com/AndrewK4758/ghostty-union'
-license=('custom:MIT')
+license=('MIT')
 options=('!debug')
 depends=('qt6-base' 'libghostty-vt')
 makedepends=('cmake' 'ninja')
