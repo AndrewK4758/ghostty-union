@@ -73,13 +73,17 @@ class HelpGuideTest final : public QObject {
     Q_OBJECT
 
 private:
-    std::unique_ptr<MainWindow> makeWin(const QString &cfgPath, const QByteArray &toml, int w = 1000, int h = 640) {
+    std::unique_ptr<MainWindow> makeWin(const QString &cfgPath, const QByteArray &toml, int w = 1000, int h = 640, const QString &editorOverride = {}) {
         if (!toml.isEmpty() && !writeFile(cfgPath, toml)) qFatal("Failed to write test config: %s", qPrintable(cfgPath));
         CliConfigOverrides cli;
         cli.configPath = cfgPath;
-        auto win = std::make_unique<MainWindow>(
-            m_dir.path(), nullptr, std::nullopt, testProf(),
-            loadAppConfig(cli, nullptr, TargetOs::Linux, {}, {}).config, cli);
+        auto cfg = loadAppConfig(cli, nullptr, TargetOs::Linux, {}, {}).config;
+        if (!editorOverride.isEmpty()) {
+            auto mut = std::make_shared<AppConfig>(*cfg);
+            mut->links.editor = editorOverride;
+            cfg = std::move(mut);
+        }
+        auto win = std::make_unique<MainWindow>(m_dir.path(), nullptr, std::nullopt, testProf(), cfg, cli);
         win->resize(w, h);
         win->show();
         (void)QTest::qWaitForWindowExposed(win.get());
@@ -301,7 +305,7 @@ private Q_SLOTS:
         const QString badCfg = m_dir.filePath(QStringLiteral("bad-editor.toml"));
         {
             auto win = makeWin(badCfg, "[window]\nconfirm_tab_close=false\nconfirm_window_close_session=false\n"
-                                       "[links]\neditor=\"/nonexistent-ghostty-editor-xyz\"\n[keybinds]\npreset=\"default\"\n");
+                                       "[keybinds]\npreset=\"default\"\n", 1000, 640, QStringLiteral("bad\neditor"));
             win->addNewTab();
             win->dockHelpGuide();
             ConfigHelpWidget *hw = win->helpWidget();
@@ -319,7 +323,7 @@ private Q_SLOTS:
             CliConfigOverrides sCli;
             sCli.configPath = starterCfg;
             auto sCfg = std::make_shared<AppConfig>(*AppConfig::defaults());
-            sCfg->links.editor = QStringLiteral("/nonexistent-ghostty-editor-xyz");
+            sCfg->links.editor = QStringLiteral("bad\neditor");
             MainWindow(m_dir.path(), nullptr, std::nullopt, testProf(), sCfg, sCli).openConfigFile();
             QVERIFY(QFile::exists(starterCfg));
 
