@@ -184,7 +184,7 @@ verify_repo_signatures() {
     local repo="$1"
     [[ -d "$repo" ]] || fail_sig "Repo directory not found: $repo"
     repo="$(cd "$repo" && pwd)"
-    [[ -f "$repo/ghostty-union.asc" ]] || fail_sig "Missing $repo/ghostty-union.asc"
+    [[ -f "$repo/ghostty-union.asc" && ! -L "$repo/ghostty-union.asc" ]] || fail_sig "Missing or symlinked $repo/ghostty-union.asc"
 
     local gpghome
     gpghome="$(mktemp -d)"
@@ -250,25 +250,30 @@ verify_repo_signatures() {
         fail_sig "Required SHA256SUMS or SHA256SUMS.asc missing in ${ARTIFACTS_DIR:-<unset>}"
     fi
     if [[ -n "$ARTIFACTS_DIR" && -f "$ARTIFACTS_DIR/SHA256SUMS" ]]; then
-        [[ ! -L "$repo/ghostty-union.asc" && ! -L "$ARTIFACTS_DIR/SHA256SUMS" && ! -L "$ARTIFACTS_DIR/SHA256SUMS.asc" ]] \
-            || fail_sig "Refusing symlinked GPG key or SHA256SUMS file"
+        [[ ! -L "$ARTIFACTS_DIR/SHA256SUMS" && ! -L "$ARTIFACTS_DIR/SHA256SUMS.asc" ]] \
+            || fail_sig "Refusing symlinked SHA256SUMS or SHA256SUMS.asc file"
         [[ -f "$ARTIFACTS_DIR/SHA256SUMS.asc" ]] || fail_sig "Missing SHA256SUMS.asc"
         gpg --homedir "$gpghome" --batch --verify "$ARTIFACTS_DIR/SHA256SUMS.asc" "$ARTIFACTS_DIR/SHA256SUMS" \
             || fail_sig "Invalid SHA256SUMS.asc"
         python3 - "$ARTIFACTS_DIR" <<'PY' || fail_sig "SHA256SUMS path or Windows installer parity check failed"
 import pathlib, re, sys
 adir = pathlib.Path(sys.argv[1])
-if (adir / "ghostty-union.exe").exists():
+if (adir / "ghostty-union.exe").is_symlink() or (adir / "ghostty-union.exe").exists():
     raise SystemExit("Unexpected stray unsigned ghostty-union.exe in artifacts directory")
 sums = {}
 for raw in (adir / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
     m = re.fullmatch(r"([0-9a-fA-F]{64})  ([^/\s]+)", raw)
-    if not m or ".." in m.group(2):
-        raise SystemExit(f"Invalid SHA256SUMS entry: {raw!r}")
+    if not m or m.group(2) in (".", "..") or m.group(2) in sums:
+        raise SystemExit(f"Invalid or duplicate SHA256SUMS entry: {raw!r}")
+    p = adir / m.group(2)
+    if p.is_symlink():
+        raise SystemExit(f"Refusing symlinked artifact in SHA256SUMS: {m.group(2)}")
     sums[m.group(2)] = m.group(1).lower()
 inst_yaml = adir / "AndrewK4758.GhosttyUnion.installer.yaml"
+if inst_yaml.is_symlink():
+    raise SystemExit("Refusing symlinked winget installer manifest")
 if inst_yaml.is_file():
-    ym = re.search(r"InstallerSha256:\s*([0-9a-fA-F]{64})", inst_yaml.read_text(encoding="utf-8"))
+    ym = re.search(r"^\s*InstallerSha256:\s*([0-9a-fA-F]{64})\s*$", inst_yaml.read_text(encoding="utf-8"), re.M)
     setups = [k for k in sums if re.fullmatch(r"ghostty-union-[0-9]+\.[0-9]+\.[0-9]+-windows-x64-setup\.exe", k)]
     if not ym or len(setups) != 1 or sums[setups[0]] != ym.group(1).lower():
         raise SystemExit("winget InstallerSha256 does not match SHA256SUMS setup installer hash")

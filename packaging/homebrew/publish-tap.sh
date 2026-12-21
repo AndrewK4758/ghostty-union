@@ -65,9 +65,12 @@ env -u HOMEBREW_TAP_DEPLOY_TOKEN bash "$SOURCE_DIR/packaging/homebrew/update-tap
         exit 0
     fi
     git commit -m "ghostty-union ${VERSION}"
+    ORIGIN_URL="$(git remote get-url origin)"
+    [[ "$ORIGIN_URL" =~ ^https://github\.com/AndrewK4758/homebrew-tap(\.git)?/?$ ]] \
+        || { echo "Error: Unexpected tap remote URL: $ORIGIN_URL" >&2; exit 1; }
     AUTH_B64="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_DEPLOY_TOKEN" | base64 | tr -d '\n')"
     GIT_CONFIG_COUNT=1 \
-        GIT_CONFIG_KEY_0="http.https://github.com/AndrewK4758/homebrew-tap.extraheader" \
+        GIT_CONFIG_KEY_0="http.${ORIGIN_URL}.extraheader" \
         GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_B64}" \
         git push origin HEAD
     echo "seam_type=DELTA_AUDIT_GAP release.publish.downstream_gate homebrew_tap=published"

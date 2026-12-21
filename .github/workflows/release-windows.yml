@@ -136,9 +136,9 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $expected = @("ghostty-union.exe") + @(Get-ChildItem -LiteralPath "dist-windows/stage" -Filter "*ghostty-vt*.dll" -File | Select-Object -ExpandProperty Name)
-          $zips = @(Get-ChildItem -LiteralPath "dist-windows/stage-signed" -Filter "*.zip" -File)
+          $zips = @(Get-ChildItem -LiteralPath "dist-windows/stage-signed" -Filter "*.zip" -File -Recurse)
           if ($zips.Count -gt 0) { throw "SignPath inner output contains unexpected zip archive(s): $($zips.Name -join ', ')" }
-          $returned = @(Get-ChildItem -LiteralPath "dist-windows/stage-signed" -File)
+          $returned = @(Get-ChildItem -LiteralPath "dist-windows/stage-signed" -File -Recurse)
           if ($returned.Count -eq 0) { throw "SignPath inner output directory is empty." }
           $unexpected = @($returned | Where-Object { $expected -notcontains $_.Name })
           if ($unexpected.Count -gt 0) { throw "SignPath inner output contains unexpected file(s): $($unexpected.Name -join ', ')" }
@@ -147,8 +147,10 @@ jobs:
             $dst = Join-Path "dist-windows/stage" $name
             if (-not (Test-Path -LiteralPath $src)) { throw "SignPath inner output missing expected file: $name" }
             & packaging/windows/build-installer.ps1 -VerifySignedFile $src -SigningStage inner
+            if ($LASTEXITCODE -ne 0) { throw "Inner Authenticode verification failed for $src (exit=$LASTEXITCODE)" }
             Copy-Item -LiteralPath $src -Destination $dst -Force
             & packaging/windows/build-installer.ps1 -VerifySignedFile $dst -SigningStage inner
+            if ($LASTEXITCODE -ne 0) { throw "Staged inner Authenticode verification failed for $dst (exit=$LASTEXITCODE)" }
           }
 
       - name: Compile Inno Setup PerMachine installer
@@ -207,20 +209,27 @@ jobs:
           VER: ${{ steps.meta.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $zips = @(Get-ChildItem -LiteralPath "dist-windows/outer-signed" -Filter "*.zip" -File)
-          if ($zips.Count -gt 0) { throw "SignPath outer output contains unexpected zip archive(s): $($zips.Name -join ', ')" }
           $exeName = "ghostty-union-$($env:VER)-windows-x64-setup.exe"
+          $zips = @(Get-ChildItem -LiteralPath "dist-windows/outer-signed" -Filter "*.zip" -File -Recurse)
+          if ($zips.Count -gt 0) { throw "SignPath outer output contains unexpected zip archive(s): $($zips.Name -join ', ')" }
+          $returned = @(Get-ChildItem -LiteralPath "dist-windows/outer-signed" -File -Recurse)
+          $unexpected = @($returned | Where-Object { $_.Name -ne $exeName })
+          if ($unexpected.Count -gt 0) { throw "SignPath outer output contains unexpected file(s): $($unexpected.Name -join ', ')" }
           $signedExe = Join-Path "dist-windows/outer-signed" $exeName
           $finalExe = Join-Path "dist-windows" $exeName
+          if (-not (Test-Path -LiteralPath $signedExe)) { throw "SignPath outer output missing expected file: $exeName" }
           & packaging/windows/build-installer.ps1 -VerifySignedFile $signedExe -SigningStage outer
+          if ($LASTEXITCODE -ne 0) { throw "Outer Authenticode verification failed for $signedExe (exit=$LASTEXITCODE)" }
           Copy-Item -LiteralPath $signedExe -Destination $finalExe -Force
           & packaging/windows/build-installer.ps1 -VerifySignedFile $finalExe -SigningStage outer
+          if ($LASTEXITCODE -ne 0) { throw "Final outer Authenticode verification failed for $finalExe (exit=$LASTEXITCODE)" }
 
       - name: Generate and validate winget manifests from final installer
         shell: pwsh
         env:
           VER: ${{ steps.meta.outputs.version }}
         run: |
+          $ErrorActionPreference = "Stop"
           $exe = Join-Path $PWD.Path "dist-windows/ghostty-union-$($env:VER)-windows-x64-setup.exe"
           $url = "https://github.com/AndrewK4758/ghostty-union/releases/download/v$($env:VER)/ghostty-union-$($env:VER)-windows-x64-setup.exe"
           & packaging/windows/generate-winget-manifests.ps1 `
@@ -229,12 +238,21 @@ jobs:
             -Version $env:VER `
             -InstallerUrl $url `
             -Validate
+          if ($LASTEXITCODE -ne 0) { throw "generate-winget-manifests.ps1 failed (exit=$LASTEXITCODE)" }
+
+      - name: Stage flat Windows release artifact directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $rel = Join-Path $PWD.Path "dist-windows-release"
+          if (Test-Path -LiteralPath $rel) { Remove-Item -LiteralPath $rel -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $rel | Out-Null
+          Copy-Item -LiteralPath (Get-ChildItem -LiteralPath "dist-windows" -Filter "ghostty-union-*-windows-x64-setup.exe" -File).FullName -Destination $rel -Force
+          Copy-Item -LiteralPath (Get-ChildItem -LiteralPath "dist-winget" -Filter "AndrewK4758.GhosttyUnion*.yaml" -File).FullName -Destination $rel -Force
 
       - name: Upload Windows installer and winget manifests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-installer
-          path: |
-            dist-windows/ghostty-union-*-windows-x64-setup.exe
-            dist-winget/AndrewK4758.GhosttyUnion*.yaml
+          path: dist-windows-release/*
           if-no-files-found: error

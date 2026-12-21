@@ -171,6 +171,9 @@ for dylib in "$PREFIX/lib/ghostty-union"/libghostty-vt*.dylib; do
     if grep -vE '^[[:space:]]*/usr/lib/libc\+\+(abi)?\.' <<<"$otool_dlib" | grep -qE '(libhwy|libsimdutf|libc\+\+)'; then
         fail_bottle "simd_dep_leak" "Unexpected non-system SIMD/libc++ dep in $dylib: $otool_dlib"
     fi
+    if otool -l "$dylib" | grep -qE '(/Users/runner/|/private/tmp/|/tmp/)'; then
+        fail_bottle "otool_leak" "Build-host path leaked into load commands of $dylib"
+    fi
 done
 shopt -u nullglob
 [[ "$dylib_count" -ge 1 ]] || fail_bottle "otool_leak" "No real libghostty-vt dylib found in $PREFIX/lib/ghostty-union"

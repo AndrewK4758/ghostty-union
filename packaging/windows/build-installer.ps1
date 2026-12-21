@@ -271,3 +271,4 @@ Write-Host "[windows] Staged flat layout verified ($verText) at $StageDir"
 if ($StageOnly) { exit 0 }
 
 & $MyInvocation.MyCommand.Path -SourceDir $SourceDir -OutputDir $OutputDir -Version $Version -StageDir $StageDir -PackageOnly
+exit $LASTEXITCODE

@@ -58,17 +58,12 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\ghostty-union.ico"
 
-[Registry]
-Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; \
-    ValueType: expandsz; ValueName: "Path"; ValueData: "{code:AppendAppToPath|{olddata}}"; \
-    Tasks: addtopath; Check: NeedsAddPath('{app}')
-
 [Code]
 function NormalizePathEntry(Entry: string): string;
 begin
   Result := Trim(Entry);
   if (Length(Result) >= 2) and (Result[1] = '"') and (Result[Length(Result)] = '"') then
-    Result := Copy(Result, 2, Length(Result) - 2);
+    Result := Trim(Copy(Result, 2, Length(Result) - 2));
   while (Length(Result) > 3) and (Result[Length(Result)] = '\') do
     Delete(Result, Length(Result), 1);
   Result := Lowercase(Result);
@@ -98,44 +93,34 @@ begin
   if Trim(Current) <> '' then Result.Add(Trim(Current));
 end;
 
-function AppendAppToPath(OldData: string): string;
-var
-  Trimmed: string;
-  AppDir: string;
-begin
-  AppDir := ExpandConstant('{app}');
-  Trimmed := Trim(OldData);
-  if Trimmed = '' then
-    Result := AppDir
-  else if Trimmed[Length(Trimmed)] = ';' then
-    Result := Trimmed + AppDir
-  else
-    Result := Trimmed + ';' + AppDir;
-end;
-
-function NeedsAddPath(Param: string): Boolean;
+procedure AddToSystemPath(Dir: string);
 var
   OrigPath: string;
+  NewPath: string;
   Parts: TStringList;
   I: Integer;
   Target: string;
 begin
-  Result := True;
-  if not RegQueryStringValue(HKEY_LOCAL_MACHINE,
+  OrigPath := '';
+  RegQueryStringValue(HKEY_LOCAL_MACHINE,
     'SYSTEM\CurrentControlSet\Control\Session Manager\Environment',
-    'Path', OrigPath) then
-    Exit;
-  Target := NormalizePathEntry(ExpandConstant(Param));
+    'Path', OrigPath);
+  Target := NormalizePathEntry(Dir);
   Parts := SplitPathEntries(OrigPath);
+  NewPath := '';
   try
     for I := 0 to Parts.Count - 1 do
     begin
       if NormalizePathEntry(Parts[I]) = Target then
-      begin
-        Result := False;
         Exit;
-      end;
+      if NewPath <> '' then NewPath := NewPath + ';';
+      NewPath := NewPath + Parts[I];
     end;
+    if NewPath <> '' then NewPath := NewPath + ';';
+    NewPath := NewPath + Dir;
+    RegWriteExpandStringValue(HKEY_LOCAL_MACHINE,
+      'SYSTEM\CurrentControlSet\Control\Session Manager\Environment',
+      'Path', NewPath);
   finally
     Parts.Free;
   end;
@@ -176,6 +161,12 @@ begin
   finally
     Parts.Free;
   end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
+    AddToSystemPath(ExpandConstant('{app}'));
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
