@@ -9,6 +9,7 @@ REPO_DIR=""
 CHECK_DESKTOP=""
 CONTAINER_SMOKE=0
 REQUIRE_CHECKSUMS=0
+CHECKSUMS_ONLY=0
 TEMP_DIRS=()
 TEMP_GPGHOMES=()
 
@@ -31,7 +32,8 @@ Options:
   --artifacts-dir <dir>  Inspect *.pkg.tar.zst, *.deb, and/or *.rpm for path leaks
   --check-desktop <file> Standalone desktop entry hygiene check
   --repo-dir <dir>       Verify GPG signatures & zero-symlink layout
-  --require-checksums    Fail if SHA256SUMS or SHA256SUMS.asc is absent
+  --require-checksums    Fail if SHA256SUMS or SHA256SUMS.asc is absent (requires --repo-dir)
+  --checksums-only       Verify SHA256SUMS{,.asc} via ghostty-union.asc without repo subdirs
   --container-smoke      Run fresh Arch/Debian/Fedora Docker install & runtime checks
 EOF
 }
@@ -42,6 +44,7 @@ while [[ $# -gt 0 ]]; do
         --repo-dir)          [[ $# -ge 2 ]] || { usage >&2; exit 2; }; REPO_DIR="$2"; shift 2 ;;
         --check-desktop)     [[ $# -ge 2 ]] || { usage >&2; exit 2; }; CHECK_DESKTOP="$2"; shift 2 ;;
         --require-checksums) REQUIRE_CHECKSUMS=1; shift ;;
+        --checksums-only)    CHECKSUMS_ONLY=1; shift ;;
         --container-smoke)   CONTAINER_SMOKE=1; shift ;;
         -h|--help)           usage; exit 0 ;;
         *)                   echo "Error: Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -181,7 +184,7 @@ verify_repo_signatures() {
     local repo="$1"
     [[ -d "$repo" ]] || fail_sig "Repo directory not found: $repo"
     repo="$(cd "$repo" && pwd)"
-    [[ -f "$repo/ghostty-union.asc" ]] || fail_sig "Missing $repo/ghostty-union.asc"
+    [[ -f "$repo/ghostty-union.asc" && ! -L "$repo/ghostty-union.asc" ]] || fail_sig "Missing or symlinked $repo/ghostty-union.asc"
 
     local gpghome
     gpghome="$(mktemp -d)"
@@ -239,15 +242,55 @@ verify_repo_signatures() {
             || fail_sig "Invalid RPM repomd.xml.asc"
     fi
 
-    [[ "$checked_repos" -eq 1 ]] || fail_sig "No pacman/, apt/, or rpm/ subdirectories found in $repo"
+    if [[ "$CHECKSUMS_ONLY" -eq 0 ]]; then
+        [[ "$checked_repos" -eq 1 ]] || fail_sig "No pacman/, apt/, or rpm/ subdirectories found in $repo"
+    fi
 
     if [[ "$REQUIRE_CHECKSUMS" -eq 1 && ( -z "$ARTIFACTS_DIR" || ! -f "$ARTIFACTS_DIR/SHA256SUMS" || ! -f "$ARTIFACTS_DIR/SHA256SUMS.asc" ) ]]; then
         fail_sig "Required SHA256SUMS or SHA256SUMS.asc missing in ${ARTIFACTS_DIR:-<unset>}"
     fi
     if [[ -n "$ARTIFACTS_DIR" && -f "$ARTIFACTS_DIR/SHA256SUMS" ]]; then
+        [[ ! -L "$ARTIFACTS_DIR/SHA256SUMS" && ! -L "$ARTIFACTS_DIR/SHA256SUMS.asc" ]] \
+            || fail_sig "Refusing symlinked SHA256SUMS or SHA256SUMS.asc file"
         [[ -f "$ARTIFACTS_DIR/SHA256SUMS.asc" ]] || fail_sig "Missing SHA256SUMS.asc"
         gpg --homedir "$gpghome" --batch --verify "$ARTIFACTS_DIR/SHA256SUMS.asc" "$ARTIFACTS_DIR/SHA256SUMS" \
             || fail_sig "Invalid SHA256SUMS.asc"
+        python3 - "$ARTIFACTS_DIR" <<'PY' || fail_sig "SHA256SUMS path or Windows installer parity check failed"
+import pathlib, re, sys, yaml
+ALLOWED_TAGS = {"tag:yaml.org,2002:map": yaml.MappingNode, "tag:yaml.org,2002:seq": yaml.SequenceNode, "tag:yaml.org,2002:str": yaml.ScalarNode}
+class StrictLoader(yaml.SafeLoader):
+    def compose_node(self, parent, index):
+        ev = self.peek_event()
+        if isinstance(ev, yaml.AliasEvent) or getattr(ev, "anchor", None) is not None: raise SystemExit("YAML anchors/aliases forbidden")
+        node = super().compose_node(parent, index)
+        if node is None or node.tag not in ALLOWED_TAGS or not isinstance(node, ALLOWED_TAGS[node.tag]): raise SystemExit("Forbidden YAML tag or node shape")
+        return node
+    def construct_mapping(self, node, deep=False):
+        if not isinstance(node, yaml.MappingNode): raise SystemExit("Expected mapping node")
+        out = {}
+        for kn, vn in node.value:
+            k = self.construct_object(kn, deep=True)
+            if not isinstance(k, str) or k == "<<" or k in out: raise SystemExit(f"Invalid/duplicate key ({type(k).__name__})")
+            out[k] = self.construct_object(vn, deep=True)
+        return out
+adir = pathlib.Path(sys.argv[1])
+if (adir / "ghostty-union.exe").is_symlink() or (adir / "ghostty-union.exe").exists(): raise SystemExit("Unexpected ghostty-union.exe")
+sums = {}
+for raw in (adir / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+    m = re.fullmatch(r"([0-9a-fA-F]{64})  ([^/\s]+)", raw)
+    if not m or m.group(2) in (".", "..") or m.group(2) in sums or (adir / m.group(2)).is_symlink(): raise SystemExit(f"Bad SHA256SUMS entry: {raw!r}")
+    sums[m.group(2)] = m.group(1).lower()
+inst_yaml = adir / "AndrewK4758.GhosttyUnion.installer.yaml"
+if inst_yaml.is_symlink(): raise SystemExit("Refusing symlinked winget installer manifest")
+if inst_yaml.is_file():
+    if inst_yaml.name not in sums: raise SystemExit("winget installer manifest missing from SHA256SUMS")
+    try: doc = yaml.load(inst_yaml.read_text(encoding="utf-8"), Loader=StrictLoader)
+    except (yaml.YAMLError, RecursionError, UnicodeDecodeError, ValueError, KeyError, IndexError): raise SystemExit("Invalid winget YAML")
+    insts = doc.get("Installers") if isinstance(doc, dict) else None
+    sha = insts[0].get("InstallerSha256") if isinstance(insts, list) and len(insts) == 1 and isinstance(insts[0], dict) else None
+    setups = [k for k in sums if re.fullmatch(r"ghostty-union-[0-9]+\.[0-9]+\.[0-9]+-windows-x64-setup\.exe", k)]
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", sha) or len(setups) != 1 or sums[setups[0]] != sha.lower(): raise SystemExit("InstallerSha256 mismatch")
+PY
         (cd "$ARTIFACTS_DIR" && sha256sum -c SHA256SUMS) || fail_sig "SHA256SUMS checksum mismatch"
     fi
     echo "[verify] All GPG signatures and metadata verified cleanly."
@@ -339,12 +382,13 @@ if [[ -n "$CHECK_DESKTOP" ]]; then
     [[ -f "$CHECK_DESKTOP" ]] || fail_leak "Desktop file not found: $CHECK_DESKTOP"
     check_desktop_content "$CHECK_DESKTOP" "$CHECK_DESKTOP"
 fi
-if [[ -n "$ARTIFACTS_DIR" ]]; then
-    verify_artifacts "$ARTIFACTS_DIR"
+if [[ "$REQUIRE_CHECKSUMS" -eq 1 && -z "$REPO_DIR" ]]; then fail_sig "--require-checksums requires --repo-dir containing ghostty-union.asc"; fi
+if [[ "$CHECKSUMS_ONLY" -eq 1 ]]; then
+    REQUIRE_CHECKSUMS=1
+    if [[ -z "$REPO_DIR" || -z "$ARTIFACTS_DIR" ]]; then fail_sig "--checksums-only requires --repo-dir and --artifacts-dir"; fi
 fi
-if [[ -n "$REPO_DIR" ]]; then
-    verify_repo_signatures "$REPO_DIR"
-fi
+if [[ -n "$ARTIFACTS_DIR" && "$CHECKSUMS_ONLY" -eq 0 ]]; then verify_artifacts "$ARTIFACTS_DIR"; fi
+if [[ -n "$REPO_DIR" ]]; then verify_repo_signatures "$REPO_DIR"; fi
 if [[ "$CONTAINER_SMOKE" -eq 1 ]]; then
     [[ -n "$REPO_DIR" ]] || fail_sig "--container-smoke requires --repo-dir"
     run_container_smoke "$REPO_DIR"
