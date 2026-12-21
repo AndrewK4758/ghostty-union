@@ -146,6 +146,7 @@ jobs:
       - name: Download built Linux packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: linux-*
           path: artifacts
           merge-multiple: true
 
@@ -159,6 +160,7 @@ jobs:
     uses: ./.github/workflows/release-macos.yml
 
   build-windows:
+    permissions: { contents: read, actions: read }
     uses: ./.github/workflows/release-windows.yml
     with:
       signpath_enabled: ${{ vars.SIGNPATH_ENABLED }}
@@ -202,11 +204,24 @@ jobs:
             exit 1
           fi
 
-      - name: Download built Linux packages
+      - name: Download Linux release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: linux-*
           path: artifacts
           merge-multiple: true
+
+      - name: Download macOS bottle artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-homebrew-bottle
+          path: artifacts
+
+      - name: Download signed Windows installer artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-installer
+          path: artifacts
 
       - name: Checkout pages repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

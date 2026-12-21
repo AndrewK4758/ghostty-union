@@ -44,7 +44,7 @@ SOURCE_SHA256="$(printf '%s' "$SOURCE_SHA256" | tr '[:upper:]' '[:lower:]')"
 
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Error: Invalid --version '$VERSION'." >&2; exit 2; }
 [[ "$SOURCE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "Error: Invalid --source-sha256 (expected 64 lowercase hex chars)." >&2; exit 2; }
-[[ "$ROOT_URL" =~ ^https:// ]] || { echo "Error: --root-url must start with https:// (got '$ROOT_URL')." >&2; exit 2; }
+[[ "$ROOT_URL" =~ ^https://[A-Za-z0-9._~:/?\&=%+-]+$ ]] || { echo "Error: --root-url must be a valid https:// URL without quotes, #, backslashes, or whitespace (got '$ROOT_URL')." >&2; exit 2; }
 [[ -f "$FORMULA" ]] || { echo "Error: Formula not found: $FORMULA" >&2; exit 1; }
 [[ -f "$BOTTLE_JSON" ]] || { echo "Error: Bottle JSON not found: $BOTTLE_JSON" >&2; exit 1; }
 
@@ -54,14 +54,17 @@ if [[ -n "$ENV_FILE" ]]; then
     source "$ENV_FILE"
 fi
 
-python3 - "$FORMULA" "$BOTTLE_JSON" "$VERSION" "$SOURCE_SHA256" "$ROOT_URL" \
+python3 - "$FORMULA" "$BOTTLE_JSON" "$VERSION" "$SOURCE_SHA256" "$ROOT_URL" "$ENV_FILE" \
     "${GHOSTTY_COMMIT_SHA:-}" "${LIBGHOSTTY_VT_VERSION:-}" \
     "${ZIG_AARCH64_MACOS_URL:-}" "${ZIG_AARCH64_MACOS_SHA256:-}" \
     "${ZIG_X86_64_MACOS_URL:-}" "${ZIG_X86_64_MACOS_SHA256:-}" <<'PY'
 import json, pathlib, re, sys
 
-formula_path, json_path, version, src_sha, root_url = sys.argv[1:6]
-pin_vals = sys.argv[6:12]
+formula_path, json_path, version, src_sha, root_url, env_file = sys.argv[1:7]
+pin_vals = sys.argv[7:13]
+
+if not re.fullmatch(r"https://[A-Za-z0-9._~:/?&=%+-]+", root_url):
+    raise SystemExit(f"Error: invalid --root-url '{root_url}'.")
 
 data = json.loads(pathlib.Path(json_path).read_text(encoding="utf-8"))
 if not isinstance(data, dict) or not data:
@@ -96,8 +99,8 @@ bottle_block = "\n".join(bottle_lines)
 
 text = pathlib.Path(formula_path).read_text(encoding="utf-8")
 
-# Enforce pin parity if env-file was supplied.
-if any(pin_vals):
+# Enforce pin parity whenever --env-file was supplied.
+if env_file:
     labels = [
         ("GHOSTTY_COMMIT_SHA", f'revision: "{pin_vals[0]}"'),
         ("LIBGHOSTTY_VT_VERSION", f'-Dlib-version-string={pin_vals[1]}'),
@@ -107,19 +110,19 @@ if any(pin_vals):
         ("ZIG_X86_64_MACOS_SHA256", f'sha256 "{pin_vals[5]}"'),
     ]
     for label, needle in labels:
-        if needle not in text:
+        if not pin_vals[labels.index((label, needle))] or needle not in text:
             raise SystemExit(f"Error: pin drift detected ({label}: {needle} missing in {formula_path}).")
 
 source_url = f"https://github.com/AndrewK4758/ghostty-union/archive/refs/tags/v{version}.tar.gz"
-text, n_url = re.subn(r'^  url "[^"]+"$', f'  url "{source_url}"', text, count=1, flags=re.M)
-text, n_sha = re.subn(r'^  sha256 "[^"]+"$', f'  sha256 "{src_sha}"', text, count=1, flags=re.M)
-text, n_ver = re.subn(r'^  version "[^"]+"$', f'  version "{version}"', text, count=1, flags=re.M)
+text, n_url = re.subn(r'^  url "[^"]+"$', lambda _: f'  url "{source_url}"', text, count=1, flags=re.M)
+text, n_sha = re.subn(r'^  sha256 "[^"]+"$', lambda _: f'  sha256 "{src_sha}"', text, count=1, flags=re.M)
+text, n_ver = re.subn(r'^  version "[^"]+"$', lambda _: f'  version "{version}"', text, count=1, flags=re.M)
 if n_url != 1 or n_sha != 1 or n_ver != 1:
     raise SystemExit(f"Error: could not update formula header fields (url={n_url}, sha256={n_sha}, version={n_ver}).")
 
 bottle_re = re.compile(r'^  bottle do\n.*?^  end$', flags=re.M | re.S)
 if bottle_re.search(text):
-    text = bottle_re.sub(bottle_block, text, count=1)
+    text = bottle_re.sub(lambda _: bottle_block, text, count=1)
 else:
     anchor = '  license "MIT"'
     if anchor not in text:

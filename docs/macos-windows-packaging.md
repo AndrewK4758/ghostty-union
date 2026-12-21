@@ -73,7 +73,7 @@ When `HOMEBREW_TAP_PUBLISH=true`, `publish-homebrew-tap` runs strictly after Git
 
 ### SignPath Foundation OSS Authenticode Signing
 
-1. Enroll `AndrewK4758/ghostty-union` with SignPath Foundation (`https://signpath.org`) and configure an organization, project slug, and signing policy matching GitHub Actions artifact attestation.
+1. Enroll `AndrewK4758/ghostty-union` with SignPath Foundation (`https://signpath.org`) and configure an organization, project slug, and signing policy matching GitHub Actions artifact attestation. The workflow grants `actions: read` for GitHub artifact retrieval and uses SignPath's default artifact configuration unless you define custom `artifact-configuration-slug` settings in `release-windows.yml`.
 2. In `AndrewK4758/ghostty-union`:
    - Store secret `SIGNPATH_API_TOKEN`.
    - Store repository variables `SIGNPATH_ORG_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG`.

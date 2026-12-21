@@ -250,9 +250,29 @@ verify_repo_signatures() {
         fail_sig "Required SHA256SUMS or SHA256SUMS.asc missing in ${ARTIFACTS_DIR:-<unset>}"
     fi
     if [[ -n "$ARTIFACTS_DIR" && -f "$ARTIFACTS_DIR/SHA256SUMS" ]]; then
+        [[ ! -L "$repo/ghostty-union.asc" && ! -L "$ARTIFACTS_DIR/SHA256SUMS" && ! -L "$ARTIFACTS_DIR/SHA256SUMS.asc" ]] \
+            || fail_sig "Refusing symlinked GPG key or SHA256SUMS file"
         [[ -f "$ARTIFACTS_DIR/SHA256SUMS.asc" ]] || fail_sig "Missing SHA256SUMS.asc"
         gpg --homedir "$gpghome" --batch --verify "$ARTIFACTS_DIR/SHA256SUMS.asc" "$ARTIFACTS_DIR/SHA256SUMS" \
             || fail_sig "Invalid SHA256SUMS.asc"
+        python3 - "$ARTIFACTS_DIR" <<'PY' || fail_sig "SHA256SUMS path or Windows installer parity check failed"
+import pathlib, re, sys
+adir = pathlib.Path(sys.argv[1])
+if (adir / "ghostty-union.exe").exists():
+    raise SystemExit("Unexpected stray unsigned ghostty-union.exe in artifacts directory")
+sums = {}
+for raw in (adir / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+    m = re.fullmatch(r"([0-9a-fA-F]{64})  ([^/\s]+)", raw)
+    if not m or ".." in m.group(2):
+        raise SystemExit(f"Invalid SHA256SUMS entry: {raw!r}")
+    sums[m.group(2)] = m.group(1).lower()
+inst_yaml = adir / "AndrewK4758.GhosttyUnion.installer.yaml"
+if inst_yaml.is_file():
+    ym = re.search(r"InstallerSha256:\s*([0-9a-fA-F]{64})", inst_yaml.read_text(encoding="utf-8"))
+    setups = [k for k in sums if re.fullmatch(r"ghostty-union-[0-9]+\.[0-9]+\.[0-9]+-windows-x64-setup\.exe", k)]
+    if not ym or len(setups) != 1 or sums[setups[0]] != ym.group(1).lower():
+        raise SystemExit("winget InstallerSha256 does not match SHA256SUMS setup installer hash")
+PY
         (cd "$ARTIFACTS_DIR" && sha256sum -c SHA256SUMS) || fail_sig "SHA256SUMS checksum mismatch"
     fi
     echo "[verify] All GPG signatures and metadata verified cleanly."
@@ -347,8 +367,11 @@ fi
 if [[ "$REQUIRE_CHECKSUMS" -eq 1 && -z "$REPO_DIR" ]]; then
     fail_sig "--require-checksums requires --repo-dir containing ghostty-union.asc"
 fi
-if [[ "$CHECKSUMS_ONLY" -eq 1 && -z "$REPO_DIR" ]]; then
-    fail_sig "--checksums-only requires --repo-dir containing ghostty-union.asc"
+if [[ "$CHECKSUMS_ONLY" -eq 1 ]]; then
+    REQUIRE_CHECKSUMS=1
+    if [[ -z "$REPO_DIR" || -z "$ARTIFACTS_DIR" ]]; then
+        fail_sig "--checksums-only requires --repo-dir and --artifacts-dir"
+    fi
 fi
 if [[ -n "$ARTIFACTS_DIR" && "$CHECKSUMS_ONLY" -eq 0 ]]; then
     verify_artifacts "$ARTIFACTS_DIR"

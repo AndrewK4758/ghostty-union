@@ -15,12 +15,15 @@ class GhosttyUnion < Formula
         revision: "58deb5fb92503433c9da25047f9e7932b0ef1a2c"
   end
 
-  resource "zig" do
-    on_arm do
+  on_arm do
+    resource "zig" do
       url "https://ziglang.org/download/0.17.0/zig-aarch64-macos-0.17.0.tar.xz"
       sha256 "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a"
     end
-    on_intel do
+  end
+
+  on_intel do
+    resource "zig" do
       url "https://ziglang.org/download/0.17.0/zig-x86_64-macos-0.17.0.tar.xz"
       sha256 "4f9a1c5269aa17ebda5e6d3c2b89d6cbf36f7d2b22a0306e9ab98f25f95529c6"
     end
@@ -61,9 +64,16 @@ class GhosttyUnion < Formula
 
     private_lib = prefix/"lib/ghostty-union"
     private_lib.mkpath
-    dylibs = Dir[vt_prefix/"lib/libghostty-vt*.dylib"]
+    dylibs = Dir[vt_prefix/"lib/libghostty-vt*.dylib"].sort
     odie "No libghostty-vt dylib produced under #{vt_prefix}/lib" if dylibs.empty?
-    cp dylibs, private_lib, preserve: true
+    dylibs.each do |d|
+      target = private_lib/File.basename(d)
+      if File.symlink?(d)
+        File.symlink(File.readlink(d), target)
+      else
+        cp d, target, preserve: true
+      end
+    end
 
     # Stage app window icon alongside the binary for Q_OS_MACOS icon resolution.
     if (buildpath/"assets/ghostty-union.svg").exist?
@@ -71,13 +81,17 @@ class GhosttyUnion < Formula
     end
 
     exe = bin/"ghostty-union"
-    primary_dylib = Dir[private_lib/"libghostty-vt*.dylib"].reject { |p| File.symlink?(p) }.first
-    odie "Primary libghostty-vt dylib not found under #{private_lib}" unless primary_dylib
+    real_dylibs = Dir[private_lib/"libghostty-vt*.dylib"].reject { |p| File.symlink?(p) }.sort
+    odie "Primary libghostty-vt dylib not found under #{private_lib}" if real_dylibs.empty?
+    primary_dylib = real_dylibs.first
     dylib_name = File.basename(primary_dylib)
     rel_ref = "@executable_path/../lib/ghostty-union/#{dylib_name}"
 
-    old_id = Utils.popen_read("otool", "-D", primary_dylib).lines.drop(1).first&.strip
-    system "install_name_tool", "-id", rel_ref, primary_dylib if old_id && !old_id.empty?
+    real_dylibs.each do |rd|
+      rd_ref = "@executable_path/../lib/ghostty-union/#{File.basename(rd)}"
+      old_id = Utils.popen_read("otool", "-D", rd).lines.drop(1).first&.strip
+      system "install_name_tool", "-id", rd_ref, rd if old_id && !old_id.empty?
+    end
 
     otool_exe = Utils.popen_read("otool", "-L", exe)
     otool_exe.lines.drop(1).each do |line|
@@ -94,8 +108,10 @@ class GhosttyUnion < Formula
       end
     end
 
-    # Ad-hoc sign strictly after all install_name_tool edits (dylib first, then binary).
-    system "codesign", "--force", "--sign", "-", primary_dylib
+    # Ad-hoc sign strictly after all install_name_tool edits (dylibs first, then binary).
+    real_dylibs.each do |rd|
+      system "codesign", "--force", "--sign", "-", rd
+    end
     system "codesign", "--force", "--sign", "-", exe
   end
 

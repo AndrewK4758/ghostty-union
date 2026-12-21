@@ -120,7 +120,7 @@ trap cleanup EXIT INT TERM
 # Create deterministic source tarball matching GitHub archive layout.
 SRC_TAR="$WORK_DIR/ghostty-union-${VERSION}.tar.gz"
 tar -czf "$SRC_TAR" \
-    --exclude='.git' --exclude='build' \
+    --exclude='.git' --exclude='build' --exclude='dist-macos' \
     -s ",^\.,ghostty-union-${VERSION}," \
     -C "$SOURCE_DIR" .
 SRC_SHA="$(shasum -a 256 "$SRC_TAR" | awk '{print $1}')"
@@ -134,9 +134,11 @@ python3 - "$FORMULA_FILE" "$LOCAL_FORMULA" "$SRC_TAR" "$SRC_SHA" "$VERSION" <<'P
 import pathlib, re, sys
 src, dst, tar_path, sha, ver = sys.argv[1:]
 text = pathlib.Path(src).read_text(encoding="utf-8")
-text = re.sub(r'^\s*url\s+"[^"]+"', f'  url "file://{tar_path}"', text, count=1, flags=re.M)
-text = re.sub(r'^\s*sha256\s+"[^"]+"', f'  sha256 "{sha}"', text, count=1, flags=re.M)
-text = re.sub(r'^\s*version\s+"[^"]+"', f'  version "{ver}"', text, count=1, flags=re.M)
+text, nu = re.subn(r'^\s*url\s+"[^"]+"', lambda _: f'  url "file://{tar_path}"', text, count=1, flags=re.M)
+text, ns = re.subn(r'^\s*sha256\s+"[^"]+"', lambda _: f'  sha256 "{sha}"', text, count=1, flags=re.M)
+text, nv = re.subn(r'^\s*version\s+"[^"]+"', lambda _: f'  version "{ver}"', text, count=1, flags=re.M)
+if nu != 1 or ns != 1 or nv != 1:
+    raise SystemExit(f"seam_type=BOUNDARY_FAULT release.macos.bottle_verification_failed reason=pin_mismatch: header patch counts url={nu} sha={ns} ver={nv}")
 pathlib.Path(dst).write_text(text, encoding="utf-8")
 PY
 
@@ -154,8 +156,11 @@ fi
 if ! codesign --verify --strict --verbose=2 "$EXE"; then
     fail_bottle "codesign_invalid" "codesign verification failed for $EXE"
 fi
+dylib_count=0
+shopt -s nullglob
 for dylib in "$PREFIX/lib/ghostty-union"/libghostty-vt*.dylib; do
     [[ -f "$dylib" && ! -L "$dylib" ]] || continue
+    dylib_count=$((dylib_count + 1))
     if ! codesign --verify --strict --verbose=2 "$dylib"; then
         fail_bottle "codesign_invalid" "codesign verification failed for $dylib"
     fi
@@ -163,13 +168,19 @@ for dylib in "$PREFIX/lib/ghostty-union"/libghostty-vt*.dylib; do
     if grep -qE '(/Users/runner/|/private/tmp/|/tmp/)' <<<"$otool_dlib"; then
         fail_bottle "otool_leak" "Build-host path leaked into $dylib: $otool_dlib"
     fi
-    if grep -vE '^[[:space:]]*/usr/lib/libc\+\+\.' <<<"$otool_dlib" | grep -qE '(libhwy|libsimdutf|libc\+\+)'; then
+    if grep -vE '^[[:space:]]*/usr/lib/libc\+\+(abi)?\.' <<<"$otool_dlib" | grep -qE '(libhwy|libsimdutf|libc\+\+)'; then
         fail_bottle "simd_dep_leak" "Unexpected non-system SIMD/libc++ dep in $dylib: $otool_dlib"
     fi
 done
+shopt -u nullglob
+[[ "$dylib_count" -ge 1 ]] || fail_bottle "otool_leak" "No real libghostty-vt dylib found in $PREFIX/lib/ghostty-union"
 otool_exe="$(otool -L "$EXE")"
 if grep -qE '(/Users/runner/|/private/tmp/|/tmp/)' <<<"$otool_exe"; then
     fail_bottle "otool_leak" "Build-host path leaked into $EXE: $otool_exe"
+fi
+otool_rpath="$(otool -l "$EXE")"
+if grep -qE '(/Users/runner/|/private/tmp/|/tmp/)' <<<"$otool_rpath"; then
+    fail_bottle "otool_leak" "Build-host path leaked into LC_RPATH/load commands of $EXE"
 fi
 
 VER_OUT="$(QT_QPA_PLATFORM=offscreen "$EXE" --version)"
@@ -218,13 +229,22 @@ for entry in data.values():
 pathlib.Path(dst).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 PY
 
-# Pour bottle smoke test and verify ad-hoc signature survives Homebrew relocation.
+# Pour bottle smoke test using the raw double-dash tarball expected by Homebrew's local parser.
 brew uninstall --force ghostty-union >/dev/null 2>&1 || true
-brew install "$OUTPUT_DIR/$SINGLE_TAR"
-POURED_EXE="$(brew --prefix ghostty-union)/bin/ghostty-union"
+brew install "${raw_tars[0]}"
+POURED_PREFIX="$(brew --prefix ghostty-union)"
+POURED_EXE="$POURED_PREFIX/bin/ghostty-union"
 if ! codesign --verify --strict --verbose=2 "$POURED_EXE"; then
     fail_bottle "codesign_invalid" "Post-pour codesign verification failed for $POURED_EXE"
 fi
+shopt -s nullglob
+for pdylib in "$POURED_PREFIX/lib/ghostty-union"/libghostty-vt*.dylib; do
+    [[ -f "$pdylib" && ! -L "$pdylib" ]] || continue
+    if ! codesign --verify --strict --verbose=2 "$pdylib"; then
+        fail_bottle "codesign_invalid" "Post-pour codesign verification failed for $pdylib"
+    fi
+done
+shopt -u nullglob
 POURED_VER="$(QT_QPA_PLATFORM=offscreen "$POURED_EXE" --version)"
 if ! grep -q "$VERSION" <<<"$POURED_VER"; then
     fail_bottle "otool_leak" "Unexpected post-pour --version output: $POURED_VER"

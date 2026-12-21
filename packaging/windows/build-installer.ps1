@@ -17,6 +17,7 @@ param(
     [string]$StageDir = "",
     [switch]$StageOnly,
     [switch]$PackageOnly,
+    [switch]$InnerSignedVerified,
     [switch]$EvaluateSigningGate,
     [string]$VerifySignedFile = "",
     [ValidateSet("config", "inner", "outer")][string]$SigningStage = "config",
@@ -95,7 +96,7 @@ if ([string]::IsNullOrWhiteSpace($SourceDir) -or [string]::IsNullOrWhiteSpace($V
     exit 2
 }
 $Version = $Version.TrimStart('v')
-if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+if ($Version -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') {
     [Console]::Error.WriteLine("Error: Invalid -Version '$Version' (expected X.Y.Z).")
     exit 2
 }
@@ -107,6 +108,11 @@ $OutputDir = (Resolve-Path -LiteralPath $OutputDir).Path
 if ([string]::IsNullOrWhiteSpace($StageDir)) { $StageDir = Join-Path $OutputDir "stage" }
 
 if ($PackageOnly) {
+    $signEnabled = Test-SigningGate
+    if ($signEnabled -and -not $InnerSignedVerified) {
+        Write-SigningGate -State "fail_closed_error" -Stage "inner" -Detail "reason=inner_signing_not_verified"
+        exit 1
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $StageDir "ghostty-union.exe"))) {
         Fail-Validation -Reason "iscc_failed" -Message "Staged ghostty-union.exe missing in $StageDir"
     }
@@ -123,6 +129,14 @@ if ($PackageOnly) {
     if (-not (Test-Path -LiteralPath $setupExe)) { Fail-Validation -Reason "iscc_failed" -Message "Expected installer not produced: $setupExe" }
     Write-Host "[windows] Built $setupExe"
     exit 0
+}
+
+if (-not $StageOnly) {
+    $signEnabled = Test-SigningGate
+    if ($signEnabled) {
+        Write-SigningGate -State "fail_closed_error" -Stage "config" -Detail "reason=standalone_cannot_sign"
+        exit 1
+    }
 }
 
 if ([string]::IsNullOrWhiteSpace($EnvFile)) { $EnvFile = Join-Path $SourceDir "packaging\libghostty-vt.env" }
@@ -191,7 +205,6 @@ if (-not (Test-Path -LiteralPath (Join-Path $vtPrefix "include\ghostty\vt.h"))) 
 
 # 3. Build ghostty-union (packaged winget mode) and stage flat layout.
 if ([string]::IsNullOrWhiteSpace($QtPrefix)) { $QtPrefix = $env:QT_ROOT_DIR }
-if ([string]::IsNullOrWhiteSpace($QtPrefix)) { $QtPrefix = $env:Qt6_DIR }
 if ([string]::IsNullOrWhiteSpace($QtPrefix)) { Fail-Validation -Reason "windeployqt_failed" -Message "Qt6 prefix not provided (-QtPrefix or QT_ROOT_DIR)." }
 
 $buildDir = Join-Path $OutputDir "build"
@@ -223,6 +236,7 @@ Copy-Item -LiteralPath (Join-Path $SourceDir "assets\ghostty-union.svg") -Destin
 $dumpbin = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
 if (-not $dumpbin) { Fail-Validation -Reason "missing_vt_dll" -Message "dumpbin.exe not found (initialize MSVC dev env)." }
 $depsOut = (& $dumpbin.Source /dependents $stagedExe | Out-String)
+if ($LASTEXITCODE -ne 0) { Fail-Validation -Reason "missing_vt_dll" -Message "dumpbin /dependents exited with code $LASTEXITCODE" }
 if ($depsOut -match '(?i)ghostty-vt[^\s]*\.dll') {
     $vtDlls = @(
         Get-ChildItem -LiteralPath (Join-Path $vtPrefix "bin") -Filter "*ghostty-vt*.dll" -ErrorAction SilentlyContinue
@@ -241,12 +255,15 @@ if ($LASTEXITCODE -ne 0) { Fail-Validation -Reason "windeployqt_failed" -Message
 
 # Assert packaged layout hygiene (no update.ps1, no install-meta.json).
 if (Test-Path -LiteralPath (Join-Path $StageDir "update.ps1")) { Fail-Validation -Reason "iscc_failed" -Message "Packaged stage unexpectedly contains update.ps1" }
-if (Test-Path -LiteralPath (Join-Path $env:APPDATA "ghostty-union\install-meta.json")) { Write-Host "[windows] Note: pre-existing user install-meta.json detected (not written by packaged build)." }
+if (-not [string]::IsNullOrWhiteSpace($env:APPDATA) -and (Test-Path -LiteralPath (Join-Path $env:APPDATA "ghostty-union\install-meta.json"))) {
+    Write-Host "[windows] Note: pre-existing user install-meta.json detected (not written by packaged build)."
+}
 
 # Redirect stdout because WIN32_EXECUTABLE detaches console handles.
 $verFile = Join-Path $OutputDir "version-check.txt"
 $proc = Start-Process -FilePath $stagedExe -ArgumentList "--version" -RedirectStandardOutput $verFile -Wait -PassThru -NoNewWindow
-$verText = if (Test-Path -LiteralPath $verFile) { (Get-Content -LiteralPath $verFile -Raw).Trim() } else { "" }
+$rawVer = if (Test-Path -LiteralPath $verFile) { Get-Content -LiteralPath $verFile -Raw } else { $null }
+$verText = if ($null -eq $rawVer) { "" } else { $rawVer.Trim() }
 if ($proc.ExitCode -ne 0 -or $verText -notmatch [regex]::Escape($Version)) {
     Fail-Validation -Reason "iscc_failed" -Message "Smoke --version failed (exit=$($proc.ExitCode), out='$verText')"
 }

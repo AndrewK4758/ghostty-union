@@ -39,11 +39,15 @@ shopt -u nullglob
 [[ ${#jsons[@]} -eq 1 ]] || { echo "seam_type=DELTA_AUDIT_GAP release.publish.downstream_gate homebrew_tap=failed reason=missing_bottle_json" >&2; exit 1; }
 
 TAR_URL="https://github.com/AndrewK4758/ghostty-union/archive/refs/tags/v${VERSION}.tar.gz"
-SRC_SHA="$(curl -fsSL "$TAR_URL" | sha256sum | awk '{print $1}')"
+if command -v sha256sum >/dev/null 2>&1; then
+    SRC_SHA="$(env -u HOMEBREW_TAP_DEPLOY_TOKEN curl --proto '=https' --tlsv1.2 -fsSL "$TAR_URL" | sha256sum | awk '{print $1}')"
+else
+    SRC_SHA="$(env -u HOMEBREW_TAP_DEPLOY_TOKEN curl --proto '=https' --tlsv1.2 -fsSL "$TAR_URL" | shasum -a 256 | awk '{print $1}')"
+fi
 
 mkdir -p "$TAP_DIR/Formula"
 cp -f "$SOURCE_DIR/packaging/homebrew/ghostty-union.rb" "$TAP_DIR/Formula/ghostty-union.rb"
-bash "$SOURCE_DIR/packaging/homebrew/update-tap-formula.sh" \
+env -u HOMEBREW_TAP_DEPLOY_TOKEN bash "$SOURCE_DIR/packaging/homebrew/update-tap-formula.sh" \
     --formula "$TAP_DIR/Formula/ghostty-union.rb" \
     --bottle-json "${jsons[0]}" \
     --version "$VERSION" \
@@ -61,9 +65,9 @@ bash "$SOURCE_DIR/packaging/homebrew/update-tap-formula.sh" \
         exit 0
     fi
     git commit -m "ghostty-union ${VERSION}"
-    AUTH_B64="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_DEPLOY_TOKEN" | base64 -w0)"
+    AUTH_B64="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_DEPLOY_TOKEN" | base64 | tr -d '\n')"
     GIT_CONFIG_COUNT=1 \
-        GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+        GIT_CONFIG_KEY_0="http.https://github.com/AndrewK4758/homebrew-tap.extraheader" \
         GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_B64}" \
         git push origin HEAD
     echo "seam_type=DELTA_AUDIT_GAP release.publish.downstream_gate homebrew_tap=published"

@@ -24,12 +24,12 @@ function Fail-Manifest {
 }
 
 $Version = $Version.TrimStart('v')
-if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+if ($Version -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') {
     [Console]::Error.WriteLine("Error: Invalid -Version '$Version' (expected X.Y.Z).")
     exit 2
 }
-if ($InstallerUrl -notmatch '^https://') {
-    [Console]::Error.WriteLine("Error: -InstallerUrl must start with https:// (got '$InstallerUrl').")
+if ($InstallerUrl -notmatch '\Ahttps://[A-Za-z0-9._~:/?&=%+-]+\z') {
+    [Console]::Error.WriteLine("Error: -InstallerUrl must be a valid https:// URL without quotes, #, or whitespace (got '$InstallerUrl').")
     exit 2
 }
 if (-not (Test-Path -LiteralPath $InstallerPath)) {

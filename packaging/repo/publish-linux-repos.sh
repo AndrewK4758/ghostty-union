@@ -298,10 +298,11 @@ publish_checksums() {
         local -a names=()
         local f
         for f in "${files[@]}"; do
+            [[ ! -L "$f" ]] || fail_sig "Refusing to checksum symlink artifact: $f"
             names+=("$(basename "$f")")
         done
         mapfile -t names < <(printf '%s\n' "${names[@]}" | LC_ALL=C sort -u)
-        sha256sum "${names[@]}" > "$ARTIFACTS_DIR/SHA256SUMS"
+        sha256sum -- "${names[@]}" > "$ARTIFACTS_DIR/SHA256SUMS"
     )
     gpg --batch --yes --local-user "$KEY_FP" --armor --detach-sign \
         --output "$ARTIFACTS_DIR/SHA256SUMS.asc" "$ARTIFACTS_DIR/SHA256SUMS"
