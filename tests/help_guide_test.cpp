@@ -104,9 +104,10 @@ private Q_SLOTS:
 
     void testContentEscapingFilteringAndQSettings() {
         const auto cfg = AppConfig::defaults(TargetOs::Linux, DesktopPreset::Gnome);
-        const QString xssPath = m_dir.filePath(QStringLiteral("<b>cfg&1</b>.toml"));
+        const QString xssName = QStringLiteral("<b>cfg&1</b>.toml"), xssPath = m_dir.filePath(xssName);
+        const QString xssEsc = QStringLiteral("&lt;b&gt;cfg&amp;1&lt;%1b&gt;.toml").arg(QDir::separator()), xssRaw = QDir::toNativeSeparators(QStringLiteral("<b>cfg&1</b>"));
         const QString html = buildQuickGuideHtml(xssPath, cfg->keybinds, resolvePalette(TerminalThemeId::SolarForge, cfg->theme.colors));
-        QVERIFY(html.contains(QLatin1String("&lt;b&gt;cfg&amp;1&lt;/b&gt;.toml")) && !html.contains(QLatin1String("<b>cfg&1</b>")));
+        QVERIFY(html.contains(xssEsc) && !html.contains(xssRaw));
         QVERIFY(html.contains(QLatin1String("width:100%;")) && !html.contains(QLatin1String("width:100%%;")));
         QVERIFY(html.contains(QLatin1String("Precedence")) && html.contains(QLatin1String("default"))
                 && html.contains(QLatin1String("unbind")) && html.contains(QLatin1String("Alt+Left")));
@@ -124,8 +125,7 @@ private Q_SLOTS:
         auto *pathLbl = byName<QLabel>(&w, "helpConfigPathLabel");
         auto *browser = byName<QTextBrowser>(&w, "helpQuickGuideBrowser");
         QVERIFY(pathLbl && pathLbl->textFormat() == Qt::PlainText
-                && pathLbl->toolTip().contains(QLatin1String("&lt;b&gt;cfg&amp;1&lt;/b&gt;.toml"))
-                && !pathLbl->toolTip().contains(QLatin1String("<b>cfg&1</b>")));
+                && pathLbl->toolTip().contains(xssEsc) && !pathLbl->toolTip().contains(xssRaw));
         QVERIFY(browser && !browser->openExternalLinks() && !browser->openLinks());
         auto *tbl = byName<QTableWidget>(&w, "helpKeymapTable");
         auto *copyActBtn = byName<QPushButton>(&w, "helpCopyActionSnippetButton");

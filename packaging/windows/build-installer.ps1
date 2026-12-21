@@ -218,7 +218,33 @@ if ($LASTEXITCODE -ne 0) { Fail-Validation -Reason "iscc_failed" -Message "CMake
 if (-not $SkipTests) {
     $env:Path = "$(Join-Path $QtPrefix 'bin');$(Join-Path $vtPrefix 'bin');$vtLibDir;$env:Path"
     ctest --test-dir $buildDir -C Release --timeout 120 --output-on-failure
-    if ($LASTEXITCODE -ne 0) { Fail-Validation -Reason "iscc_failed" -Message "ctest failed." }
+    if ($LASTEXITCODE -ne 0) {
+        $failedLog = Join-Path $buildDir "Testing\Temporary\LastTestsFailed.log"
+        $failedNames = @()
+        if (Test-Path -LiteralPath $failedLog) {
+            foreach ($line in (Get-Content -LiteralPath $failedLog)) {
+                if ($line -match '^\d+:(.+)$') { $failedNames += $Matches[1].Trim() }
+            }
+        }
+        $repDir = Join-Path $OutputDir "ctest-fail-reports"
+        New-Item -ItemType Directory -Force -Path $repDir | Out-Null
+        $oldQpa = $env:QT_QPA_PLATFORM
+        $oldNoUpd = $env:GHOSTTY_UNION_NO_UPDATE_CHECK
+        $env:QT_QPA_PLATFORM = "offscreen"
+        $env:GHOSTTY_UNION_NO_UPDATE_CHECK = "1"
+        foreach ($tName in $failedNames) {
+            $exeBase = if ($tName -eq "ghostty_union_smoke") { "ghostty-union-tests" } else { $tName.Replace('_', '-') }
+            $exePath = Join-Path $buildDir "Release\$exeBase.exe"
+            if (-not (Test-Path -LiteralPath $exePath)) { continue }
+            $outFile = Join-Path $repDir "$exeBase.txt"
+            & $exePath -o "$outFile,txt"
+            Write-Host "=== FAILED QTTEST REPORT: $tName ($exeBase.exe) ==="
+            if (Test-Path -LiteralPath $outFile) { Get-Content -LiteralPath $outFile }
+        }
+        $env:QT_QPA_PLATFORM = $oldQpa
+        $env:GHOSTTY_UNION_NO_UPDATE_CHECK = $oldNoUpd
+        Fail-Validation -Reason "iscc_failed" -Message "ctest failed."
+    }
 }
 
 if (Test-Path -LiteralPath $StageDir) { Remove-Item -LiteralPath $StageDir -Recurse -Force }
