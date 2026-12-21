@@ -49,7 +49,15 @@ void sendKey(QWidget *t, int key, Qt::KeyboardModifiers mods, const QString &tex
     QKeyEvent ov(QEvent::ShortcutOverride, key, mods, text); QCoreApplication::sendEvent(t, &ov);
     QKeyEvent press(QEvent::KeyPress, key, mods, text); QCoreApplication::sendEvent(t, &press);
 }
-GhosttyUnionShell::ShellProfile testProf() { GhosttyUnionShell::ShellProfile p; p.id = p.displayName = QStringLiteral("sh"); p.program = QStringLiteral("/bin/sh"); p.kind = GhosttyUnionShell::ShellKind::PosixSh; return p; }
+GhosttyUnionShell::ShellProfile testProf() {
+    GhosttyUnionShell::ShellProfile p;
+#ifdef Q_OS_WIN
+    p.id = QStringLiteral("cmd"); p.displayName = QStringLiteral("Command Prompt"); p.program = QStringLiteral("cmd.exe"); p.kind = GhosttyUnionShell::ShellKind::WindowsCmd;
+#else
+    p.id = p.displayName = QStringLiteral("sh"); p.program = QStringLiteral("/bin/sh"); p.kind = GhosttyUnionShell::ShellKind::PosixSh;
+#endif
+    return p;
+}
 template <typename T> T *byName(const QObject *root, const char *name) { return root ? root->findChild<T *>(QLatin1String(name)) : nullptr; }
 QStringList nonSepTexts(const QMenu *m) { QStringList o; if (m) for (const QAction *a : m->actions()) if (!a->isSeparator()) o.append(a->text()); return o; }
 QAction *findAct(const QMenu *m, const char *prefix) { if (m) for (QAction *a : m->actions()) if (!a->isSeparator() && a->text().startsWith(QLatin1String(prefix))) return a; return nullptr; }
