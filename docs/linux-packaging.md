@@ -13,12 +13,13 @@ If you prefer building from source, `scripts/install.sh` remains fully supported
 ### Option 1: Signed Repository
 
 ```bash
-curl -fsSL https://andrewk4758.github.io/ghostty-union-packages/pacman/ghostty-union.asc -o /tmp/ghostty-union.asc
-sudo pacman-key --add /tmp/ghostty-union.asc
-gpg --show-keys --with-fingerprint /tmp/ghostty-union.asc
+KEY_TMP="$(mktemp)"
+curl -fsSL https://andrewk4758.github.io/ghostty-union-packages/pacman/ghostty-union.asc -o "$KEY_TMP"
+sudo pacman-key --add "$KEY_TMP"
+gpg --show-keys --with-fingerprint "$KEY_TMP"
 # Replace <FINGERPRINT> with the verified fingerprint printed above:
 sudo pacman-key --lsign-key <FINGERPRINT>
-rm -f /tmp/ghostty-union.asc
+rm -f "$KEY_TMP"
 
 sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
 
@@ -38,6 +39,8 @@ Arch packages link against the system `qt6-base` and `libghostty-vt` packages an
 cd packaging/arch
 makepkg -si
 ```
+
+> Note: The checked-in `PKGBUILD` uses `sha256sums=('SKIP')` for convenience during development; release CI replaces it with the exact tarball SHA-256. Replace `'SKIP'` with the verified release tarball SHA-256 before publishing to the AUR or installing untrusted tarballs.
 
 To generate an AUR-ready `.SRCINFO` after updating `pkgver` and replacing `sha256sums=('SKIP')` with the release tarball SHA-256:
 

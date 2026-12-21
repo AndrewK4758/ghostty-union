@@ -41,6 +41,7 @@ done
 
 [[ -n "$SOURCE_DIR" && -n "$OUTPUT_DIR" && -n "$VERSION" ]] || { usage >&2; exit 2; }
 VERSION="${VERSION#v}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Error: Invalid --version '$VERSION' (expected X.Y.Z)." >&2; exit 2; }
 SOURCE_DIR="$(cd "$SOURCE_DIR" && pwd)"
 mkdir -p "$OUTPUT_DIR" "$CACHE_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
@@ -75,6 +76,7 @@ fi
 ACTUAL_ZIG_SHA="$(sha256sum "$ZIG_TARBALL" | awk '{print $1}')"
 if [[ "$ACTUAL_ZIG_SHA" != "$ZIG_X86_64_LINUX_SHA256" ]]; then
     echo "Error: Zig SHA-256 mismatch! Expected $ZIG_X86_64_LINUX_SHA256, got $ACTUAL_ZIG_SHA" >&2
+    rm -f "$ZIG_TARBALL"
     exit 1
 fi
 if [[ ! -x "$ZIG_DIR/zig" ]]; then
@@ -147,7 +149,7 @@ cp -a "$VT_PREFIX/lib/libghostty-vt.so.1"* "$STAGE_DIR/usr/lib/ghostty-union/"
 # 4. Compute exact runtime Depends using dpkg-shlibdeps with a scoped shlibs.local
 #    covering only the privately bundled libghostty-vt.so.1 (no blanket ignore flag).
 SHLIB_DIR="$WORK_DIR/shlib"
-mkdir -p "$SHLIB_DIR/debian" "$STAGE_DIR/DEBIAN"
+mkdir -m 0755 -p "$SHLIB_DIR/debian" "$STAGE_DIR/DEBIAN"
 cat > "$SHLIB_DIR/debian/control" <<EOF
 Source: ghostty-union
 Section: x11

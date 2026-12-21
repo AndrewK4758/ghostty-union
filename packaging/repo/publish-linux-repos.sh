@@ -15,7 +15,7 @@ usage() {
 Usage: $(basename "$0") --artifacts-dir <dir> --repo-dir <dir> [OPTIONS]
 
 Environment:
-  REPO_GPG_PRIVATE_KEY  ASCII-armored or binary GPG signing subkey (required)
+  REPO_GPG_PRIVATE_KEY  ASCII-armored GPG signing subkey (required)
   REPO_GPG_PASSPHRASE   Passphrase for the GPG key if encrypted (optional)
 
 Options:
@@ -52,6 +52,11 @@ fail_sig() {
     exit 1
 }
 
+if [[ "$BASE_URL" == *$'\n'* || "$BASE_URL" == *$'\r'* || ! "$BASE_URL" =~ ^(https|file):// ]]; then
+    echo "Error: Invalid --base-url (must start with https:// or file:// and contain no newlines)." >&2
+    exit 2
+fi
+
 if [[ -z "${REPO_GPG_PRIVATE_KEY:-}" ]]; then
     fail_sig "REPO_GPG_PRIVATE_KEY is unset or empty; refusing to publish unsigned repositories."
 fi
@@ -68,7 +73,7 @@ cleanup() {
     gpgconf --kill gpg-agent >/dev/null 2>&1 || true
     rm -rf "$GNUPGHOME"
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 {
     echo "batch"
@@ -122,7 +127,6 @@ publish_pacman() {
     mkdir -p "$pac_dir"
     cp -f "$REPO_DIR/ghostty-union.asc" "$pac_dir/ghostty-union.asc"
 
-    local -a staged_pkgs=()
     local src base dst
     for src in "${pkgs[@]}"; do
         base="$(basename "$src")"
@@ -130,17 +134,16 @@ publish_pacman() {
         cp -f "$src" "$dst"
         gpg --batch --yes --local-user "$KEY_FP" --detach-sign --output "${dst}.sig" "$dst"
         cp -f "${dst}.sig" "$ARTIFACTS_DIR/${base}.sig"
-        staged_pkgs+=("$dst")
     done
 
     export GPGKEY="$KEY_FP"
-    # Rebuild database cleanly for all staged packages so tag re-runs are idempotent.
+    # Rebuild database cleanly in version order with --prevent-downgrade so
+    # multi-version repos (e.g. 1.9.0 + 1.10.0) and older tag re-runs never downgrade.
     rm -f "$pac_dir"/ghostty-union.db* "$pac_dir"/ghostty-union.files*
     local -a all_pkgs=()
-    shopt -s nullglob
-    all_pkgs=("$pac_dir"/*.pkg.tar.zst)
-    shopt -u nullglob
-    repo-add --sign --verify --key "$KEY_FP" "$pac_dir/ghostty-union.db.tar.gz" "${all_pkgs[@]}"
+    mapfile -t all_pkgs < <(find "$pac_dir" -maxdepth 1 -type f -name '*.pkg.tar.zst' | sort -V)
+    repo-add --prevent-downgrade --sign --verify --key "$KEY_FP" \
+        "$pac_dir/ghostty-union.db.tar.gz" "${all_pkgs[@]}"
 
     # GitHub Pages does not preserve symlinks reliably: copy concrete targets
     # BEFORE deleting any symlinks created by repo-add.
@@ -203,8 +206,8 @@ publish_apt() {
             -o APT::FTPArchive::Release::Codename="stable" \
             -o APT::FTPArchive::Release::Architectures="amd64" \
             -o APT::FTPArchive::Release::Components="main" \
-            release dists/stable > dists/stable/Release.tmp
-        mv -f dists/stable/Release.tmp dists/stable/Release
+            release dists/stable > .Release.tmp
+        mv -f .Release.tmp dists/stable/Release
 
         gpg --batch --yes --local-user "$KEY_FP" --armor --detach-sign \
             --output dists/stable/Release.gpg dists/stable/Release
@@ -239,7 +242,7 @@ publish_rpm() {
 
     local gpg_sign_cmd="%{__gpg} --no-verbose --no-armor --batch --yes --pinentry-mode loopback --digest-algo sha256"
     if [[ -n "$PASS_FILE" ]]; then
-        gpg_sign_cmd+=" --passphrase-file $PASS_FILE"
+        gpg_sign_cmd+=" --passphrase-file '${PASS_FILE}'"
     fi
     gpg_sign_cmd+=" -u '%{_gpg_name}' -sbo %{__signature_filename} %{__plaintext_filename}"
 

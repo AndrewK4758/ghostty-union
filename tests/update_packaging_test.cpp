@@ -7,6 +7,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QLabel>
+#include <QProcess>
 #include <QPushButton>
 #include <QtTest/QtTest>
 
@@ -126,6 +127,7 @@ private Q_SLOTS:
         QCOMPARE(cb->text(), expectedCmd);
         QVERIFY(bodyLabel->text().contains(QLatin1String("Copied command to clipboard:")));
         QVERIFY(bodyLabel->text().contains(expectedCmd));
+        QVERIFY(win.findChildren<QProcess *>().isEmpty());
 
         QTest::mouseClick(laterBtn, Qt::LeftButton);
         QVERIFY(!win.isUpdateModalVisible());

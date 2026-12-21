@@ -27,15 +27,12 @@ else()
 endif()
 
 if(NOT "${GHOSTTY_UNION_PRIVATE_LIBDIR}" STREQUAL "")
-    if(IS_ABSOLUTE "${GHOSTTY_UNION_PRIVATE_LIBDIR}"
-       OR "${GHOSTTY_UNION_PRIVATE_LIBDIR}" MATCHES "^/"
-       OR "${GHOSTTY_UNION_PRIVATE_LIBDIR}" MATCHES "^[A-Za-z]:"
-       OR "${GHOSTTY_UNION_PRIVATE_LIBDIR}" MATCHES "\\\\"
+    if(NOT "${GHOSTTY_UNION_PRIVATE_LIBDIR}" MATCHES "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"
        OR "${GHOSTTY_UNION_PRIVATE_LIBDIR}" MATCHES "(^|/)\\.\\.(/|$)")
         message(FATAL_ERROR
             "packaging.cmake.invalid_private_libdir: "
-            "GHOSTTY_UNION_PRIVATE_LIBDIR must be a clean relative path without '..' "
-            "or leading slash, got '${GHOSTTY_UNION_PRIVATE_LIBDIR}'")
+            "GHOSTTY_UNION_PRIVATE_LIBDIR must be a clean relative path without '..', "
+            "separators (';', ':'), '$', or leading slash, got '${GHOSTTY_UNION_PRIVATE_LIBDIR}'")
     endif()
     if(UNIX)
         if(APPLE)

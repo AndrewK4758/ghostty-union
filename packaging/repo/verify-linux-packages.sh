@@ -1,34 +1,50 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Verify structural hygiene (OS-3) and GPG/install integrity (OS-4) of Ghostty Union
+# Verify structural hygiene and GPG/install integrity of Ghostty Union
 # Linux packages and signed pacman/apt/rpm repositories.
 
 ARTIFACTS_DIR=""
 REPO_DIR=""
 CHECK_DESKTOP=""
 CONTAINER_SMOKE=0
+REQUIRE_CHECKSUMS=0
+TEMP_DIRS=()
+TEMP_GPGHOMES=()
+
+cleanup_temps() {
+    local g d
+    for g in "${TEMP_GPGHOMES[@]+"${TEMP_GPGHOMES[@]}"}"; do
+        gpgconf --homedir "$g" --kill gpg-agent >/dev/null 2>&1 || true
+    done
+    for d in "${TEMP_DIRS[@]+"${TEMP_DIRS[@]}"}"; do
+        rm -rf "$d"
+    done
+}
+trap cleanup_temps EXIT INT TERM
 
 usage() {
     cat <<EOF
 Usage: $(basename "$0") [OPTIONS]
 
 Options:
-  --artifacts-dir <dir>  Inspect *.pkg.tar.zst, *.deb, and/or *.rpm for OS-3 leaks
-  --check-desktop <file> Standalone OS-3 check on a single .desktop file
-  --repo-dir <dir>       Verify GPG signatures & zero-symlink layout (OS-4)
+  --artifacts-dir <dir>  Inspect *.pkg.tar.zst, *.deb, and/or *.rpm for path leaks
+  --check-desktop <file> Standalone desktop entry hygiene check
+  --repo-dir <dir>       Verify GPG signatures & zero-symlink layout
+  --require-checksums    Fail if SHA256SUMS or SHA256SUMS.asc is absent
   --container-smoke      Run fresh Arch/Debian/Fedora Docker install & runtime checks
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --artifacts-dir)   [[ $# -ge 2 ]] || { usage >&2; exit 2; }; ARTIFACTS_DIR="$2"; shift 2 ;;
-        --repo-dir)        [[ $# -ge 2 ]] || { usage >&2; exit 2; }; REPO_DIR="$2"; shift 2 ;;
-        --check-desktop)   [[ $# -ge 2 ]] || { usage >&2; exit 2; }; CHECK_DESKTOP="$2"; shift 2 ;;
-        --container-smoke) CONTAINER_SMOKE=1; shift ;;
-        -h|--help)         usage; exit 0 ;;
-        *)                 echo "Error: Unknown option: $1" >&2; usage >&2; exit 2 ;;
+        --artifacts-dir)     [[ $# -ge 2 ]] || { usage >&2; exit 2; }; ARTIFACTS_DIR="$2"; shift 2 ;;
+        --repo-dir)          [[ $# -ge 2 ]] || { usage >&2; exit 2; }; REPO_DIR="$2"; shift 2 ;;
+        --check-desktop)     [[ $# -ge 2 ]] || { usage >&2; exit 2; }; CHECK_DESKTOP="$2"; shift 2 ;;
+        --require-checksums) REQUIRE_CHECKSUMS=1; shift ;;
+        --container-smoke)   CONTAINER_SMOKE=1; shift ;;
+        -h|--help)           usage; exit 0 ;;
+        *)                   echo "Error: Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
 
@@ -45,19 +61,26 @@ fail_sig() {
 check_desktop_content() {
     local label="$1"
     local file="$2"
-    if grep -qE '/home/|/tmp/|/__w/|/github/workspace/|/usr/local/|/var/tmp/|@GHOSTTY_UNION_|ghostty-union-update' "$file"; then
-        fail_leak "Forbidden host/staging/updater token in $label: $(grep -E '/home/|/tmp/|/__w/|/github/workspace/|/usr/local/|/var/tmp/|@GHOSTTY_UNION_|ghostty-union-update' "$file" | head -n 5)"
+    local bad_re='/home/|/tmp/|/__w/|/github/workspace/|/usr/local/|/var/tmp/|/build\b|\$DESTDIR|@GHOSTTY_UNION_|ghostty-union-update'
+    if grep -qE "$bad_re" "$file"; then
+        fail_leak "Forbidden host/staging/updater token in $label: $(grep -E "$bad_re" "$file" | head -n 5)"
     fi
-    grep -qx 'Exec=ghostty-union' "$file" || fail_leak "$label missing Exec=ghostty-union"
+    local exec_lines icon_lines
+    exec_lines="$(grep '^Exec=' "$file" || true)"
+    icon_lines="$(grep '^Icon=' "$file" || true)"
+    [[ -n "$exec_lines" ]] || fail_leak "$label missing Exec=ghostty-union"
+    [[ -n "$icon_lines" ]] || fail_leak "$label missing Icon=ghostty-union"
+    ! grep -qv '^Exec=ghostty-union$' <<<"$exec_lines" || fail_leak "$label contains non-packaged Exec= entry"
+    ! grep -qv '^Icon=ghostty-union$' <<<"$icon_lines" || fail_leak "$label contains non-packaged Icon= entry"
     grep -qx 'TryExec=ghostty-union' "$file" || fail_leak "$label missing TryExec=ghostty-union"
-    grep -qx 'Icon=ghostty-union' "$file" || fail_leak "$label missing Icon=ghostty-union"
 }
 
 check_filelist() {
     local label="$1"
     local list_file="$2"
-    if grep -qE '(^|/)(ghostty-union-update|home/|tmp/|__w/|github/workspace/|usr/local/)' "$list_file"; then
-        fail_leak "Forbidden path or self-updater in $label: $(grep -E '(^|/)(ghostty-union-update|home/|tmp/|__w/|github/workspace/|usr/local/)' "$list_file" | head -n 5)"
+    local bad_re='(^|/)(ghostty-union-update|home/|tmp/|__w/|github/workspace/|usr/local/|var/tmp/)'
+    if grep -qE "$bad_re" "$list_file"; then
+        fail_leak "Forbidden path or self-updater in $label: $(grep -E "$bad_re" "$list_file" | head -n 5)"
     fi
 }
 
@@ -67,7 +90,7 @@ verify_artifacts() {
     dir="$(cd "$dir" && pwd)"
     local work
     work="$(mktemp -d)"
-    trap "rm -rf '$work'; trap - RETURN" RETURN
+    TEMP_DIRS+=("$work")
 
     local found=0
     shopt -s nullglob
@@ -118,21 +141,23 @@ verify_artifacts() {
             check_desktop_content "$(basename "$pkg"):ghostty-union.desktop" "$work/rpm.desktop"
         else
             docker run --rm -v "$dir:/pkgs:ro" fedora:41 bash -euo pipefail -c '
-                p="/pkgs/'"$(basename "$pkg")"'"
+                p="/pkgs/$1"
                 rpm -qlp "$p" > /tmp/rpm.list
-                if grep -qE "(^|/)(ghostty-union-update|home/|tmp/|__w/|github/workspace/|usr/local/)" /tmp/rpm.list; then
+                if grep -qE "(^|/)(ghostty-union-update|home/|tmp/|__w/|github/workspace/|usr/local/|var/tmp/)" /tmp/rpm.list; then
                     echo "packaging.desktop.host_path_leak_guard: Forbidden path in $p" >&2; exit 1
                 fi
                 grep -q "/lib64/ghostty-union/libghostty-vt\.so\.1" /tmp/rpm.list
-                ! rpm -qp --provides "$p" | grep -q "libghostty-vt\.so\.1"
-                ! rpm -qp --requires "$p" | grep -qE "libghostty-vt\.so\.1|ksysguard"
+                prov="$(rpm -qp --provides "$p")"
+                req="$(rpm -qp --requires "$p")"
+                ! grep -q "libghostty-vt\.so\.1" <<<"$prov"
+                ! grep -qE "libghostty-vt\.so\.1|ksysguard" <<<"$req"
                 command -v cpio >/dev/null 2>&1 || dnf install -y -q cpio >/dev/null
                 rpm2cpio "$p" | cpio -i --to-stdout "./usr/share/applications/ghostty-union.desktop" > /tmp/rpm.desktop 2>/dev/null
-                ! grep -qE "/home/|/tmp/|/__w/|/github/workspace/|/usr/local/|/var/tmp/|@GHOSTTY_UNION_|ghostty-union-update" /tmp/rpm.desktop
-                grep -qx "Exec=ghostty-union" /tmp/rpm.desktop
+                ! grep -qE "/home/|/tmp/|/__w/|/github/workspace/|/usr/local/|/var/tmp/|/build\b|\$DESTDIR|@GHOSTTY_UNION_|ghostty-union-update" /tmp/rpm.desktop
                 grep -qx "TryExec=ghostty-union" /tmp/rpm.desktop
-                grep -qx "Icon=ghostty-union" /tmp/rpm.desktop
-            ' || fail_leak "RPM inspection failed for $(basename "$pkg")"
+                ! grep -qv "^Exec=ghostty-union$" <<<"$(grep "^Exec=" /tmp/rpm.desktop)"
+                ! grep -qv "^Icon=ghostty-union$" <<<"$(grep "^Icon=" /tmp/rpm.desktop)"
+            ' _ "$(basename "$pkg")" || fail_leak "RPM inspection failed for $(basename "$pkg")"
         fi
     done
     shopt -u nullglob
@@ -148,13 +173,18 @@ verify_repo_signatures() {
     local gpghome
     gpghome="$(mktemp -d)"
     chmod 700 "$gpghome"
-    trap "gpgconf --homedir '$gpghome' --kill gpg-agent >/dev/null 2>&1 || true; rm -rf '$gpghome'; trap - RETURN" RETURN
+    TEMP_GPGHOMES+=("$gpghome")
+    TEMP_DIRS+=("$gpghome")
 
     gpg --homedir "$gpghome" --batch --quiet --import "$repo/ghostty-union.asc" \
         || fail_sig "Failed to import public key $repo/ghostty-union.asc"
 
+    local checked_repos=0
     if [[ -d "$repo/pacman" ]]; then
+        checked_repos=1
         [[ -z "$(find "$repo/pacman" -type l)" ]] || fail_sig "Symlinks found inside $repo/pacman"
+        cmp -s "$repo/ghostty-union.asc" "$repo/pacman/ghostty-union.asc" \
+            || fail_sig "pacman/ghostty-union.asc differs from root ghostty-union.asc"
         local f
         for f in ghostty-union.db ghostty-union.files ghostty-union.db.tar.gz ghostty-union.files.tar.gz; do
             [[ -f "$repo/pacman/$f" && -f "$repo/pacman/${f}.sig" ]] || fail_sig "Missing pacman file or .sig: $f"
@@ -172,7 +202,12 @@ verify_repo_signatures() {
     fi
 
     if [[ -d "$repo/apt" ]]; then
+        checked_repos=1
         [[ -f "$repo/apt/ghostty-union.gpg" ]] || fail_sig "Missing binary keyring $repo/apt/ghostty-union.gpg"
+        local expected_gpg="$gpghome/expected.gpg"
+        gpg --homedir "$gpghome" --batch --yes --export > "$expected_gpg"
+        cmp -s "$expected_gpg" "$repo/apt/ghostty-union.gpg" \
+            || fail_sig "apt/ghostty-union.gpg does not match root ghostty-union.asc"
         [[ -f "$repo/apt/dists/stable/Release" && -f "$repo/apt/dists/stable/Release.gpg" && -f "$repo/apt/dists/stable/InRelease" ]] \
             || fail_sig "Missing APT Release / Release.gpg / InRelease"
         gpg --homedir "$gpghome" --batch --verify "$repo/apt/dists/stable/Release.gpg" "$repo/apt/dists/stable/Release" \
@@ -182,12 +217,20 @@ verify_repo_signatures() {
     fi
 
     if [[ -d "$repo/rpm" ]]; then
+        checked_repos=1
         [[ -f "$repo/rpm/ghostty-union.asc" && -f "$repo/rpm/repodata/repomd.xml" && -f "$repo/rpm/repodata/repomd.xml.asc" ]] \
             || fail_sig "Missing RPM repomd.xml or repomd.xml.asc"
+        cmp -s "$repo/ghostty-union.asc" "$repo/rpm/ghostty-union.asc" \
+            || fail_sig "rpm/ghostty-union.asc differs from root ghostty-union.asc"
         gpg --homedir "$gpghome" --batch --verify "$repo/rpm/repodata/repomd.xml.asc" "$repo/rpm/repodata/repomd.xml" \
             || fail_sig "Invalid RPM repomd.xml.asc"
     fi
 
+    [[ "$checked_repos" -eq 1 ]] || fail_sig "No pacman/, apt/, or rpm/ subdirectories found in $repo"
+
+    if [[ "$REQUIRE_CHECKSUMS" -eq 1 && ( -z "$ARTIFACTS_DIR" || ! -f "$ARTIFACTS_DIR/SHA256SUMS" || ! -f "$ARTIFACTS_DIR/SHA256SUMS.asc" ) ]]; then
+        fail_sig "Required SHA256SUMS or SHA256SUMS.asc missing in ${ARTIFACTS_DIR:-<unset>}"
+    fi
     if [[ -n "$ARTIFACTS_DIR" && -f "$ARTIFACTS_DIR/SHA256SUMS" ]]; then
         [[ -f "$ARTIFACTS_DIR/SHA256SUMS.asc" ]] || fail_sig "Missing SHA256SUMS.asc"
         gpg --homedir "$gpghome" --batch --verify "$ARTIFACTS_DIR/SHA256SUMS.asc" "$ARTIFACTS_DIR/SHA256SUMS" \
@@ -214,7 +257,8 @@ run_container_smoke() {
             pacman -Sy --noconfirm ghostty-union
             test ! -e /usr/bin/ghostty-union-update
             ! readelf -d /usr/bin/ghostty-union | grep -qi ksysguard
-            ldd /usr/bin/ghostty-union | grep -q "not found" && exit 1 || true
+            ldd_out="$(ldd /usr/bin/ghostty-union)"
+            ! grep -q "not found" <<<"$ldd_out"
             QT_QPA_PLATFORM=offscreen /usr/bin/ghostty-union --version
         ' || fail_sig "Arch pacman container smoke test failed"
     fi
@@ -236,7 +280,8 @@ SRC
             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ghostty-union binutils
             test ! -e /usr/bin/ghostty-union-update
             readelf -d /usr/bin/ghostty-union | grep -q "lib/ghostty-union"
-            ldd /usr/bin/ghostty-union | grep -q "not found" && exit 1 || true
+            ldd_out="$(ldd /usr/bin/ghostty-union)"
+            ! grep -q "not found" <<<"$ldd_out"
             QT_QPA_PLATFORM=offscreen /usr/bin/ghostty-union --version
         ' || fail_sig "Debian APT container smoke test failed"
     fi
@@ -245,7 +290,10 @@ SRC
         echo "[smoke] Fedora 41 signed DNF repo install..."
         docker run --rm -v "$repo:/repo:ro" fedora:41 bash -euo pipefail -c '
             rpm --import /repo/rpm/ghostty-union.asc
-            rpm -K /repo/rpm/packages/*.rpm | grep -q "digests signatures OK"
+            for rp in /repo/rpm/packages/*.rpm; do
+                rpm_k="$(rpm -K "$rp")"
+                grep -q "digests signatures OK" <<<"$rpm_k"
+            done
             cat > /etc/yum.repos.d/ghostty-union.repo <<REPO
 [ghostty-union]
 name=Ghostty Union
@@ -258,7 +306,8 @@ REPO
             dnf install -y ghostty-union binutils
             test ! -e /usr/bin/ghostty-union-update
             readelf -d /usr/bin/ghostty-union | grep -q "ghostty-union"
-            ldd /usr/bin/ghostty-union | grep -q "not found" && exit 1 || true
+            ldd_out="$(ldd /usr/bin/ghostty-union)"
+            ! grep -q "not found" <<<"$ldd_out"
             QT_QPA_PLATFORM=offscreen /usr/bin/ghostty-union --version
         ' || fail_sig "Fedora DNF container smoke test failed"
     fi

@@ -40,6 +40,7 @@ done
 
 [[ -n "$SOURCE_DIR" && -n "$OUTPUT_DIR" && -n "$VERSION" ]] || { usage >&2; exit 2; }
 VERSION="${VERSION#v}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Error: Invalid --version '$VERSION' (expected X.Y.Z)." >&2; exit 2; }
 SOURCE_DIR="$(cd "$SOURCE_DIR" && pwd)"
 mkdir -p "$OUTPUT_DIR" "$CACHE_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
@@ -74,6 +75,7 @@ fi
 ACTUAL_ZIG_SHA="$(sha256sum "$ZIG_TARBALL" | awk '{print $1}')"
 if [[ "$ACTUAL_ZIG_SHA" != "$ZIG_X86_64_LINUX_SHA256" ]]; then
     echo "Error: Zig SHA-256 mismatch! Expected $ZIG_X86_64_LINUX_SHA256, got $ACTUAL_ZIG_SHA" >&2
+    rm -f "$ZIG_TARBALL"
     exit 1
 fi
 if [[ ! -x "$ZIG_DIR/zig" ]]; then
@@ -126,6 +128,8 @@ SRC_TAR="$RPMBUILD_DIR/SOURCES/ghostty-union-${VERSION}.tar.gz"
 tar -czf "$SRC_TAR" \
     --exclude='.git' \
     --exclude='build' \
+    --exclude='dist-rpm' \
+    --exclude="*.rpm" \
     --transform="s,^\.,ghostty-union-${VERSION}," \
     -C "$SOURCE_DIR" .
 
