@@ -154,7 +154,7 @@ gsettings set org.gnome.desktop.wm.keybindings switch-to-workspace-right "[]"
 
 ## Quick Install (Automated Scripts)
 
-> **Signed Linux Packages (`pacman`, `apt`, `dnf`):** See [docs/linux-packaging.md](docs/linux-packaging.md) for GPG-signed native repositories and local Arch `PKGBUILD` instructions.
+> **Signed Packages (`pacman`, `apt`, `dnf`, Homebrew, `winget`):** See [docs/linux-packaging.md](docs/linux-packaging.md) and [docs/macos-windows-packaging.md](docs/macos-windows-packaging.md) for native package-manager instructions.
 
 The automated install scripts check, download, and install all required dependencies (`CMake`, C++20 compiler, `Qt 6.8+`, optional Qt6 `libksysguard`/`libsensors` on Linux, the Zig version declared in `ghostty`'s `build.zig.zon`, and `libghostty-vt`), then build, run the test suite, and install `ghostty-union`.
 
