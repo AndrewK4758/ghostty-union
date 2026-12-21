@@ -257,15 +257,18 @@ verify_repo_signatures() {
             || fail_sig "Invalid SHA256SUMS.asc"
         python3 - "$ARTIFACTS_DIR" <<'PY' || fail_sig "SHA256SUMS path or Windows installer parity check failed"
 import pathlib, re, sys, yaml
+ALLOWED_TAGS = {"tag:yaml.org,2002:map": yaml.MappingNode, "tag:yaml.org,2002:seq": yaml.SequenceNode, "tag:yaml.org,2002:str": yaml.ScalarNode, "tag:yaml.org,2002:int": yaml.ScalarNode, "tag:yaml.org,2002:bool": yaml.ScalarNode}
 class StrictLoader(yaml.SafeLoader):
     def compose_node(self, parent, index):
         ev = self.peek_event()
         if isinstance(ev, yaml.AliasEvent) or getattr(ev, "anchor", None) is not None: raise SystemExit("YAML anchors/aliases forbidden")
-        return super().compose_node(parent, index)
+        node = super().compose_node(parent, index)
+        if node is None or node.tag not in ALLOWED_TAGS or not isinstance(node, ALLOWED_TAGS[node.tag]): raise SystemExit("Forbidden YAML tag or node shape")
+        return node
     def construct_mapping(self, node, deep=False):
+        if not isinstance(node, yaml.MappingNode): raise SystemExit("Expected mapping node")
         out = {}
         for kn, vn in node.value:
-            if kn.tag == "tag:yaml.org,2002:merge": raise SystemExit("Merge key forbidden")
             k = self.construct_object(kn, deep=True)
             if not isinstance(k, str) or k == "<<" or k in out: raise SystemExit(f"Invalid/duplicate key ({type(k).__name__})")
             out[k] = self.construct_object(vn, deep=True)
@@ -281,7 +284,8 @@ inst_yaml = adir / "AndrewK4758.GhosttyUnion.installer.yaml"
 if inst_yaml.is_symlink(): raise SystemExit("Refusing symlinked winget installer manifest")
 if inst_yaml.is_file():
     if inst_yaml.name not in sums: raise SystemExit("winget installer manifest missing from SHA256SUMS")
-    doc = yaml.load(inst_yaml.read_text(encoding="utf-8"), Loader=StrictLoader)
+    try: doc = yaml.load(inst_yaml.read_text(encoding="utf-8"), Loader=StrictLoader)
+    except (yaml.YAMLError, RecursionError): raise SystemExit("Invalid winget YAML")
     insts = doc.get("Installers") if isinstance(doc, dict) else None
     sha = insts[0].get("InstallerSha256") if isinstance(insts, list) and len(insts) == 1 and isinstance(insts[0], dict) else None
     setups = [k for k in sums if re.fullmatch(r"ghostty-union-[0-9]+\.[0-9]+\.[0-9]+-windows-x64-setup\.exe", k)]
@@ -378,21 +382,13 @@ if [[ -n "$CHECK_DESKTOP" ]]; then
     [[ -f "$CHECK_DESKTOP" ]] || fail_leak "Desktop file not found: $CHECK_DESKTOP"
     check_desktop_content "$CHECK_DESKTOP" "$CHECK_DESKTOP"
 fi
-if [[ "$REQUIRE_CHECKSUMS" -eq 1 && -z "$REPO_DIR" ]]; then
-    fail_sig "--require-checksums requires --repo-dir containing ghostty-union.asc"
-fi
+if [[ "$REQUIRE_CHECKSUMS" -eq 1 && -z "$REPO_DIR" ]]; then fail_sig "--require-checksums requires --repo-dir containing ghostty-union.asc"; fi
 if [[ "$CHECKSUMS_ONLY" -eq 1 ]]; then
     REQUIRE_CHECKSUMS=1
-    if [[ -z "$REPO_DIR" || -z "$ARTIFACTS_DIR" ]]; then
-        fail_sig "--checksums-only requires --repo-dir and --artifacts-dir"
-    fi
+    if [[ -z "$REPO_DIR" || -z "$ARTIFACTS_DIR" ]]; then fail_sig "--checksums-only requires --repo-dir and --artifacts-dir"; fi
 fi
-if [[ -n "$ARTIFACTS_DIR" && "$CHECKSUMS_ONLY" -eq 0 ]]; then
-    verify_artifacts "$ARTIFACTS_DIR"
-fi
-if [[ -n "$REPO_DIR" ]]; then
-    verify_repo_signatures "$REPO_DIR"
-fi
+if [[ -n "$ARTIFACTS_DIR" && "$CHECKSUMS_ONLY" -eq 0 ]]; then verify_artifacts "$ARTIFACTS_DIR"; fi
+if [[ -n "$REPO_DIR" ]]; then verify_repo_signatures "$REPO_DIR"; fi
 if [[ "$CONTAINER_SMOKE" -eq 1 ]]; then
     [[ -n "$REPO_DIR" ]] || fail_sig "--container-smoke requires --repo-dir"
     run_container_smoke "$REPO_DIR"
