@@ -318,7 +318,9 @@ private Q_SLOTS:
             const QString starterCfg = m_dir.filePath(QStringLiteral("starter-auto.toml"));
             CliConfigOverrides sCli;
             sCli.configPath = starterCfg;
-            MainWindow(m_dir.path(), nullptr, std::nullopt, testProf(), AppConfig::defaults(), sCli).openConfigFile();
+            auto sCfg = std::make_shared<AppConfig>(*AppConfig::defaults());
+            sCfg->links.editor = QStringLiteral("/nonexistent-ghostty-editor-xyz");
+            MainWindow(m_dir.path(), nullptr, std::nullopt, testProf(), sCfg, sCli).openConfigFile();
             QVERIFY(QFile::exists(starterCfg));
 
             auto *tabs = win->findChild<QTabWidget *>();
