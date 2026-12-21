@@ -9,6 +9,9 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTextStream>
+#ifdef Q_OS_WIN
+#include <QThread>
+#endif
 
 #include <algorithm>
 
@@ -80,6 +83,43 @@ bool backupCorruptFileOnce(const QString &sourcePath) {
     return out.commit();
 }
 
+bool atomicWriteBytes(const QString &path, const QByteArray &bytes, QString *diagnosticOut) {
+#ifdef Q_OS_WIN
+    constexpr int kMaxAttempts = 8;
+#else
+    constexpr int kMaxAttempts = 1;
+#endif
+    QString lastDiag;
+    for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
+        QSaveFile out(path);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            lastDiag = QStringLiteral("Unable to open workspaces.json for atomic write.");
+        } else {
+#ifndef Q_OS_WIN
+            out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#endif
+            if (out.write(bytes) != bytes.size()) {
+                out.cancelWriting();
+                lastDiag = QStringLiteral("Short write while saving workspaces.json.");
+                break;
+            }
+            if (out.commit()) {
+                return true;
+            }
+            lastDiag = QStringLiteral("Atomic commit failed while saving workspaces.json.");
+        }
+#ifdef Q_OS_WIN
+        if (attempt < kMaxAttempts) {
+            QThread::msleep(static_cast<unsigned long>(15 * attempt));
+        }
+#endif
+    }
+    if (diagnosticOut) {
+        *diagnosticOut = lastDiag;
+    }
+    return false;
+}
+
 void logCorruptDegraded(const QString &path, const QString &reason) {
     QTextStream(stderr) << "ghostty-union: seam_type=BOUNDARY_FAULT"
                         << " event_name=workspace.store.corrupt_degraded"
@@ -127,7 +167,14 @@ WorkspaceLoadResult loadDocument(const QString &filePath) {
         return res;
     }
     QFile file(res.resolvedPath);
-    if (!file.open(QIODevice::ReadOnly)) {
+    bool opened = file.open(QIODevice::ReadOnly);
+#ifdef Q_OS_WIN
+    for (int attempt = 1; !opened && attempt <= 5; ++attempt) {
+        QThread::msleep(static_cast<unsigned long>(10 * attempt));
+        opened = file.open(QIODevice::ReadOnly);
+    }
+#endif
+    if (!opened) {
         res.corrupt = true;
         res.diagnostic = QStringLiteral("Unable to open workspace presets file: %1").arg(res.resolvedPath);
         logCorruptDegraded(res.resolvedPath, QStringLiteral("open_failed"));
@@ -214,23 +261,9 @@ WorkspaceSaveResult mutateDocumentLocked(
     ++doc.revision;
     const QByteArray bytes = QJsonDocument(documentToJson(doc)).toJson(QJsonDocument::Indented);
 
-    QSaveFile out(path);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        res.diagnostic = QStringLiteral("Unable to open workspaces.json for atomic write.");
-        logStoreCommit(QStringLiteral("io_error"), doc.revision, epoch);
-        return res;
-    }
-#ifndef Q_OS_WIN
-    out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-#endif
-    if (out.write(bytes) != bytes.size()) {
-        out.cancelWriting();
-        res.diagnostic = QStringLiteral("Short write while saving workspaces.json.");
-        logStoreCommit(QStringLiteral("io_error"), doc.revision, epoch);
-        return res;
-    }
-    if (!out.commit()) {
-        res.diagnostic = QStringLiteral("Atomic commit failed while saving workspaces.json.");
+    QString writeDiag;
+    if (!atomicWriteBytes(path, bytes, &writeDiag)) {
+        res.diagnostic = writeDiag;
         logStoreCommit(QStringLiteral("io_error"), doc.revision, epoch);
         return res;
     }
