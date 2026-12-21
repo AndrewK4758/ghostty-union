@@ -112,6 +112,7 @@ OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 WORK_DIR="$(mktemp -d)"
 TAP_NAME="andrewk4758/gu-local-bottle-$$"
 cleanup() {
+    brew untrust --formula "${TAP_NAME}/ghostty-union" >/dev/null 2>&1 || true
     brew untap "$TAP_NAME" >/dev/null 2>&1 || true
     rm -rf "$WORK_DIR"
 }
@@ -235,6 +236,9 @@ PY
 
 # Pour bottle smoke test using the raw double-dash tarball expected by Homebrew's local parser.
 brew uninstall --force ghostty-union >/dev/null 2>&1 || true
+if brew trust --help >/dev/null 2>&1; then
+    brew trust --formula "${TAP_NAME}/ghostty-union" >/dev/null
+fi
 brew install "${raw_tars[0]}"
 POURED_PREFIX="$(brew --prefix ghostty-union)"
 POURED_EXE="$POURED_PREFIX/bin/ghostty-union"
