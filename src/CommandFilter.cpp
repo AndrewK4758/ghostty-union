@@ -15,7 +15,7 @@ const QVector<QRegularExpression> &sensitivePatterns() {
     static const QVector<QRegularExpression> kPatterns = {
         QRegularExpression(
             QStringLiteral(
-                R"((?:^|[\s;|&(])(?:export\s+|env\s+|set\s+)?[A-Za-z0-9_.-]*(?:PASS|SECRET|TOKEN|API_KEY|PRIVATE_KEY|ACCESS_KEY|AUTH|CREDENTIAL|COOKIE)[A-Za-z0-9_.-]*=\S)"),
+                R"((?:^|[\s;|&(])(?:export\s+|env\s+|set\s+|\$(?:(?:env|global|script|local|private):)?)?[A-Za-z0-9_.-]*(?:PASS|SECRET|TOKEN|API_KEY|PRIVATE_KEY|ACCESS_KEY|AUTH|CREDENTIAL|COOKIE)[A-Za-z0-9_.-]*\s*=\s*\S)"),
             QRegularExpression::CaseInsensitiveOption),
         QRegularExpression(
             QStringLiteral(R"((?:^|[\s;|&(])(?:curl|wget)\b.*\s(?:-u|--user)(?:\s+\S|=\S|\S))"),
@@ -60,6 +60,8 @@ const char *captureRejectReasonToken(CaptureRejectReason reason) {
         return "rejected_control_or_size";
     case CaptureRejectReason::SensitivePattern:
         return "rejected_sensitive";
+    case CaptureRejectReason::DuplicateOutputStart:
+        return "rejected_duplicate";
     }
     return "rejected_empty";
 }
@@ -89,6 +91,24 @@ CommandValidationResult validateSavedCommandInput(const QString &rawInput) {
                     .arg(kMaxCommandLength)};
     }
     return {true, normalized, {}};
+}
+
+CommandValidationResult validateSelectionForQuickSave(const QString &rawSelection,
+                                                      bool *rejectedSensitiveOut) {
+    if (rejectedSensitiveOut) {
+        *rejectedSensitiveOut = false;
+    }
+    const CommandValidationResult base = validateSavedCommandInput(rawSelection);
+    if (!base.valid) {
+        return base;
+    }
+    if (isSensitiveCommand(base.normalized)) {
+        if (rejectedSensitiveOut) {
+            *rejectedSensitiveOut = true;
+        }
+        return {false, {}, QStringLiteral("Selection contains sensitive credentials.")};
+    }
+    return base;
 }
 
 bool isSensitiveCommand(const QString &normalizedCommand) {

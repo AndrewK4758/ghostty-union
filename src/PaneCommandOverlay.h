@@ -39,6 +39,7 @@ public:
     void showSuggestion(const QString &normalizedCommand);
     void hideSuggestion();
     void openEasyCommandsMenu();
+    bool saveCommandToGlobal(const QString &normalizedCommand, QString *errorOut = nullptr);
 
     [[nodiscard]] QToolButton *easyCommandsButton() const { return m_easyCommandsButton; }
     [[nodiscard]] QToolButton *rowSaveButton() const { return m_rowSaveButton; }

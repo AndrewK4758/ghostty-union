@@ -16,6 +16,7 @@ enum class CaptureRejectReason {
     ControlChars,
     Oversized,
     SensitivePattern,
+    DuplicateOutputStart,
 };
 
 struct CommandValidationResult {
@@ -33,6 +34,8 @@ struct CommandCaptureResult {
 [[nodiscard]] const char *captureRejectReasonToken(CaptureRejectReason reason);
 [[nodiscard]] bool hasDisallowedCommandControlChars(const QString &text);
 [[nodiscard]] CommandValidationResult validateSavedCommandInput(const QString &rawInput);
+[[nodiscard]] CommandValidationResult validateSelectionForQuickSave(const QString &rawSelection,
+                                                                    bool *rejectedSensitiveOut = nullptr);
 [[nodiscard]] bool isSensitiveCommand(const QString &normalizedCommand);
 [[nodiscard]] bool isPosixTermiosEchoOffCanonical(unsigned long cLflag);
 [[nodiscard]] CommandCaptureResult filterCapturedCommand(const QString &rawCommand,

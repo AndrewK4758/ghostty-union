@@ -88,6 +88,7 @@ public:
         setEnv("GHOSTTY_UNION_UPDATE_STATE_PATH", rootDir.filePath(QStringLiteral("update-state.json")).toUtf8());
         setEnv("GHOSTTY_UNION_HISTORY_DIR", m_historyPath.toUtf8());
         setEnv("GHOSTTY_UNION_NO_UPDATE_CHECK", QByteArrayLiteral("1"));
+        unsetEnv("GHOSTTY_UNION_NO_OSC133");
         unsetEnv("XDG_CURRENT_DESKTOP");
         unsetEnv("XDG_SESSION_DESKTOP");
 

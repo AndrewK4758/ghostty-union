@@ -55,6 +55,7 @@ public:
     [[nodiscard]] int repeatCountFor(const QString &normalizedCommand) const {
         return m_repeatCounts.value(normalizedCommand, 0);
     }
+    [[nodiscard]] QString lastTrackedCommand() const { return m_lastTrackedCommand; }
 
 private:
     struct TrackedEntry {
@@ -65,9 +66,13 @@ private:
     void pruneDeadRows();
 
     std::deque<TrackedEntry> m_trackedRows;
+    GhosttyTrackedGridRef m_promptStartRef = nullptr;
     GhosttyTrackedGridRef m_pendingInputRef = nullptr;
+    std::optional<uint64_t> m_pendingPromptHash;
     bool m_seenInputStart = false;
     bool m_hasContinuationPrompt = false;
+    bool m_outputActive = false;
+    QString m_lastTrackedCommand;
     QHash<QString, int> m_repeatCounts;
     std::deque<QString> m_repeatOrder;
     QSet<QString> m_dismissedCommands;

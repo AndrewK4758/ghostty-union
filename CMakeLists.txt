@@ -66,6 +66,8 @@ add_library(ghostty-union-core STATIC
     src/CommandFilter.h
     src/CommandTracker.cpp
     src/CommandTracker.h
+    src/CommandTrackerGrid.cpp
+    src/CommandTrackerGrid.h
     src/ConfigBannerWidget.cpp
     src/ConfigBannerWidget.h
     src/ConfigHelpContent.cpp
@@ -228,65 +230,25 @@ target_link_libraries(ghostty-union PRIVATE ghostty-union-core)
 target_compile_options(ghostty-union PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
 enable_testing()
-add_executable(ghostty-union-tests
-    tests/smoke_test.cpp
-)
-target_link_libraries(ghostty-union-tests PRIVATE ghostty-union-core Qt6::Test)
-target_compile_options(ghostty-union-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+function(ghostty_union_add_qt_test target_name source_file)
+    add_executable("${target_name}" "${source_file}")
+    target_link_libraries("${target_name}" PRIVATE ghostty-union-core Qt6::Test)
+    target_compile_options("${target_name}" PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+endfunction()
 
-add_executable(ghostty-union-config-tests
-    tests/config_test.cpp
-)
-target_link_libraries(ghostty-union-config-tests PRIVATE ghostty-union-core Qt6::Test)
-target_compile_options(ghostty-union-config-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
-
-add_executable(ghostty-union-keybinds-tests
-    tests/keybinds_test.cpp
-)
-target_link_libraries(ghostty-union-keybinds-tests PRIVATE ghostty-union-core Qt6::Test)
-target_compile_options(ghostty-union-keybinds-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
-
-add_executable(ghostty-union-config-ui-tests
-    tests/config_ui_test.cpp
-)
-target_link_libraries(ghostty-union-config-ui-tests PRIVATE ghostty-union-core Qt6::Test)
-target_compile_options(ghostty-union-config-ui-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
-
-add_executable(ghostty-union-config-reload-tests
-    tests/config_reload_test.cpp
-)
-target_link_libraries(ghostty-union-config-reload-tests PRIVATE ghostty-union-core Qt6::Test)
-target_compile_options(ghostty-union-config-reload-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
-
-add_executable(ghostty-union-help-tests
-    tests/help_guide_test.cpp
-)
-target_link_libraries(ghostty-union-help-tests PRIVATE ghostty-union-core Qt6::Test)
-target_compile_options(ghostty-union-help-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
-
-add_executable(ghostty-union-workspace-store-tests
-    tests/workspace_store_test.cpp
-)
-target_link_libraries(ghostty-union-workspace-store-tests PRIVATE ghostty-union-core Qt6::Test)
-target_compile_options(ghostty-union-workspace-store-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
-
-add_executable(ghostty-union-command-tracker-tests
-    tests/command_tracker_test.cpp
-)
-target_link_libraries(ghostty-union-command-tracker-tests PRIVATE ghostty-union-core Qt6::Test)
-target_compile_options(ghostty-union-command-tracker-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
-
-add_executable(ghostty-union-workspace-ui-tests
-    tests/workspace_ui_test.cpp
-)
-target_link_libraries(ghostty-union-workspace-ui-tests PRIVATE ghostty-union-core Qt6::Test)
-target_compile_options(ghostty-union-workspace-ui-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
-
-add_executable(ghostty-union-vpn-tests
-    tests/vpn_manager_test.cpp
-)
-target_link_libraries(ghostty-union-vpn-tests PRIVATE ghostty-union-core Qt6::Test)
-target_compile_options(ghostty-union-vpn-tests PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+ghostty_union_add_qt_test(ghostty-union-tests tests/smoke_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-config-tests tests/config_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-keybinds-tests tests/keybinds_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-config-ui-tests tests/config_ui_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-config-reload-tests tests/config_reload_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-help-tests tests/help_guide_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-workspace-store-tests tests/workspace_store_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-command-tracker-tests tests/command_tracker_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-workspace-ui-tests tests/workspace_ui_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-vpn-tests tests/vpn_manager_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-transient-prompt-tests tests/transient_prompt_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-shell-integration-tests tests/shell_integration_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-command-save-ui-tests tests/command_save_ui_test.cpp)
 
 include(GNUInstallDirs)
 
@@ -305,7 +267,7 @@ function(ghostty_union_add_test test_name target_name)
         "XDG_CURRENT_DESKTOP="
         "XDG_SESSION_DESKTOP="
     )
-    set(_env_mod)
+    set(_env_mod "GHOSTTY_UNION_NO_OSC133=unset:")
     if(UNIX)
         file(MAKE_DIRECTORY "${_iso_root}/home")
         list(APPEND _env
@@ -346,6 +308,9 @@ ghostty_union_add_test(ghostty_union_workspace_store_tests ghostty-union-workspa
 ghostty_union_add_test(ghostty_union_command_tracker_tests ghostty-union-command-tracker-tests)
 ghostty_union_add_test(ghostty_union_workspace_ui_tests ghostty-union-workspace-ui-tests)
 ghostty_union_add_test(ghostty_union_vpn_tests ghostty-union-vpn-tests)
+ghostty_union_add_test(ghostty_union_transient_prompt_tests ghostty-union-transient-prompt-tests)
+ghostty_union_add_test(ghostty_union_shell_integration_tests ghostty-union-shell-integration-tests)
+ghostty_union_add_test(ghostty_union_command_save_ui_tests ghostty-union-command-save-ui-tests)
 if(GHOSTTY_UNION_LINUX)
     ghostty_union_add_test(ghostty_union_smoke ghostty-union-tests
         "GHOSTTY_UNION_BUILD_DESKTOP=${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop")

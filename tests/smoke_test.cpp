@@ -4180,7 +4180,16 @@ private Q_SLOTS:
         const ShellLaunchPlan winPsPlan = compileLaunchPlan(winPsReq);
         QVERIFY(winPsPlan.valid);
         QCOMPARE(winPsPlan.historyMode, HistoryMode::PowerShellPsReadLine);
-        QVERIFY(winPsPlan.win32CommandLine.startsWith(QStringLiteral("\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoExit -Command ")));
+        const QString winPsPrefix = QStringLiteral("\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoExit -EncodedCommand ");
+        QVERIFY(winPsPlan.win32CommandLine.startsWith(winPsPrefix));
+        const QByteArray psRaw = QByteArray::fromBase64(winPsPlan.win32CommandLine.mid(winPsPrefix.size()).toLatin1());
+        QVERIFY(!psRaw.isEmpty() && (psRaw.size() % 2 == 0));
+        QString psDecoded;
+        for (qsizetype i = 0; i < psRaw.size(); i += 2) {
+            psDecoded.append(QChar(static_cast<char16_t>(static_cast<unsigned char>(psRaw[i]) |
+                                                         (static_cast<unsigned char>(psRaw[i + 1]) << 8))));
+        }
+        QVERIFY(psDecoded.contains(QLatin1String("HistorySavePath")) && psDecoded.contains(QLatin1String("PSConsoleHostReadLine")));
         QCOMPARE(winPsPlan.envSet.value(QStringLiteral("USER_VAR")), QStringLiteral("keep"));
         QCOMPARE(winPsPlan.envSet.value(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE")),
                  QStringLiteral("C:\\Users\\dev\\pane.history"));

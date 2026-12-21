@@ -1,5 +1,6 @@
 #include "ShellLauncher.h"
 #include "PaneHistory.h"
+#include "ShellIntegrationScripts.h"
 
 #include <QFileInfo>
 
@@ -25,11 +26,27 @@ bool isPosixGuestLikePath(const QString &path) {
 
 bool hasConflictingPowerShellHistoryArgs(const QStringList &args) {
     for (const QString &arg : args) {
-        const QString lower = arg.trimmed().toLower();
-        if (lower == QLatin1String("-command") || lower == QLatin1String("-c") ||
-            lower == QLatin1String("-file") || lower == QLatin1String("-f") ||
-            lower == QLatin1String("-encodedcommand") || lower == QLatin1String("-e") ||
-            lower == QLatin1String("-ec")) {
+        const QString trimmed = arg.trimmed();
+        if (trimmed.size() < 2 ||
+            (trimmed.at(0) != QLatin1Char('-') && trimmed.at(0) != QLatin1Char('/'))) {
+            continue;
+        }
+        const qsizetype colonIdx = trimmed.indexOf(QLatin1Char(':'), 1);
+        const QString flag =
+            (colonIdx > 1 ? trimmed.mid(1, colonIdx - 1) : trimmed.mid(1)).toLower();
+        if (flag.isEmpty()) {
+            continue;
+        }
+        const bool isCmd = (flag == QLatin1String("cmd")) ||
+                           QLatin1String("command").startsWith(flag);
+        const bool isCmdWithArgs = (flag == QLatin1String("cwa")) ||
+                                   (flag.size() >= 8 && QLatin1String("commandwithargs").startsWith(flag));
+        const bool isFile = QLatin1String("file").startsWith(flag);
+        const bool isEncoded = (flag == QLatin1String("e") || flag == QLatin1String("ec")) ||
+                               (flag.size() >= 2 && QLatin1String("encodedcommand").startsWith(flag));
+        const bool isNonInteractive =
+            flag.size() >= 4 && QLatin1String("noninteractive").startsWith(flag);
+        if (isCmd || isCmdWithArgs || isFile || isEncoded || isNonInteractive) {
             return true;
         }
     }
@@ -111,6 +128,16 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
         plan.envUnset.append(key);
     };
 
+    auto appendDiagnostic = [&](const QString &line) {
+        if (line.isEmpty()) {
+            return;
+        }
+        if (!plan.diagnosticMessage.isEmpty()) {
+            plan.diagnosticMessage.append(QLatin1Char('\n'));
+        }
+        plan.diagnosticMessage.append(line);
+    };
+
     // Apply profile-defined environment first; internal hooks apply afterward with final precedence.
     for (auto it = request.profile.env.constBegin(); it != request.profile.env.constEnd(); ++it) {
         if (!it.key().isEmpty() && !it.key().contains(QLatin1Char('=')) &&
@@ -120,10 +147,24 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
         }
     }
 
+    // Resolve OSC 133 opt-out uniformly across Windows, Linux, and macOS with profile env precedence.
+    bool osc133Disabled = request.disableOsc133Integration;
+    for (auto it = plan.envSet.constBegin(); it != plan.envSet.constEnd(); ++it) {
+        if (it.key().compare(QLatin1String("GHOSTTY_UNION_NO_OSC133"), envCase) == 0) {
+            osc133Disabled = (it.value().trimmed() == QLatin1String("1"));
+            break;
+        }
+    }
+    if (osc133Disabled) {
+        setInternalEnv(QStringLiteral("GHOSTTY_UNION_NO_OSC133"), QStringLiteral("1"));
+    }
+
     // Determine HistoryMode safely per shell family and custom-arg collision rules.
+    const bool isPowerShell = (request.profile.kind == ShellKind::PowerShell);
+    const bool psConflict = isPowerShell && hasConflictingPowerShellHistoryArgs(request.profile.args);
     if (request.enablePaneHistory) {
-        if (request.profile.kind == ShellKind::PowerShell) {
-            if (!hasConflictingPowerShellHistoryArgs(request.profile.args)) {
+        if (isPowerShell) {
+            if (!psConflict) {
                 plan.historyMode = HistoryMode::PowerShellPsReadLine;
             }
         } else if (request.targetOs != TargetOs::Windows &&
@@ -136,11 +177,27 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
             }
         }
         if (plan.historyMode == HistoryMode::None) {
-            plan.diagnosticMessage = QStringLiteral(
+            appendDiagnostic(QStringLiteral(
                 "seam_type=DELTA_AUDIT_GAP event_name=shell.history.skipped_unsupported id=%1")
-                                         .arg(request.profile.id);
+                                 .arg(request.profile.id));
         }
     }
+
+    const bool wantPsHistory =
+        isPowerShell && plan.historyMode == HistoryMode::PowerShellPsReadLine &&
+        !request.paneHistoryPath.isEmpty();
+    const bool wantPsOsc133 = isPowerShell && !psConflict && !osc133Disabled;
+    if (isPowerShell && !wantPsOsc133) {
+        const QString reason = psConflict ? QStringLiteral("conflicting_args") : QStringLiteral("opt_out");
+        appendDiagnostic(QStringLiteral(
+            "seam_type=BOUNDARY_FAULT event_name=shell.launch.osc133_skipped reason=%1 id=%2")
+                             .arg(reason, request.profile.id));
+    }
+    const QString psEncodedInit =
+        (wantPsHistory || wantPsOsc133)
+            ? GhosttyUnionHistory::encodePowerShellCommand(
+                  GhosttyUnionHistory::powerShellInitScript(wantPsHistory, wantPsOsc133))
+            : QString();
 
     if (request.targetOs == TargetOs::Windows) {
         setInternalEnv(QStringLiteral("TERM"), QStringLiteral("xterm-256color"));
@@ -149,7 +206,7 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
         setInternalEnv(QStringLiteral("TERM_PROGRAM_VERSION"), QStringLiteral("1.4.0"));
         setInternalEnv(QStringLiteral("WT_SESSION"), QStringLiteral("ghostty-union"));
 
-        if (plan.historyMode == HistoryMode::PowerShellPsReadLine && !request.paneHistoryPath.isEmpty()) {
+        if (wantPsHistory) {
             setInternalEnv(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"),
                            toWindowsSeparators(request.paneHistoryPath));
         } else {
@@ -176,10 +233,10 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
             plan.win32CurrentDirectory.clear();
         } else {
             winArgs = request.profile.args;
-            if (plan.historyMode == HistoryMode::PowerShellPsReadLine && !request.paneHistoryPath.isEmpty()) {
+            if (!psEncodedInit.isEmpty()) {
                 winArgs.append(QStringLiteral("-NoExit"));
-                winArgs.append(QStringLiteral("-Command"));
-                winArgs.append(GhosttyUnionHistory::powerShellInitCommand());
+                winArgs.append(QStringLiteral("-EncodedCommand"));
+                winArgs.append(psEncodedInit);
             }
             const QString trimmedCwd = request.workingDirectory.trimmed();
             if (isValidWindowsNativeDir(trimmedCwd)) {
@@ -211,8 +268,20 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
     setInternalEnv(QStringLiteral("TERM_PROGRAM"), QStringLiteral("ghostty"));
     setInternalEnv(QStringLiteral("TERM_PROGRAM_VERSION"), QStringLiteral("1.4.0"));
     if (request.hasGhosttyResources) {
-        setInternalEnv(QStringLiteral("GHOSTTY_RESOURCES_DIR"), QStringLiteral("/usr/share/ghostty"));
-        setInternalEnv(QStringLiteral("GHOSTTY_BIN_DIR"), QStringLiteral("/usr/bin"));
+        const QString defaultRes = (request.targetOs == TargetOs::MacOS)
+                                       ? QStringLiteral("/Applications/Ghostty.app/Contents/Resources/ghostty")
+                                       : QStringLiteral("/usr/share/ghostty");
+        const QString defaultBin = (request.targetOs == TargetOs::MacOS)
+                                       ? QStringLiteral("/Applications/Ghostty.app/Contents/MacOS")
+                                       : QStringLiteral("/usr/bin");
+        const QString resDir = request.ghosttyResourcesDir.trimmed().isEmpty()
+                                   ? defaultRes
+                                   : request.ghosttyResourcesDir.trimmed();
+        const QString binDir = request.ghosttyBinDir.trimmed().isEmpty()
+                                   ? defaultBin
+                                   : request.ghosttyBinDir.trimmed();
+        setInternalEnv(QStringLiteral("GHOSTTY_RESOURCES_DIR"), resDir);
+        setInternalEnv(QStringLiteral("GHOSTTY_BIN_DIR"), binDir);
         setInternalEnv(QStringLiteral("GHOSTTY_SHELL_FEATURES"), QStringLiteral("cursor,sudo,title,path"));
     }
 
@@ -222,16 +291,11 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
         unsetInternalEnv(QStringLiteral("GHOSTTY_UNION_PANE_HISTFILE"));
     }
 
-    const bool osc133Disabled =
-        request.disableOsc133Integration ||
-        (request.profile.env.value(QStringLiteral("GHOSTTY_UNION_NO_OSC133")).trimmed() ==
-         QLatin1String("1"));
-    if (osc133Disabled) {
-        setInternalEnv(QStringLiteral("GHOSTTY_UNION_NO_OSC133"), QStringLiteral("1"));
-    }
-
     if (request.profile.kind == ShellKind::PosixZsh) {
-        if (plan.historyMode == HistoryMode::ZshWrapper && !request.zshWrapperDir.isEmpty()) {
+        const bool useZshWrapper =
+            (plan.historyMode == HistoryMode::ZshWrapper || !osc133Disabled) &&
+            !request.zshWrapperDir.isEmpty();
+        if (useZshWrapper) {
             setInternalEnv(QStringLiteral("ZDOTDIR"), request.zshWrapperDir);
             if (!osc133Disabled && !request.ghosttyZshEnvPath.isEmpty()) {
                 setInternalEnv(QStringLiteral("GHOSTTY_UNION_GHOSTTY_ZSHENV"), request.ghosttyZshEnvPath);
@@ -274,11 +338,11 @@ ShellLaunchPlan compileLaunchPlan(const ShellLaunchRequest &request) {
         plan.posixArgv.append(QStringLiteral("--rcfile"));
         plan.posixArgv.append(request.bashRcPath);
         plan.posixArgv.append(request.profile.args);
-    } else if (plan.historyMode == HistoryMode::PowerShellPsReadLine && !request.paneHistoryPath.isEmpty()) {
+    } else if (!psEncodedInit.isEmpty()) {
         plan.posixArgv.append(request.profile.args);
         plan.posixArgv.append(QStringLiteral("-NoExit"));
-        plan.posixArgv.append(QStringLiteral("-Command"));
-        plan.posixArgv.append(GhosttyUnionHistory::powerShellInitCommand());
+        plan.posixArgv.append(QStringLiteral("-EncodedCommand"));
+        plan.posixArgv.append(psEncodedInit);
     } else {
         plan.posixArgv.append(request.profile.args);
     }

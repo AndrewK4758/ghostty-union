@@ -189,9 +189,9 @@ void CommandTrackerTest::testEchoOffAltScreenLeadingSpaceSecretsContinuationAndB
                          "\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07");
 
         const QByteArray huge(kMaxCapturedCommandBytes + 32, 'z');
-        term.feedVtBytes("\x1b]133;C;cmdline_url=" + huge + "\x07");
-        term.feedVtBytes("\x1b]133;C;cmdline_url=echo%20%1b%5b31m\x07");
-        term.feedVtBytes("\x1b]133;C;cmdline_url=echo%0arm%20-rf\x07");
+        term.feedVtBytes("\x1b]133;C;cmdline_url=" + huge + "\x07\x1b]133;D;0\x07");
+        term.feedVtBytes("\x1b]133;C;cmdline_url=echo%20%1b%5b31m\x07\x1b]133;D;0\x07");
+        term.feedVtBytes("\x1b]133;C;cmdline_url=echo%0arm%20-rf\x07\x1b]133;D;0\x07");
         captureLog = cap.take();
     }
     QCOMPARE(tracker->trackedRowCount(), 0);
