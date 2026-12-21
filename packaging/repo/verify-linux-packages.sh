@@ -149,14 +149,27 @@ verify_artifacts() {
                 grep -q "/lib64/ghostty-union/libghostty-vt\.so\.1" /tmp/rpm.list
                 prov="$(rpm -qp --provides "$p")"
                 req="$(rpm -qp --requires "$p")"
-                ! grep -q "libghostty-vt\.so\.1" <<<"$prov"
-                ! grep -qE "libghostty-vt\.so\.1|ksysguard" <<<"$req"
+                if grep -q "libghostty-vt\.so\.1" <<<"$prov"; then
+                    echo "packaging.desktop.host_path_leak_guard: Private libghostty-vt.so.1 leaked into Provides in $p" >&2; exit 1
+                fi
+                if grep -qE "libghostty-vt\.so\.1|ksysguard" <<<"$req"; then
+                    echo "packaging.desktop.host_path_leak_guard: Forbidden Requires in $p" >&2; exit 1
+                fi
                 command -v cpio >/dev/null 2>&1 || dnf install -y -q cpio >/dev/null
                 rpm2cpio "$p" | cpio -i --to-stdout "./usr/share/applications/ghostty-union.desktop" > /tmp/rpm.desktop 2>/dev/null
-                ! grep -qE "/home/|/tmp/|/__w/|/github/workspace/|/usr/local/|/var/tmp/|/build\b|\$DESTDIR|@GHOSTTY_UNION_|ghostty-union-update" /tmp/rpm.desktop
+                if grep -qE "/home/|/tmp/|/__w/|/github/workspace/|/usr/local/|/var/tmp/|/build\b|\$DESTDIR|@GHOSTTY_UNION_|ghostty-union-update" /tmp/rpm.desktop; then
+                    echo "packaging.desktop.host_path_leak_guard: Forbidden token in desktop entry of $p" >&2; exit 1
+                fi
                 grep -qx "TryExec=ghostty-union" /tmp/rpm.desktop
-                ! grep -qv "^Exec=ghostty-union$" <<<"$(grep "^Exec=" /tmp/rpm.desktop)"
-                ! grep -qv "^Icon=ghostty-union$" <<<"$(grep "^Icon=" /tmp/rpm.desktop)"
+                exec_lines="$(grep "^Exec=" /tmp/rpm.desktop || true)"
+                icon_lines="$(grep "^Icon=" /tmp/rpm.desktop || true)"
+                test -n "$exec_lines" && test -n "$icon_lines"
+                if grep -qv "^Exec=ghostty-union$" <<<"$exec_lines"; then
+                    echo "packaging.desktop.host_path_leak_guard: Non-packaged Exec= in $p" >&2; exit 1
+                fi
+                if grep -qv "^Icon=ghostty-union$" <<<"$icon_lines"; then
+                    echo "packaging.desktop.host_path_leak_guard: Non-packaged Icon= in $p" >&2; exit 1
+                fi
             ' _ "$(basename "$pkg")" || fail_leak "RPM inspection failed for $(basename "$pkg")"
         fi
     done
@@ -256,9 +269,13 @@ run_container_smoke() {
             printf "\n[ghostty-union]\nSigLevel = Required DatabaseRequired\nServer = file:///repo/pacman\n" >> /etc/pacman.conf
             pacman -Sy --noconfirm ghostty-union
             test ! -e /usr/bin/ghostty-union-update
-            ! readelf -d /usr/bin/ghostty-union | grep -qi ksysguard
+            if readelf -d /usr/bin/ghostty-union | grep -qi ksysguard; then
+                echo "Unexpected ksysguard DT_NEEDED" >&2; exit 1
+            fi
             ldd_out="$(ldd /usr/bin/ghostty-union)"
-            ! grep -q "not found" <<<"$ldd_out"
+            if grep -q "not found" <<<"$ldd_out"; then
+                echo "$ldd_out" >&2; exit 1
+            fi
             QT_QPA_PLATFORM=offscreen /usr/bin/ghostty-union --version
         ' || fail_sig "Arch pacman container smoke test failed"
     fi
@@ -281,7 +298,9 @@ SRC
             test ! -e /usr/bin/ghostty-union-update
             readelf -d /usr/bin/ghostty-union | grep -q "lib/ghostty-union"
             ldd_out="$(ldd /usr/bin/ghostty-union)"
-            ! grep -q "not found" <<<"$ldd_out"
+            if grep -q "not found" <<<"$ldd_out"; then
+                echo "$ldd_out" >&2; exit 1
+            fi
             QT_QPA_PLATFORM=offscreen /usr/bin/ghostty-union --version
         ' || fail_sig "Debian APT container smoke test failed"
     fi
@@ -307,7 +326,9 @@ REPO
             test ! -e /usr/bin/ghostty-union-update
             readelf -d /usr/bin/ghostty-union | grep -q "ghostty-union"
             ldd_out="$(ldd /usr/bin/ghostty-union)"
-            ! grep -q "not found" <<<"$ldd_out"
+            if grep -q "not found" <<<"$ldd_out"; then
+                echo "$ldd_out" >&2; exit 1
+            fi
             QT_QPA_PLATFORM=offscreen /usr/bin/ghostty-union --version
         ' || fail_sig "Fedora DNF container smoke test failed"
     fi
