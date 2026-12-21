@@ -66,6 +66,7 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <cstdio>
 #include <functional>
 #include <vector>
 
@@ -2189,6 +2190,22 @@ public:
         m_titleLabel->setText(QStringLiteral("Update Available"));
         m_summaryLabel->setText(
             QStringLiteral("v%1 -> %2").arg(GhosttyUnionUpdate::currentVersion(), info.tagName));
+        if (GhosttyUnionUpdate::isPackagedBuild()) {
+            redirectToPackagedCopyCommand();
+            m_logOutput->clear();
+            m_logOutput->hide();
+            m_laterBtn->setText(QStringLiteral("Later"));
+            m_laterBtn->setEnabled(true);
+            m_laterBtn->show();
+            m_skipBtn->setText(QStringLiteral("Skip Version"));
+            m_skipBtn->setEnabled(true);
+            m_skipBtn->show();
+            m_confirmBtn->setText(QStringLiteral("Copy Command"));
+            m_confirmBtn->setEnabled(!m_copyCommand.isEmpty());
+            m_confirmBtn->show();
+            showModalCard(m_confirmBtn);
+            return;
+        }
         if (!info.releaseName.isEmpty() && info.releaseName != info.tagName) {
             m_bodyLabel->setText(QStringLiteral("%1 is available to pull and install (installed: v%2).")
                                      .arg(info.releaseName, GhosttyUnionUpdate::currentVersion()));
@@ -2433,6 +2450,21 @@ private:
         return true;
     }
 
+    void redirectToPackagedCopyCommand() {
+        const QString pmId = GhosttyUnionUpdate::packageManagerId();
+        const GhosttyUnionUpdate::PackageManager pm =
+            GhosttyUnionUpdate::parsePackageManager(pmId);
+        m_mode = ActionMode::CopyCommand;
+        m_copyCommand = GhosttyUnionUpdate::packageUpgradeCommand(pm);
+        m_bodyLabel->setText(GhosttyUnionUpdate::packagedUpdateDialogBody(
+            pm, m_info.tagName, GhosttyUnionUpdate::currentVersion()));
+        std::fprintf(stderr,
+                     "[ghostty-union] update.dialog.packaged_mode_redirect "
+                     "package_manager=%s action=copy_command\n",
+                     pmId.toUtf8().constData());
+        std::fflush(stderr);
+    }
+
     void appendLogChunk(const QByteArray &raw) {
         if (raw.isEmpty() || !m_logOutput) {
             return;
@@ -2511,6 +2543,20 @@ private:
         }
 
         if (m_mode != ActionMode::PromptUpdate) {
+            return;
+        }
+
+        if (GhosttyUnionUpdate::isPackagedBuild()) {
+            redirectToPackagedCopyCommand();
+            if (!m_copyCommand.isEmpty()) {
+                if (QClipboard *cb = QApplication::clipboard()) {
+                    cb->setText(m_copyCommand);
+                }
+                m_bodyLabel->setText(
+                    QStringLiteral("Copied command to clipboard:\n%1").arg(m_copyCommand));
+            }
+            m_confirmBtn->setText(QStringLiteral("Copy Command"));
+            m_confirmBtn->setEnabled(!m_copyCommand.isEmpty());
             return;
         }
 
