@@ -310,7 +310,7 @@ jobs:
           )
           shopt -u nullglob
           [[ ${#assets[@]} -gt 0 ]] || { echo "Error: No release assets found to upload." >&2; exit 1; }
-          echo "release.publish.downstream_gate checksum_assets=$(( ${#assets[@]} - 2 ))"
+          echo "seam_type=DELTA_AUDIT_GAP release.publish.downstream_gate checksum_assets=$(( ${#assets[@]} - 2 ))"
           gh release upload "$TAG" --clobber "${assets[@]}"
 
   publish-homebrew-tap:
@@ -332,7 +332,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${HOMEBREW_TAP_DEPLOY_TOKEN:-}" ]]; then
-            echo "release.publish.downstream_gate homebrew_tap=failed reason=missing_token" >&2
+            echo "seam_type=DELTA_AUDIT_GAP release.publish.downstream_gate homebrew_tap=failed reason=missing_token" >&2
             exit 1
           fi
 
@@ -374,7 +374,7 @@ jobs:
           WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
         run: |
           if [[ -z "${WINGET_GITHUB_TOKEN:-}" ]]; then
-            echo "release.publish.downstream_gate winget_pr=skipped_no_token"
+            echo "seam_type=DELTA_AUDIT_GAP release.publish.downstream_gate winget_pr=skipped_no_token"
             exit 0
           fi
-          echo "release.publish.downstream_gate winget_pr=skipped_manual_initial_manifest"
+          echo "seam_type=DELTA_AUDIT_GAP release.publish.downstream_gate winget_pr=skipped_manual_initial_manifest"

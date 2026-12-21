@@ -29,14 +29,14 @@ VERSION="${VERSION#v}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Error: Invalid --version '$VERSION'." >&2; exit 2; }
 
 if [[ -z "${HOMEBREW_TAP_DEPLOY_TOKEN:-}" ]]; then
-    echo "release.publish.downstream_gate homebrew_tap=failed reason=missing_token" >&2
+    echo "seam_type=DELTA_AUDIT_GAP release.publish.downstream_gate homebrew_tap=failed reason=missing_token" >&2
     exit 1
 fi
 
 shopt -s nullglob
 jsons=("$BOTTLES_DIR"/*.bottle.json)
 shopt -u nullglob
-[[ ${#jsons[@]} -eq 1 ]] || { echo "release.publish.downstream_gate homebrew_tap=failed reason=missing_bottle_json" >&2; exit 1; }
+[[ ${#jsons[@]} -eq 1 ]] || { echo "seam_type=DELTA_AUDIT_GAP release.publish.downstream_gate homebrew_tap=failed reason=missing_bottle_json" >&2; exit 1; }
 
 TAR_URL="https://github.com/AndrewK4758/ghostty-union/archive/refs/tags/v${VERSION}.tar.gz"
 SRC_SHA="$(curl -fsSL "$TAR_URL" | sha256sum | awk '{print $1}')"
@@ -57,7 +57,7 @@ bash "$SOURCE_DIR/packaging/homebrew/update-tap-formula.sh" \
     git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
     git add Formula/ghostty-union.rb
     if git diff --cached --quiet; then
-        echo "release.publish.downstream_gate homebrew_tap=published reason=no_changes"
+        echo "seam_type=DELTA_AUDIT_GAP release.publish.downstream_gate homebrew_tap=published reason=no_changes"
         exit 0
     fi
     git commit -m "ghostty-union ${VERSION}"
@@ -66,5 +66,5 @@ bash "$SOURCE_DIR/packaging/homebrew/update-tap-formula.sh" \
         GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
         GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_B64}" \
         git push origin HEAD
-    echo "release.publish.downstream_gate homebrew_tap=published"
+    echo "seam_type=DELTA_AUDIT_GAP release.publish.downstream_gate homebrew_tap=published"
 )

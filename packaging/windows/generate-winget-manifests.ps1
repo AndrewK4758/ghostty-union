@@ -19,7 +19,7 @@ $ErrorActionPreference = "Stop"
 
 function Fail-Manifest {
     param([string]$Reason, [string]$Message)
-    [Console]::Error.WriteLine("release.windows.installer_validation_failed reason=${Reason}: $Message")
+    [Console]::Error.WriteLine("seam_type=BOUNDARY_FAULT release.windows.installer_validation_failed reason=${Reason}: $Message")
     exit 1
 }
 

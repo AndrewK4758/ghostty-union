@@ -32,7 +32,7 @@ EOF
 fail_bottle() {
     local reason="$1"
     shift
-    echo "release.macos.bottle_verification_failed reason=${reason}: $*" >&2
+    echo "seam_type=BOUNDARY_FAULT release.macos.bottle_verification_failed reason=${reason}: $*" >&2
     exit 1
 }
 
@@ -90,7 +90,7 @@ checks = [
 ]
 for label, needle in checks:
     if needle not in formula:
-        sys.stderr.write(f"release.macos.bottle_verification_failed reason=pin_mismatch: {label} ({needle}) missing from {sys.argv[1]}\n")
+        sys.stderr.write(f"seam_type=BOUNDARY_FAULT release.macos.bottle_verification_failed reason=pin_mismatch: {label} ({needle}) missing from {sys.argv[1]}\n")
         sys.exit(1)
 PY
 }

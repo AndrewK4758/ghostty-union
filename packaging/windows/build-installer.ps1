@@ -28,7 +28,8 @@ $ErrorActionPreference = "Stop"
 
 function Write-SigningGate {
     param([string]$State, [string]$Stage, [string]$Detail = "")
-    $msg = "release.windows.signing_gate state=$State stage=$Stage"
+    $seamType = if ($State -eq "fail_closed_error") { "UNSOUND_CONDITION" } else { "RULE_DIVERGENCE" }
+    $msg = "seam_type=$seamType release.windows.signing_gate state=$State stage=$Stage"
     if (-not [string]::IsNullOrWhiteSpace($Detail)) { $msg += " $Detail" }
     if ($State -eq "fail_closed_error") {
         [Console]::Error.WriteLine($msg)
@@ -39,7 +40,7 @@ function Write-SigningGate {
 
 function Fail-Validation {
     param([string]$Reason, [string]$Message)
-    [Console]::Error.WriteLine("release.windows.installer_validation_failed reason=${Reason}: $Message")
+    [Console]::Error.WriteLine("seam_type=BOUNDARY_FAULT release.windows.installer_validation_failed reason=${Reason}: $Message")
     exit 1
 }
 
