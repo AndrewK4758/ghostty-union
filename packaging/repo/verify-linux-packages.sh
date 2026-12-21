@@ -273,7 +273,8 @@ inst_yaml = adir / "AndrewK4758.GhosttyUnion.installer.yaml"
 if inst_yaml.is_symlink():
     raise SystemExit("Refusing symlinked winget installer manifest")
 if inst_yaml.is_file():
-    ym = re.search(r"^\s*InstallerSha256:\s*([0-9a-fA-F]{64})\s*$", inst_yaml.read_text(encoding="utf-8"), re.M)
+    sha_lines = [ln for ln in inst_yaml.read_text(encoding="utf-8").splitlines() if re.match(r"^[ \t]*InstallerSha256:", ln)]
+    ym = re.fullmatch(r"[ \t]*InstallerSha256:[ \t]+([0-9a-fA-F]{64})[ \t]*", sha_lines[0]) if len(sha_lines) == 1 else None
     setups = [k for k in sums if re.fullmatch(r"ghostty-union-[0-9]+\.[0-9]+\.[0-9]+-windows-x64-setup\.exe", k)]
     if not ym or len(setups) != 1 or sums[setups[0]] != ym.group(1).lower():
         raise SystemExit("winget InstallerSha256 does not match SHA256SUMS setup installer hash")
