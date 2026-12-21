@@ -7,6 +7,7 @@
 #include "KeyMap.h"
 #include "PaneHistory.h"
 #include "SessionState.h"
+#include "ShellIntegrationScripts.h"
 #include "Theme.h"
 
 #include <QAction>
@@ -1710,6 +1711,22 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExi
     launchReq.enablePaneHistory = true;
     launchReq.paneHistoryPath = GhosttyUnionHistory::historyFilePath(m_paneId);
 
+    const Qt::CaseSensitivity envCase =
+        (launchReq.targetOs == GhosttyUnionShell::TargetOs::Windows) ? Qt::CaseInsensitive : Qt::CaseSensitive;
+    QString osc133OptOut;
+    bool hasProfileOsc133 = false;
+    for (auto it = m_shellProfile.env.constBegin(); it != m_shellProfile.env.constEnd(); ++it) {
+        if (it.key().compare(QLatin1String("GHOSTTY_UNION_NO_OSC133"), envCase) == 0) {
+            osc133OptOut = it.value().trimmed();
+            hasProfileOsc133 = true;
+            break;
+        }
+    }
+    if (!hasProfileOsc133) {
+        osc133OptOut = qEnvironmentVariable("GHOSTTY_UNION_NO_OSC133").trimmed();
+    }
+    launchReq.disableOsc133Integration = (osc133OptOut == QLatin1String("1"));
+
 #ifndef Q_OS_WIN
     const auto tiDetect = GhosttyUnionVtConfig::detectGhosttyTerminfo();
     launchReq.hasGhosttyTerminfo = tiDetect.hasGhostty;
@@ -1717,12 +1734,10 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExi
     if (m_config) {
         launchReq.terminfoOverride = m_config->terminal.terminfo;
     }
-    launchReq.hasGhosttyResources = QFileInfo(QStringLiteral("/usr/share/ghostty")).isDir();
-    const QString osc133OptOut =
-        m_shellProfile.env.contains(QStringLiteral("GHOSTTY_UNION_NO_OSC133"))
-            ? m_shellProfile.env.value(QStringLiteral("GHOSTTY_UNION_NO_OSC133")).trimmed()
-            : qEnvironmentVariable("GHOSTTY_UNION_NO_OSC133").trimmed();
-    launchReq.disableOsc133Integration = (osc133OptOut == QLatin1String("1"));
+    const auto ghosttyRes = GhosttyUnionHistory::detectGhosttyResources();
+    launchReq.hasGhosttyResources = ghosttyRes.found;
+    launchReq.ghosttyResourcesDir = ghosttyRes.resourcesDir;
+    launchReq.ghosttyBinDir = ghosttyRes.binDir;
     if (m_shellProfile.kind == GhosttyUnionShell::ShellKind::PosixZsh) {
         launchReq.zshWrapperDir = GhosttyUnionHistory::ensureZshWrapperDir();
         launchReq.ghosttyZshEnvPath = GhosttyUnionHistory::detectGhosttyZshEnvPath();
@@ -1760,8 +1775,11 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExi
         }
     } else {
         m_historyFileCreated = false;
-        if (!plan.diagnosticMessage.isEmpty()) {
-            QTextStream(stderr) << "ghostty-union: " << plan.diagnosticMessage << "\n";
+    }
+    if (!plan.diagnosticMessage.isEmpty()) {
+        const QStringList diagLines = plan.diagnosticMessage.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        for (const QString &diagLine : diagLines) {
+            QTextStream(stderr) << "ghostty-union: " << diagLine << "\n";
         }
     }
 
@@ -3753,6 +3771,22 @@ void TerminalWidget::resetTerminal() {
     update();
 }
 
+namespace {
+QString formatTerminalPlainText(GhosttyTerminal terminal, const GhosttySelection *selection);
+
+void restoreTerminalFocusAfterMenu(TerminalWidget *terminal) {
+    if (!terminal) return;
+    if (QWidget *win = terminal->window()) win->activateWindow();
+    terminal->setFocus(Qt::OtherFocusReason);
+    QTimer::singleShot(0, terminal, [self = QPointer<TerminalWidget>(terminal)]() {
+        if (self) {
+            if (QWidget *win = self->window()) win->activateWindow();
+            self->setFocus(Qt::OtherFocusReason);
+        }
+    });
+}
+} // namespace
+
 void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &globalPos) {
     auto *menu = new QMenu(this);
     menu->setObjectName(QStringLiteral("terminalContextMenu"));
@@ -3805,8 +3839,9 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
 
     uint16_t col = 0;
     uint16_t row = 0;
+    const bool hasCell = m_terminal && strictCellAt(localPos, col, row);
     GhosttyUnionLink::ResolvedLink ctxLink;
-    if (m_terminal && strictCellAt(localPos, col, row)) {
+    if (hasCell) {
         ctxLink = GhosttyUnionLink::resolveAt(
             m_terminal, m_cols, m_rows, col, row, m_pwd, /*allowBareCwdFiles=*/true);
     }
@@ -3853,6 +3888,87 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
         kbLabel(QStringLiteral("Paste"), GhosttyUnionKeybinds::ActionId::Paste));
     pasteAct->setEnabled(hasClipboardText);
     connect(pasteAct, &QAction::triggered, this, [this]() { pasteClipboard(false); });
+
+    auto logSelectionSaveDecision = [](const char *branch) {
+        QTextStream(stderr) << "ghostty-union: seam_type=RULE_DIVERGENCE"
+                            << " event_name=workspace.selection.save_decision"
+                            << " branch_taken=" << branch << "\n";
+    };
+    if (hasSelection && m_workspaceRegistry && m_commandOverlay) {
+        GhosttyPointCoordinate pStart{};
+        GhosttyPointCoordinate pEnd{};
+        const bool coordsOk =
+            ghostty_terminal_point_from_grid_ref(
+                m_terminal, &activeSel.start, GHOSTTY_POINT_TAG_SCREEN, &pStart) == GHOSTTY_SUCCESS &&
+            ghostty_terminal_point_from_grid_ref(
+                m_terminal, &activeSel.end, GHOSTTY_POINT_TAG_SCREEN, &pEnd) == GHOSTTY_SUCCESS;
+        const uint32_t maxSingleLineRows = std::max<uint32_t>(
+            32u,
+            static_cast<uint32_t>(GhosttyUnionWorkspace::kMaxCommandLength) /
+                    std::max<uint32_t>(1u, static_cast<uint32_t>(m_cols)) +
+                4u);
+        if (!coordsOk) {
+            logSelectionSaveDecision("rejected_span_limit");
+        } else {
+            const uint32_t minY = std::min(pStart.y, pEnd.y);
+            const uint32_t maxY = std::max(pStart.y, pEnd.y);
+            const uint32_t rowSpan = (maxY - minY) + 1u;
+            if ((activeSel.rectangle && pStart.y != pEnd.y) || rowSpan > maxSingleLineRows) {
+                logSelectionSaveDecision("rejected_span_limit");
+            } else {
+                const QString rawSel = formatTerminalPlainText(m_terminal, &activeSel);
+                bool rejectedSensitive = false;
+                const auto val = GhosttyUnionWorkspace::validateSelectionForQuickSave(rawSel, &rejectedSensitive);
+                if (!val.valid) {
+                    logSelectionSaveDecision(rejectedSensitive ? "rejected_sensitive"
+                                                               : "rejected_invalid_or_multiline");
+                } else {
+                    const bool alreadySaved = m_workspaceRegistry->isCommandSaved(
+                        val.normalized, m_presetId, m_paneLabel);
+                    logSelectionSaveDecision(alreadySaved ? "eligible_already_saved" : "eligible_unsaved");
+                    QAction *saveSelAct = menu->addAction(
+                        GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Bookmark, goldCol),
+                        alreadySaved ? QStringLiteral("Selection Already Saved")
+                                     : QStringLiteral("Save Selection to Common Commands"));
+                    saveSelAct->setObjectName(QStringLiteral("terminalSaveSelectionAction"));
+                    saveSelAct->setEnabled(!alreadySaved);
+                    if (!alreadySaved) {
+                        connect(saveSelAct, &QAction::triggered, this, [this, cmd = val.normalized]() {
+                            if (m_commandOverlay) {
+                                m_commandOverlay->saveCommandToGlobal(cmd);
+                            }
+                            restoreTerminalFocusAfterMenu(this);
+                        });
+                    }
+                }
+            }
+        }
+    } else if (!hasSelection && hasCell && m_commandTracker && m_workspaceRegistry && m_commandOverlay) {
+        GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+        const bool isPrimary =
+            ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS &&
+            screen == GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+        if (isPrimary) {
+            if (const auto match = m_commandTracker->trackedCommandAtViewportRow(row); match.has_value()) {
+                const bool alreadySaved = m_workspaceRegistry->isCommandSaved(
+                    match->normalizedCommand, m_presetId, m_paneLabel);
+                QAction *saveRowAct = menu->addAction(
+                    GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Bookmark, goldCol),
+                    alreadySaved ? QStringLiteral("Already in Common Commands")
+                                 : QStringLiteral("Save Command to Common Commands"));
+                saveRowAct->setObjectName(QStringLiteral("terminalSaveTrackedCommandAction"));
+                saveRowAct->setEnabled(!alreadySaved);
+                if (!alreadySaved) {
+                    connect(saveRowAct, &QAction::triggered, this, [this, cmd = match->normalizedCommand]() {
+                        if (m_commandOverlay) {
+                            m_commandOverlay->saveCommandToGlobal(cmd);
+                        }
+                        restoreTerminalFocusAfterMenu(this);
+                    });
+                }
+            }
+        }
+    }
 
     menu->addSeparator();
 

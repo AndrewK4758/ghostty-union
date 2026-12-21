@@ -36,6 +36,8 @@ struct ShellLaunchRequest {
     QString bashRcPath;
     bool hasGhosttyTerminfo = false;
     bool hasGhosttyResources = false;
+    QString ghosttyResourcesDir;
+    QString ghosttyBinDir;
     bool disableOsc133Integration = false;
     QString terminfoOverride;
     QString ghosttyTerminfoDir;
