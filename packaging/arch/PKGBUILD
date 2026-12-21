@@ -1,0 +1,42 @@
+# Maintainer: Andrew Klapper <ak475826@gmail.com>
+pkgname=ghostty-union
+pkgver=1.6.0
+pkgrel=1
+pkgdesc='Native Qt6 terminal emulator powered by libghostty-vt with telemetry bar and split panes'
+arch=('x86_64')
+url='https://github.com/AndrewK4758/ghostty-union'
+license=('custom:MIT')
+options=('!debug')
+depends=('qt6-base' 'libghostty-vt')
+makedepends=('cmake' 'ninja')
+checkdepends=('ttf-dejavu')
+optdepends=(
+    'networkmanager: WireGuard VPN card menu'
+    'ghostty-terminfo: xterm-ghostty terminfo entry'
+    'ghostty-shell-integration: packaged Ghostty shell hooks'
+)
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/AndrewK4758/ghostty-union/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cmake -S "${pkgname}-${pkgver}" -B "${pkgname}-${pkgver}/build" \
+        -GNinja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DGHOSTTY_UNION_ENABLE_KSYSGUARD=OFF \
+        -DGHOSTTY_UNION_PACKAGED=ON \
+        -DGHOSTTY_UNION_PACKAGE_MANAGER=pacman
+    cmake --build "${pkgname}-${pkgver}/build" -j"$(nproc)"
+}
+
+check() {
+    QT_QPA_PLATFORM=offscreen ctest --test-dir "${pkgname}-${pkgver}/build" --output-on-failure
+}
+
+package() {
+    DESTDIR="${pkgdir}" cmake --install "${pkgname}-${pkgver}/build"
+    if [[ -f "${pkgname}-${pkgver}/LICENSE" ]]; then
+        install -Dm644 "${pkgname}-${pkgver}/LICENSE" \
+            "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    fi
+}

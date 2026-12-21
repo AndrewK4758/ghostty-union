@@ -126,6 +126,8 @@ add_library(ghostty-union-core STATIC
     src/Theme.h
     src/UpdateChecker.cpp
     src/UpdateChecker.h
+    src/UpdatePackaging.cpp
+    src/UpdatePackaging.h
     src/WorkspaceCodec.cpp
     src/WorkspaceModalTheme.h
     src/WorkspaceModel.h
@@ -249,6 +251,7 @@ ghostty_union_add_qt_test(ghostty-union-vpn-tests tests/vpn_manager_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-transient-prompt-tests tests/transient_prompt_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-shell-integration-tests tests/shell_integration_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-command-save-ui-tests tests/command_save_ui_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-update-packaging-tests tests/update_packaging_test.cpp)
 
 include(GNUInstallDirs)
 
@@ -311,6 +314,7 @@ ghostty_union_add_test(ghostty_union_vpn_tests ghostty-union-vpn-tests)
 ghostty_union_add_test(ghostty_union_transient_prompt_tests ghostty-union-transient-prompt-tests)
 ghostty_union_add_test(ghostty_union_shell_integration_tests ghostty-union-shell-integration-tests)
 ghostty_union_add_test(ghostty_union_command_save_ui_tests ghostty-union-command-save-ui-tests)
+ghostty_union_add_test(ghostty_union_update_packaging_tests ghostty-union-update-packaging-tests)
 if(GHOSTTY_UNION_LINUX)
     ghostty_union_add_test(ghostty_union_smoke ghostty-union-tests
         "GHOSTTY_UNION_BUILD_DESKTOP=${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop")
@@ -321,58 +325,4 @@ else()
     ghostty_union_add_test(ghostty_union_smoke ghostty-union-tests)
 endif()
 
-install(TARGETS ghostty-union RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-
-if(UNIX)
-    install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/update.sh"
-            DESTINATION "${CMAKE_INSTALL_BINDIR}"
-            RENAME "ghostty-union-update")
-endif()
-
-if(WIN32)
-    install(FILES
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/ghostty-union.ico"
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/ghostty-union.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/update.ps1"
-        DESTINATION "${CMAKE_INSTALL_BINDIR}"
-    )
-endif()
-
-if(GHOSTTY_UNION_LINUX)
-    set(GHOSTTY_UNION_EXEC "${CMAKE_INSTALL_FULL_BINDIR}/ghostty-union")
-    set(GHOSTTY_UNION_ICON "com.mitchellh.ghostty")
-    configure_file(
-        "${CMAKE_CURRENT_SOURCE_DIR}/ghostty-union.desktop.in"
-        "${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop"
-        @ONLY
-    )
-
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/ghostty-union.svg"
-            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps")
-
-    # Configure ghostty-union.desktop at `cmake --install` time so `--prefix ~/.local`
-    # (which is often absent from KDE Plasma / systemd user session PATH) always embeds
-    # the exact absolute binary path in TryExec= and Exec=.
-    install(CODE "
-        set(GHOSTTY_UNION_EXEC \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/ghostty-union\")
-        set(GHOSTTY_UNION_ICON \"ghostty-union\")
-        if(\"\$ENV{DESTDIR}\" STREQUAL \"\")
-            if(EXISTS \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/icons/candy-icons/apps/scalable/com.mitchellh.ghostty.svg\"
-               OR EXISTS \"/usr/share/icons/hicolor/512x512/apps/com.mitchellh.ghostty.png\"
-               OR EXISTS \"/usr/share/icons/hicolor/256x256/apps/com.mitchellh.ghostty.png\")
-                set(GHOSTTY_UNION_ICON \"com.mitchellh.ghostty\")
-            endif()
-        endif()
-        configure_file(
-            \"${CMAKE_CURRENT_SOURCE_DIR}/ghostty-union.desktop.in\"
-            \"${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.install.desktop\"
-            @ONLY
-        )
-        file(INSTALL
-            DESTINATION \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/applications\"
-            TYPE FILE
-            RENAME \"ghostty-union.desktop\"
-            FILES \"${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.install.desktop\"
-        )
-    ")
-endif()
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionPackaging.cmake")
