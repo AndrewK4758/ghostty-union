@@ -46,6 +46,7 @@ $productCode = "{7B4F8D2E-5C3A-4E91-9A6B-1F8E2C4D7A39}_is1"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $versionYaml = @"
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.1.9.0.schema.json
 # Created using Ghostty Union release automation
 PackageIdentifier: $pkgId
 PackageVersion: $Version
@@ -55,6 +56,7 @@ ManifestVersion: 1.9.0
 "@
 
 $installerYaml = @"
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 # Created using Ghostty Union release automation
 PackageIdentifier: $pkgId
 PackageVersion: $Version
@@ -85,6 +87,7 @@ ManifestVersion: 1.9.0
 "@
 
 $localeYaml = @"
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
 # Created using Ghostty Union release automation
 PackageIdentifier: $pkgId
 PackageVersion: $Version
