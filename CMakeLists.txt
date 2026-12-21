@@ -256,7 +256,11 @@ ghostty_union_add_qt_test(ghostty-union-update-packaging-tests tests/update_pack
 include(GNUInstallDirs)
 
 function(ghostty_union_add_test test_name target_name)
-    add_test(NAME "${test_name}" COMMAND "${target_name}")
+    if(WIN32)
+        add_test(NAME "${test_name}" COMMAND "${target_name}" -o -,txt)
+    else()
+        add_test(NAME "${test_name}" COMMAND "${target_name}")
+    endif()
     set(_iso_root "${CMAKE_CURRENT_BINARY_DIR}/test-isolated/${test_name}")
     set(_env
         "QT_QPA_PLATFORM=offscreen"
