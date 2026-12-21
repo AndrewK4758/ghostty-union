@@ -279,7 +279,17 @@ EOF
 publish_checksums() {
     local -a files=()
     shopt -s nullglob
-    files=("$ARTIFACTS_DIR"/*.pkg.tar.zst "$ARTIFACTS_DIR"/*.pkg.tar.zst.sig "$ARTIFACTS_DIR"/*.deb "$ARTIFACTS_DIR"/*.rpm)
+    files=(
+        "$ARTIFACTS_DIR"/*.pkg.tar.zst
+        "$ARTIFACTS_DIR"/*.pkg.tar.zst.sig
+        "$ARTIFACTS_DIR"/*.deb
+        "$ARTIFACTS_DIR"/*.rpm
+        "$ARTIFACTS_DIR"/*.bottle.tar.gz
+        "$ARTIFACTS_DIR"/*.bottle.json
+        "$ARTIFACTS_DIR"/*.exe
+        "$ARTIFACTS_DIR"/*.msi
+        "$ARTIFACTS_DIR"/AndrewK4758.GhosttyUnion*.yaml
+    )
     shopt -u nullglob
     [[ ${#files[@]} -gt 0 ]] || fail_sig "No release artifacts found in $ARTIFACTS_DIR for SHA256SUMS."
 
@@ -290,6 +300,7 @@ publish_checksums() {
         for f in "${files[@]}"; do
             names+=("$(basename "$f")")
         done
+        mapfile -t names < <(printf '%s\n' "${names[@]}" | LC_ALL=C sort -u)
         sha256sum "${names[@]}" > "$ARTIFACTS_DIR/SHA256SUMS"
     )
     gpg --batch --yes --local-user "$KEY_FP" --armor --detach-sign \

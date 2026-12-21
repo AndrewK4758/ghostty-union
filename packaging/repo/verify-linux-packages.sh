@@ -9,6 +9,7 @@ REPO_DIR=""
 CHECK_DESKTOP=""
 CONTAINER_SMOKE=0
 REQUIRE_CHECKSUMS=0
+CHECKSUMS_ONLY=0
 TEMP_DIRS=()
 TEMP_GPGHOMES=()
 
@@ -31,7 +32,8 @@ Options:
   --artifacts-dir <dir>  Inspect *.pkg.tar.zst, *.deb, and/or *.rpm for path leaks
   --check-desktop <file> Standalone desktop entry hygiene check
   --repo-dir <dir>       Verify GPG signatures & zero-symlink layout
-  --require-checksums    Fail if SHA256SUMS or SHA256SUMS.asc is absent
+  --require-checksums    Fail if SHA256SUMS or SHA256SUMS.asc is absent (requires --repo-dir)
+  --checksums-only       Verify SHA256SUMS{,.asc} via ghostty-union.asc without repo subdirs
   --container-smoke      Run fresh Arch/Debian/Fedora Docker install & runtime checks
 EOF
 }
@@ -42,6 +44,7 @@ while [[ $# -gt 0 ]]; do
         --repo-dir)          [[ $# -ge 2 ]] || { usage >&2; exit 2; }; REPO_DIR="$2"; shift 2 ;;
         --check-desktop)     [[ $# -ge 2 ]] || { usage >&2; exit 2; }; CHECK_DESKTOP="$2"; shift 2 ;;
         --require-checksums) REQUIRE_CHECKSUMS=1; shift ;;
+        --checksums-only)    CHECKSUMS_ONLY=1; shift ;;
         --container-smoke)   CONTAINER_SMOKE=1; shift ;;
         -h|--help)           usage; exit 0 ;;
         *)                   echo "Error: Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -239,7 +242,9 @@ verify_repo_signatures() {
             || fail_sig "Invalid RPM repomd.xml.asc"
     fi
 
-    [[ "$checked_repos" -eq 1 ]] || fail_sig "No pacman/, apt/, or rpm/ subdirectories found in $repo"
+    if [[ "$CHECKSUMS_ONLY" -eq 0 ]]; then
+        [[ "$checked_repos" -eq 1 ]] || fail_sig "No pacman/, apt/, or rpm/ subdirectories found in $repo"
+    fi
 
     if [[ "$REQUIRE_CHECKSUMS" -eq 1 && ( -z "$ARTIFACTS_DIR" || ! -f "$ARTIFACTS_DIR/SHA256SUMS" || ! -f "$ARTIFACTS_DIR/SHA256SUMS.asc" ) ]]; then
         fail_sig "Required SHA256SUMS or SHA256SUMS.asc missing in ${ARTIFACTS_DIR:-<unset>}"
@@ -339,7 +344,13 @@ if [[ -n "$CHECK_DESKTOP" ]]; then
     [[ -f "$CHECK_DESKTOP" ]] || fail_leak "Desktop file not found: $CHECK_DESKTOP"
     check_desktop_content "$CHECK_DESKTOP" "$CHECK_DESKTOP"
 fi
-if [[ -n "$ARTIFACTS_DIR" ]]; then
+if [[ "$REQUIRE_CHECKSUMS" -eq 1 && -z "$REPO_DIR" ]]; then
+    fail_sig "--require-checksums requires --repo-dir containing ghostty-union.asc"
+fi
+if [[ "$CHECKSUMS_ONLY" -eq 1 && -z "$REPO_DIR" ]]; then
+    fail_sig "--checksums-only requires --repo-dir containing ghostty-union.asc"
+fi
+if [[ -n "$ARTIFACTS_DIR" && "$CHECKSUMS_ONLY" -eq 0 ]]; then
     verify_artifacts "$ARTIFACTS_DIR"
 fi
 if [[ -n "$REPO_DIR" ]]; then

@@ -1,4 +1,4 @@
-name: Release Linux Packages
+name: Release Packages
 
 on:
   push:
@@ -155,8 +155,21 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zstd
           bash packaging/repo/verify-linux-packages.sh --artifacts-dir "$PWD/artifacts"
 
+  build-macos:
+    uses: ./.github/workflows/release-macos.yml
+
+  build-windows:
+    uses: ./.github/workflows/release-windows.yml
+    with:
+      signpath_enabled: ${{ vars.SIGNPATH_ENABLED }}
+      signpath_org_id: ${{ vars.SIGNPATH_ORG_ID }}
+      signpath_project_slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+      signpath_signing_policy_slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+    secrets:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+
   sign-and-publish:
-    needs: [verify-packages]
+    needs: [verify-packages, build-macos, build-windows]
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true)
     runs-on: ubuntu-latest
     permissions:
@@ -281,10 +294,87 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --verify-tag --generate-notes
           fi
-          gh release upload "$TAG" --clobber \
-            artifacts/*.pkg.tar.zst \
-            artifacts/*.pkg.tar.zst.sig \
-            artifacts/*.deb \
-            artifacts/*.rpm \
-            artifacts/SHA256SUMS \
+          shopt -s nullglob
+          assets=(
+            artifacts/*.pkg.tar.zst
+            artifacts/*.pkg.tar.zst.sig
+            artifacts/*.deb
+            artifacts/*.rpm
+            artifacts/*.bottle.tar.gz
+            artifacts/*.bottle.json
+            artifacts/*.exe
+            artifacts/*.msi
+            artifacts/AndrewK4758.GhosttyUnion*.yaml
+            artifacts/SHA256SUMS
             artifacts/SHA256SUMS.asc
+          )
+          shopt -u nullglob
+          [[ ${#assets[@]} -gt 0 ]] || { echo "Error: No release assets found to upload." >&2; exit 1; }
+          echo "release.publish.downstream_gate checksum_assets=$(( ${#assets[@]} - 2 ))"
+          gh release upload "$TAG" --clobber "${assets[@]}"
+
+  publish-homebrew-tap:
+    needs: [sign-and-publish]
+    if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true)) && vars.HOMEBREW_TAP_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: homebrew-tap-publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate tap deploy token
+        env:
+          HOMEBREW_TAP_DEPLOY_TOKEN: ${{ secrets.HOMEBREW_TAP_DEPLOY_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${HOMEBREW_TAP_DEPLOY_TOKEN:-}" ]]; then
+            echo "release.publish.downstream_gate homebrew_tap=failed reason=missing_token" >&2
+            exit 1
+          fi
+
+      - name: Download macOS bottle artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-homebrew-bottle
+          path: bottles
+
+      - name: Checkout homebrew-tap repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AndrewK4758/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_DEPLOY_TOKEN }}
+          path: tap-repo
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Update and push Homebrew Formula
+        env:
+          HOMEBREW_TAP_DEPLOY_TOKEN: ${{ secrets.HOMEBREW_TAP_DEPLOY_TOKEN }}
+        run: |
+          bash packaging/homebrew/publish-tap.sh \
+            --source-dir "$PWD" \
+            --tap-dir "$PWD/tap-repo" \
+            --bottles-dir "$PWD/bottles" \
+            --version "${GITHUB_REF_NAME#v}"
+
+  publish-winget-pr:
+    needs: [sign-and-publish]
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true)
+    runs-on: ubuntu-latest
+    concurrency:
+      group: winget-pr-publish
+      cancel-in-progress: false
+    steps:
+      - name: Report winget-pkgs submission status
+        env:
+          WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+        run: |
+          if [[ -z "${WINGET_GITHUB_TOKEN:-}" ]]; then
+            echo "release.publish.downstream_gate winget_pr=skipped_no_token"
+            exit 0
+          fi
+          echo "release.publish.downstream_gate winget_pr=skipped_manual_initial_manifest"
