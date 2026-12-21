@@ -256,27 +256,35 @@ verify_repo_signatures() {
         gpg --homedir "$gpghome" --batch --verify "$ARTIFACTS_DIR/SHA256SUMS.asc" "$ARTIFACTS_DIR/SHA256SUMS" \
             || fail_sig "Invalid SHA256SUMS.asc"
         python3 - "$ARTIFACTS_DIR" <<'PY' || fail_sig "SHA256SUMS path or Windows installer parity check failed"
-import pathlib, re, sys
+import pathlib, re, sys, yaml
+class StrictLoader(yaml.SafeLoader): pass
+def _map(ld, node, deep=False):
+    out = {}
+    for kn, vn in node.value:
+        if kn.tag == "tag:yaml.org,2002:merge": raise SystemExit("Merge key forbidden")
+        k = ld.construct_object(kn, deep=True)
+        if not isinstance(k, str) or k == "<<" or k in out: raise SystemExit(f"Invalid/duplicate key: {k!r}")
+        out[k] = ld.construct_object(vn, deep=True)
+    return out
+StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _map)
 adir = pathlib.Path(sys.argv[1])
 if (adir / "ghostty-union.exe").is_symlink() or (adir / "ghostty-union.exe").exists():
     raise SystemExit("Unexpected stray unsigned ghostty-union.exe in artifacts directory")
 sums = {}
 for raw in (adir / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
     m = re.fullmatch(r"([0-9a-fA-F]{64})  ([^/\s]+)", raw)
-    if not m or m.group(2) in (".", "..") or m.group(2) in sums:
-        raise SystemExit(f"Invalid or duplicate SHA256SUMS entry: {raw!r}")
-    p = adir / m.group(2)
-    if p.is_symlink():
-        raise SystemExit(f"Refusing symlinked artifact in SHA256SUMS: {m.group(2)}")
+    if not m or m.group(2) in (".", "..") or m.group(2) in sums or (adir / m.group(2)).is_symlink():
+        raise SystemExit(f"Invalid, duplicate, or symlinked SHA256SUMS entry: {raw!r}")
     sums[m.group(2)] = m.group(1).lower()
 inst_yaml = adir / "AndrewK4758.GhosttyUnion.installer.yaml"
-if inst_yaml.is_symlink():
-    raise SystemExit("Refusing symlinked winget installer manifest")
+if inst_yaml.is_symlink(): raise SystemExit("Refusing symlinked winget installer manifest")
 if inst_yaml.is_file():
-    sha_lines = [ln for ln in inst_yaml.read_text(encoding="utf-8").splitlines() if re.match(r"^[ \t]*InstallerSha256:", ln)]
-    ym = re.fullmatch(r"[ \t]*InstallerSha256:[ \t]+([0-9a-fA-F]{64})[ \t]*", sha_lines[0]) if len(sha_lines) == 1 else None
+    if inst_yaml.name not in sums: raise SystemExit("winget installer manifest missing from SHA256SUMS")
+    doc = yaml.load(inst_yaml.read_text(encoding="utf-8"), Loader=StrictLoader)
+    insts = doc.get("Installers") if isinstance(doc, dict) else None
+    sha = insts[0].get("InstallerSha256") if isinstance(insts, list) and len(insts) == 1 and isinstance(insts[0], dict) else None
     setups = [k for k in sums if re.fullmatch(r"ghostty-union-[0-9]+\.[0-9]+\.[0-9]+-windows-x64-setup\.exe", k)]
-    if not ym or len(setups) != 1 or sums[setups[0]] != ym.group(1).lower():
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", sha) or len(setups) != 1 or sums[setups[0]] != sha.lower():
         raise SystemExit("winget InstallerSha256 does not match SHA256SUMS setup installer hash")
 PY
         (cd "$ARTIFACTS_DIR" && sha256sum -c SHA256SUMS) || fail_sig "SHA256SUMS checksum mismatch"

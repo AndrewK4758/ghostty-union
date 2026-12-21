@@ -153,7 +153,7 @@ jobs:
       - name: Verify package layout and metadata hygiene
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zstd
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zstd python3-yaml
           bash packaging/repo/verify-linux-packages.sh --artifacts-dir "$PWD/artifacts"
 
   build-macos:
@@ -268,7 +268,7 @@ jobs:
       - name: Verify signatures and install inside clean containers
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zstd
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zstd python3-yaml
           bash packaging/repo/verify-linux-packages.sh \
             --artifacts-dir "$PWD/artifacts" \
             --repo-dir "$PWD/repo-work" \
