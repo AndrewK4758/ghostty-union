@@ -7,6 +7,7 @@
 #include <Qt>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace GhosttyUnionWorkspace {
@@ -52,8 +53,13 @@ struct WorkspaceSplitNode {
         if (type == Type::Pane) {
             return true;
         }
-        if (children.isEmpty()) {
+        if (children.size() < 2 || ratios.size() != children.size()) {
             return false;
+        }
+        for (double r : ratios) {
+            if (!std::isfinite(r) || r <= 0.0) {
+                return false;
+            }
         }
         return std::ranges::all_of(children, [](const WorkspaceSplitNode &child) {
             return child.isValid();
@@ -95,6 +101,16 @@ struct WorkspacePreset {
             return tab.isValid();
         });
     }
+};
+
+struct WorkspaceTabCapture {
+    WorkspaceTabSpec spec;
+    QString liveTitleHint; // transient only; never persisted into workspaces.json
+};
+
+struct WorkspaceCaptureSnapshot {
+    WorkspacePreset preset;
+    QStringList liveTabTitleHints; // 1:1 with preset.tabs; transient only
 };
 
 struct WorkspaceDocument {

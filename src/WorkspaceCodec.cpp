@@ -1,8 +1,10 @@
 #include "WorkspaceStore.h"
 
 #include "CommandFilter.h"
+#include "WorkspaceTreeOps.h"
 
 #include <QJsonArray>
+#include <QTextStream>
 #include <QUuid>
 
 #include <algorithm>
@@ -12,55 +14,44 @@ namespace GhosttyUnionWorkspace {
 
 namespace {
 
-QList<double> normalizeRatios(const QList<double> &raw, int count) {
+QList<double> normalizeRatios(const QList<double> &raw, int count, bool *clampedOut = nullptr) {
     QList<double> out;
     if (count <= 0) {
         return out;
     }
     out.reserve(count);
-    double sum = 0.0;
-    bool allValid = (raw.size() == count);
-    if (allValid) {
-        for (double r : raw) {
-            if (!std::isfinite(r) || r <= 0.0) {
-                allValid = false;
-                break;
-            }
-            sum += r;
-        }
-    }
-    if (!allValid || sum <= 0.0) {
+    auto equalFill = [&]() {
+        if (clampedOut) *clampedOut = true;
+        out.clear();
         const double eq = 1.0 / static_cast<double>(count);
-        for (int i = 0; i < count; ++i) {
-            out.append(eq);
-        }
+        for (int i = 0; i < count; ++i) out.append(eq);
         return out;
+    };
+    if (raw.size() != count) {
+        return equalFill();
+    }
+    double sum = 0.0;
+    for (double r : raw) {
+        if (!std::isfinite(r) || r <= 0.0) {
+            return equalFill();
+        }
+        sum += r;
+    }
+    if (!std::isfinite(sum) || sum <= 0.0) {
+        return equalFill();
     }
     for (double r : raw) {
-        out.append(r / sum);
+        const double norm = r / sum;
+        if (!std::isfinite(norm) || norm <= 0.0) {
+            return equalFill();
+        }
+        out.append(norm);
     }
     return out;
 }
 
-WorkspaceSplitNode collapseSingleChildSplits(WorkspaceSplitNode node) {
-    if (node.type == WorkspaceSplitNode::Type::Pane) {
-        return node;
-    }
-    QList<WorkspaceSplitNode> kept;
-    QList<double> keptRatios;
-    for (qsizetype i = 0; i < node.children.size(); ++i) {
-        WorkspaceSplitNode child = collapseSingleChildSplits(node.children[i]);
-        if (child.isValid()) {
-            kept.append(std::move(child));
-            keptRatios.append(i < node.ratios.size() ? node.ratios[i] : 1.0);
-        }
-    }
-    if (kept.size() == 1) {
-        return kept.first();
-    }
-    node.children = std::move(kept);
-    node.ratios = normalizeRatios(keptRatios, static_cast<int>(node.children.size()));
-    return node;
+WorkspaceSplitNode collapseSingleChildSplits(WorkspaceSplitNode node, bool *repairedOut = nullptr) {
+    return collapseAndNormalize(std::move(node), repairedOut, nullptr);
 }
 
 QJsonObject splitNodeToJson(const WorkspaceSplitNode &rawNode) {
@@ -150,7 +141,13 @@ std::optional<WorkspaceSplitNode> splitNodeFromJson(const QJsonObject &obj) {
             node.ratios.append(i < ratiosArr.size() ? ratiosArr[i].toDouble(1.0) : 1.0);
         }
     }
-    node = collapseSingleChildSplits(std::move(node));
+    bool repaired = false;
+    node = collapseSingleChildSplits(std::move(node), &repaired);
+    if (repaired) {
+        QTextStream(stderr) << "ghostty-union: seam_type=BOUNDARY_FAULT"
+                            << " event_name=workspace.tree.ratio_clamped"
+                            << " reason=legacy_ratio_normalized\n";
+    }
     return node.isValid() ? std::optional<WorkspaceSplitNode>(std::move(node)) : std::nullopt;
 }
 
