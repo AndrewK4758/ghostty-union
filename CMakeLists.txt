@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ghostty-union VERSION 1.6.1 LANGUAGES CXX)
+project(ghostty-union VERSION 1.7.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -129,6 +129,8 @@ add_library(ghostty-union-core STATIC
     src/UpdatePackaging.cpp
     src/UpdatePackaging.h
     src/WorkspaceCodec.cpp
+    src/WorkspaceLayoutCanvas.cpp
+    src/WorkspaceLayoutCanvas.h
     src/WorkspaceModalTheme.h
     src/WorkspaceModel.h
     src/WorkspaceRegistry.cpp
@@ -137,6 +139,10 @@ add_library(ghostty-union-core STATIC
     src/WorkspaceSetupDialog.h
     src/WorkspaceStore.cpp
     src/WorkspaceStore.h
+    src/WorkspaceTabStrip.cpp
+    src/WorkspaceTabStrip.h
+    src/WorkspaceTreeOps.cpp
+    src/WorkspaceTreeOps.h
 )
 
 target_include_directories(ghostty-union-core PUBLIC
@@ -245,8 +251,10 @@ ghostty_union_add_qt_test(ghostty-union-config-ui-tests tests/config_ui_test.cpp
 ghostty_union_add_qt_test(ghostty-union-config-reload-tests tests/config_reload_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-help-tests tests/help_guide_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-workspace-store-tests tests/workspace_store_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-workspace-tree-ops-tests tests/workspace_tree_ops_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-command-tracker-tests tests/command_tracker_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-workspace-ui-tests tests/workspace_ui_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-workspace-organizer-ui-tests tests/workspace_organizer_ui_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-vpn-tests tests/vpn_manager_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-transient-prompt-tests tests/transient_prompt_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-shell-integration-tests tests/shell_integration_test.cpp)
@@ -312,8 +320,10 @@ ghostty_union_add_test(ghostty_union_config_ui_tests ghostty-union-config-ui-tes
 ghostty_union_add_test(ghostty_union_config_reload_tests ghostty-union-config-reload-tests)
 ghostty_union_add_test(ghostty_union_help_tests ghostty-union-help-tests)
 ghostty_union_add_test(ghostty_union_workspace_store_tests ghostty-union-workspace-store-tests)
+ghostty_union_add_test(ghostty_union_workspace_tree_ops_tests ghostty-union-workspace-tree-ops-tests)
 ghostty_union_add_test(ghostty_union_command_tracker_tests ghostty-union-command-tracker-tests)
 ghostty_union_add_test(ghostty_union_workspace_ui_tests ghostty-union-workspace-ui-tests)
+ghostty_union_add_test(ghostty_union_workspace_organizer_ui_tests ghostty-union-workspace-organizer-ui-tests)
 ghostty_union_add_test(ghostty_union_vpn_tests ghostty-union-vpn-tests)
 ghostty_union_add_test(ghostty_union_transient_prompt_tests ghostty-union-transient-prompt-tests)
 ghostty_union_add_test(ghostty_union_shell_integration_tests ghostty-union-shell-integration-tests)

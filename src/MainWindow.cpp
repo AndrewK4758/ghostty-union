@@ -61,6 +61,7 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QToolButton>
+#include <QUuid>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -4705,12 +4706,30 @@ void MainWindow::openWorkspaceSetupDialog(bool captureCurrent) {
     if (isAnyModalVisible()) {
         return;
     }
+    auto captureSnapshot = [this]() -> GhosttyUnionWorkspace::WorkspaceCaptureSnapshot {
+        GhosttyUnionWorkspace::WorkspaceCaptureSnapshot snap;
+        snap.preset.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        snap.preset.name = QStringLiteral("Captured Workspace");
+        if (m_tabs) {
+            for (int i = 0; i < m_tabs->count(); ++i) {
+                if (const auto *pane = qobject_cast<TerminalTabPane *>(m_tabs->widget(i))) {
+                    auto cap = pane->captureWorkspaceTabSpec();
+                    if (cap.spec.isValid()) {
+                        snap.preset.tabs.append(std::move(cap.spec));
+                        snap.liveTabTitleHints.append(std::move(cap.liveTitleHint));
+                    }
+                }
+            }
+            if (!snap.preset.tabs.isEmpty()) {
+                snap.preset.activeTabIndex =
+                    std::clamp(m_tabs->currentIndex(), 0, static_cast<int>(snap.preset.tabs.size()) - 1);
+            }
+        }
+        return snap;
+    };
     if (!m_workspaceSetupModal) {
         m_workspaceSetupModal = new WorkspaceSetupDialog(m_workspaceRegistry.data(), this);
-        m_workspaceSetupModal->setCaptureProvider([this]() {
-            return GhosttyUnionWorkspace::capturePresetFromSession(
-                QString(), QStringLiteral("Captured Workspace"), captureSessionState());
-        });
+        m_workspaceSetupModal->setCaptureProvider(captureSnapshot);
         connect(m_workspaceSetupModal, &WorkspaceSetupDialog::launchPresetRequested,
                 this, &MainWindow::launchWorkspacePreset);
         connect(m_workspaceSetupModal, &WorkspaceSetupDialog::manageCommandsRequested,
@@ -4724,12 +4743,12 @@ void MainWindow::openWorkspaceSetupDialog(bool captureCurrent) {
     m_workspaceSetupModal->setGeometry(rect());
     const auto catalog = GhosttyUnionShell::discoverProfiles(
         GhosttyUnionConfig::buildShellDiscoveryContext(*m_config, m_sessionDefaultProfileOverride));
-    std::optional<GhosttyUnionWorkspace::WorkspacePreset> draft;
     if (captureCurrent) {
-        draft = GhosttyUnionWorkspace::capturePresetFromSession(
-            QString(), QStringLiteral("Captured Workspace"), captureSessionState());
+        const auto snap = captureSnapshot();
+        m_workspaceSetupModal->open(catalog, snap.preset, snap.liveTabTitleHints);
+    } else {
+        m_workspaceSetupModal->open(catalog);
     }
-    m_workspaceSetupModal->open(catalog, draft);
 }
 
 void MainWindow::openSavedCommandsDialog() {
