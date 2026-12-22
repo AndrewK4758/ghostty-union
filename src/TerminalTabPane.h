@@ -11,6 +11,7 @@
 #include "SessionState.h"
 #include "ShellProfile.h"
 #include "Theme.h"
+#include "WorkspaceModel.h"
 
 class QResizeEvent;
 class TerminalWidget;
@@ -70,6 +71,7 @@ public:
     [[nodiscard]] std::shared_ptr<const GhosttyUnionConfig::AppConfig> activeConfig() const { return m_config; }
 
     [[nodiscard]] GhosttyUnionSession::SessionTabState captureSessionState() const;
+    [[nodiscard]] GhosttyUnionWorkspace::WorkspaceTabCapture captureWorkspaceTabSpec() const;
     [[nodiscard]] bool isZoomed() const { return m_zoomed; }
 
     [[nodiscard]] TerminalWidget *activeTerminal() const { return m_active; }
@@ -124,7 +126,18 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
-    class DropOverlayWidget;
+    struct DropOverlayWidget;
+    struct PreZoomSplitterEntry {
+        QPointer<QSplitter> splitter;
+        QList<double> ratios;
+    };
+
+    static void fillLeafShellProfile(const TerminalWidget *term,
+                                     QString &profileIdOut,
+                                     QString &programOut,
+                                     QStringList &argsOut);
+    void snapshotPreZoomRatios();
+    void clearPreZoomRatios();
 
     void initLayout(TerminalWidget *firstTerminal);
     TerminalWidget *createTerminal(
@@ -158,6 +171,7 @@ private:
     QList<QPointer<TerminalWidget>> m_focusHistory;
     bool m_suppressFocusTracking = false;
     bool m_zoomed = false;
+    QList<PreZoomSplitterEntry> m_preZoomRatios;
     QString m_customTitle;
     GhosttyUnionTheme::TerminalThemeId m_themeId = GhosttyUnionTheme::TerminalThemeId::SolarForge;
     std::shared_ptr<const GhosttyUnionConfig::AppConfig> m_config;

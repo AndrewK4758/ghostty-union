@@ -11,6 +11,7 @@
 #include <QPainter>
 #include <QResizeEvent>
 #include <QSplitter>
+#include <QTextStream>
 #include <QTimer>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
@@ -352,9 +353,157 @@ TerminalTabPane::TerminalTabPane(const GhosttyUnionSession::SessionTabState &ses
     updateSplitDimming();
 
     if (sessionState.zoomed && terminalCount() > 1) {
+        m_preZoomRatios.clear();
+        for (const auto &[splitterPtr, ratios] : pendingRatios) {
+            if (splitterPtr && ratios.size() > 1) {
+                m_preZoomRatios.append({splitterPtr, ratios});
+            }
+        }
         m_zoomed = true;
         setSplitTreeVisibility(m_rootSplitter, false);
     }
+}
+
+void TerminalTabPane::fillLeafShellProfile(const TerminalWidget *term,
+                                           QString &profileIdOut,
+                                           QString &programOut,
+                                           QStringList &argsOut) {
+    const auto &prof = term->shellProfile();
+    profileIdOut = prof.id;
+    if (!prof.builtIn || prof.id.startsWith(QStringLiteral("adhoc:"))) {
+        programOut = prof.program;
+        if (prof.kind == GhosttyUnionShell::ShellKind::WindowsWsl && !prof.wslDistro.isEmpty()) {
+            argsOut = QStringList{QStringLiteral("-d"), prof.wslDistro} + prof.args;
+        } else {
+            argsOut = prof.args;
+        }
+    }
+}
+
+void TerminalTabPane::snapshotPreZoomRatios() {
+    m_preZoomRatios.clear();
+    if (!m_rootSplitter) return;
+    std::function<void(QWidget *)> walk = [&](QWidget *node) {
+        auto *splitter = qobject_cast<QSplitter *>(node);
+        if (!splitter) return;
+        const int count = splitter->count();
+        if (count > 1) {
+            const QList<int> sizes = splitter->sizes();
+            double sum = 0.0;
+            bool ok = (sizes.size() == count);
+            if (ok) {
+                for (int s : sizes) {
+                    if (s <= 0) { ok = false; break; }
+                    sum += static_cast<double>(s);
+                }
+            }
+            if (ok && std::isfinite(sum) && sum > 0.0) {
+                QList<double> ratios;
+                ratios.reserve(count);
+                for (int s : sizes) ratios.append(static_cast<double>(s) / sum);
+                m_preZoomRatios.append({QPointer<QSplitter>(splitter), std::move(ratios)});
+            }
+        }
+        for (int i = 0; i < count; ++i) walk(splitter->widget(i));
+    };
+    walk(m_rootSplitter);
+}
+
+void TerminalTabPane::clearPreZoomRatios() {
+    m_preZoomRatios.clear();
+}
+
+GhosttyUnionWorkspace::WorkspaceTabCapture TerminalTabPane::captureWorkspaceTabSpec() const {
+    using namespace GhosttyUnionWorkspace;
+    WorkspaceTabCapture cap;
+    cap.spec.title = m_customTitle.trimmed();
+    cap.spec.zoomed = m_zoomed;
+    cap.liveTitleHint = title();
+
+    auto lookupPreZoom = [&](const QSplitter *sp, int count, QList<double> &out) -> bool {
+        for (const PreZoomSplitterEntry &e : m_preZoomRatios) {
+            if (e.splitter.data() != sp || e.ratios.size() != count) continue;
+            double sum = 0.0;
+            for (double r : e.ratios) {
+                if (!std::isfinite(r) || r <= 0.0) return false;
+                sum += r;
+            }
+            if (!std::isfinite(sum) || sum <= 0.0) return false;
+            out.clear();
+            out.reserve(count);
+            for (double r : e.ratios) {
+                const double norm = r / sum;
+                if (!std::isfinite(norm) || norm <= 0.0) return false;
+                out.append(norm);
+            }
+            return true;
+        }
+        return false;
+    };
+
+    std::function<WorkspaceSplitNode(const QWidget *)> captureNode;
+    captureNode = [&](const QWidget *widget) -> WorkspaceSplitNode {
+        if (const auto *term = qobject_cast<const TerminalWidget *>(widget)) {
+            WorkspaceSplitNode leaf;
+            leaf.type = WorkspaceSplitNode::Type::Pane;
+            leaf.pane.label = term->paneLabel().trimmed();
+            leaf.pane.cwd = term->liveWorkingDirectory();
+            leaf.pane.active = (term == m_active);
+            fillLeafShellProfile(term, leaf.pane.shellProfileId, leaf.pane.shellProgram, leaf.pane.shellArgs);
+            return leaf;
+        }
+        if (const auto *splitter = qobject_cast<const QSplitter *>(widget)) {
+            if (splitter->count() == 1) return captureNode(splitter->widget(0));
+            const int count = splitter->count();
+            WorkspaceSplitNode node;
+            node.type = WorkspaceSplitNode::Type::Split;
+            node.orientation = splitter->orientation();
+            bool filled = false;
+            if (m_zoomed) {
+                filled = lookupPreZoom(splitter, count, node.ratios);
+                if (!filled) {
+                    QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION"
+                                        << " event_name=workspace.capture.prezoom_cache_invalid"
+                                        << " branch=fallback_equal count=" << count << "\n";
+                }
+            } else {
+                const QList<int> sizes = splitter->sizes();
+                double sum = 0.0;
+                bool ok = (sizes.size() == count);
+                if (ok) {
+                    for (int s : sizes) {
+                        if (s <= 0) { ok = false; break; }
+                        sum += static_cast<double>(s);
+                    }
+                }
+                if (ok && std::isfinite(sum) && sum > 0.0) {
+                    node.ratios.reserve(count);
+                    for (int s : sizes) node.ratios.append(static_cast<double>(s) / sum);
+                    filled = true;
+                }
+            }
+            if (!filled) {
+                node.ratios.assign(count, 1.0 / static_cast<double>(std::max(1, count)));
+            }
+            node.children.reserve(count);
+            for (int i = 0; i < count; ++i) node.children.append(captureNode(splitter->widget(i)));
+            return node;
+        }
+        WorkspaceSplitNode fallback;
+        fallback.type = WorkspaceSplitNode::Type::Pane;
+        fallback.pane.cwd = currentWorkingDirectory();
+        fallback.pane.active = true;
+        return fallback;
+    };
+
+    if (m_rootSplitter && m_rootSplitter->count() > 0) {
+        cap.spec.root = captureNode(m_rootSplitter);
+    } else {
+        cap.spec.root.type = WorkspaceSplitNode::Type::Pane;
+        cap.spec.root.pane.cwd = currentWorkingDirectory();
+        cap.spec.root.pane.active = true;
+    }
+    return cap;
 }
 
 GhosttyUnionSession::SessionTabState TerminalTabPane::captureSessionState() const {
@@ -370,16 +519,7 @@ GhosttyUnionSession::SessionTabState TerminalTabPane::captureSessionState() cons
             leaf.cwd = term->liveWorkingDirectory();
             leaf.active = (term == m_active);
             leaf.paneId = term->paneId();
-            const auto &prof = term->shellProfile();
-            leaf.shellProfileId = prof.id;
-            if (!prof.builtIn || prof.id.startsWith(QStringLiteral("adhoc:"))) {
-                leaf.shellProgram = prof.program;
-                if (prof.kind == GhosttyUnionShell::ShellKind::WindowsWsl && !prof.wslDistro.isEmpty()) {
-                    leaf.shellArgs = QStringList{QStringLiteral("-d"), prof.wslDistro} + prof.args;
-                } else {
-                    leaf.shellArgs = prof.args;
-                }
-            }
+            fillLeafShellProfile(term, leaf.shellProfileId, leaf.shellProgram, leaf.shellArgs);
             return leaf;
         }
         if (const auto *splitter = qobject_cast<const QSplitter *>(widget)) {
@@ -700,6 +840,7 @@ void TerminalTabPane::splitActive(
     if (m_zoomed) {
         toggleZoom();
     }
+    clearPreZoomRatios();
 
     auto *parentSplitter = qobject_cast<QSplitter *>(m_active->parentWidget());
     if (!parentSplitter) {
@@ -820,6 +961,7 @@ void TerminalTabPane::removeTerminalWidget(TerminalWidget *term, bool deleteIt) 
         m_zoomed = false;
         setSplitTreeVisibility(m_rootSplitter, true);
     }
+    clearPreZoomRatios();
 
     QList<TerminalWidget *> allBefore;
     collectTerminals(m_rootSplitter, allBefore);
@@ -996,6 +1138,7 @@ bool TerminalTabPane::swapTerminals(TerminalWidget *a, TerminalWidget *b) {
     if (m_zoomed) {
         toggleZoom();
     }
+    clearPreZoomRatios();
     auto *parentA = qobject_cast<QSplitter *>(a->parentWidget());
     auto *parentB = qobject_cast<QSplitter *>(b->parentWidget());
     if (!parentA || !parentB) {
@@ -1057,6 +1200,7 @@ bool TerminalTabPane::dockTerminal(TerminalWidget *source, TerminalWidget *targe
     if (m_zoomed) {
         toggleZoom();
     }
+    clearPreZoomRatios();
 
     m_suppressFocusTracking = true;
     auto *oldParent = qobject_cast<QSplitter *>(source->parentWidget());
@@ -1208,6 +1352,7 @@ void TerminalTabPane::rotateSplitOrientation() {
     if (!m_active || m_zoomed) {
         return;
     }
+    clearPreZoomRatios();
     auto *splitter = qobject_cast<QSplitter *>(m_active->parentWidget());
     if (!splitter || splitter->count() <= 1) {
         return;
@@ -1222,6 +1367,7 @@ void TerminalTabPane::equalizeSplits() {
     if (m_zoomed) {
         return;
     }
+    clearPreZoomRatios();
     equalizeSplitterRecursive(m_rootSplitter);
     if (m_active) {
         activateTerminal(m_active);
@@ -1267,6 +1413,11 @@ void TerminalTabPane::toggleZoom() {
     collectTerminals(m_rootSplitter, all);
     if (all.size() <= 1 && !m_zoomed) {
         return;
+    }
+    if (!m_zoomed) {
+        snapshotPreZoomRatios();
+    } else {
+        clearPreZoomRatios();
     }
     m_zoomed = !m_zoomed;
     setSplitTreeVisibility(m_rootSplitter, !m_zoomed);
