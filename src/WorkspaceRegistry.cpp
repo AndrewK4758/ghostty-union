@@ -235,8 +235,12 @@ bool WorkspaceRegistry::upsertPreset(const WorkspacePreset &rawPreset, QString *
                     ? QUuid::createUuid().toString(QUuid::WithoutBraces)
                     : preset.id.trimmed();
     if (!preset.isValid()) {
+        QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION"
+                            << " event_name=workspace.tree.mutation_rejected"
+                            << " reason=invalid_preset\n";
         if (errorOut) {
-            *errorOut = QStringLiteral("Workspace preset requires a non-empty name and at least one tab.");
+            *errorOut = QStringLiteral(
+                "Workspace preset requires a non-empty name, at least one tab, and valid split trees with finite positive ratios.");
         }
         return false;
     }
