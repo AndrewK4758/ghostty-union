@@ -6,10 +6,12 @@
 
 #include <QComboBox>
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QString>
 #include <QUuid>
+#include <QVBoxLayout>
 #include <QWidget>
 
 namespace GhosttyUnionWorkspace {
@@ -38,30 +40,16 @@ inline void populateWorkspacePaneProfileCombo(QComboBox *combo,
     }
 }
 
-inline WorkspacePreset makeDefaultWorkspaceDraft() {
-    WorkspacePreset p{QUuid::createUuid().toString(QUuid::WithoutBraces), QStringLiteral("New Workspace"), 0, {}};
-    WorkspaceTabSpec tab{QStringLiteral("Tab 1"), false, {}};
+inline WorkspaceTabSpec makeDefaultWorkspaceTab(const QString &title) {
+    WorkspaceTabSpec tab{title, false, {}};
     tab.root.pane.active = true;
-    p.tabs.append(tab);
-    return p;
+    return tab;
 }
 
-inline WorkspaceSplitNode buildWorkspaceTabLayoutNode(int layoutIdx, const QList<WorkspacePaneSpec *> &panes) {
-    WorkspaceSplitNode next;
-    if (layoutIdx == 0) {
-        if (!panes.isEmpty()) next.pane = *panes.first();
-        return next;
-    }
-    next.type = WorkspaceSplitNode::Type::Split;
-    next.orientation = (layoutIdx == 1) ? Qt::Horizontal : Qt::Vertical;
-    next.ratios = {0.5, 0.5};
-    WorkspaceSplitNode a;
-    WorkspaceSplitNode b;
-    if (!panes.isEmpty()) a.pane = *panes[0];
-    if (panes.size() > 1) b.pane = *panes[1];
-    a.pane.active = true;
-    next.children = {a, b};
-    return next;
+inline WorkspacePreset makeDefaultWorkspaceDraft() {
+    WorkspacePreset p{QUuid::createUuid().toString(QUuid::WithoutBraces), QStringLiteral("New Workspace"), 0, {}};
+    p.tabs.append(makeDefaultWorkspaceTab(QStringLiteral("Tab 1")));
+    return p;
 }
 
 inline QPushButton *makeModalButton(const char *text, const char *objName, QWidget *parent) {
@@ -119,6 +107,23 @@ inline QString workspaceModalStyleSheet(const char *cardObjectName,
                         QString::fromLatin1(GhosttyUnionTheme::kRedOrangeHex));
     }
     return css;
+}
+
+inline void addModalButtonRow(QVBoxLayout *parent, std::initializer_list<QWidget *> widgets, int spacing = 6) {
+    auto *hb = new QHBoxLayout();
+    hb->setSpacing(spacing);
+    for (QWidget *w : widgets) hb->addWidget(w);
+    parent->addLayout(hb);
+}
+
+inline QString workspaceOrganizerToolbarStyleSheet() {
+    return QStringLiteral(
+        "QPushButton#workspaceMoveTabLeftButton, QPushButton#workspaceMoveTabRightButton,"
+        "QPushButton#workspaceAddTabButton, QPushButton#workspaceRemoveTabButton,"
+        "QPushButton#workspaceSetStartupTabButton, QPushButton#workspaceSplitRightButton,"
+        "QPushButton#workspaceSplitDownButton, QPushButton#workspaceFlipSplitButton,"
+        "QPushButton#workspaceEqualizeButton, QPushButton#workspaceSetActivePaneButton,"
+        "QPushButton#workspaceRemovePaneButton { padding: 4px 8px; font-size: 11px; }");
 }
 
 } // namespace GhosttyUnionWorkspace

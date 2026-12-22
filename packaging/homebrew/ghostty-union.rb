@@ -1,9 +1,9 @@
 class GhosttyUnion < Formula
   desc "Native Qt6 terminal emulator powered by libghostty-vt with telemetry bar"
   homepage "https://github.com/AndrewK4758/ghostty-union"
-  url "https://github.com/AndrewK4758/ghostty-union/archive/refs/tags/v1.6.1.tar.gz"
+  url "https://github.com/AndrewK4758/ghostty-union/archive/refs/tags/v1.7.0.tar.gz"
   sha256 "REPLACE_WITH_SOURCE_TARBALL_SHA256"
-  version "1.6.1"
+  version "1.7.0"
   license "MIT"
 
   depends_on "cmake" => :build

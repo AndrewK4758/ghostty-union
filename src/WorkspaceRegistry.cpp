@@ -2,6 +2,7 @@
 
 #include "CommandFilter.h"
 #include "WorkspaceStore.h"
+#include "WorkspaceTreeOps.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -235,13 +236,24 @@ bool WorkspaceRegistry::upsertPreset(const WorkspacePreset &rawPreset, QString *
                     ? QUuid::createUuid().toString(QUuid::WithoutBraces)
                     : preset.id.trimmed();
     if (!preset.isValid()) {
+        QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION"
+                            << " event_name=workspace.tree.mutation_rejected"
+                            << " reason=invalid_preset\n";
         if (errorOut) {
-            *errorOut = QStringLiteral("Workspace preset requires a non-empty name and at least one tab.");
+            *errorOut = QStringLiteral(
+                "Workspace preset requires a non-empty name, at least one tab, and valid split trees with finite positive ratios.");
         }
         return false;
     }
     preset.activeTabIndex =
         std::clamp(preset.activeTabIndex, 0, static_cast<int>(preset.tabs.size()) - 1);
+    for (WorkspaceTabSpec &tab : preset.tabs) {
+        bool repaired = false;
+        tab.root = collapseAndNormalize(std::move(tab.root), &repaired);
+        if (repaired) {
+            QTextStream(stderr) << "ghostty-union: seam_type=BOUNDARY_FAULT event_name=workspace.tree.ratio_clamped reason=upsert_ratio_normalized\n";
+        }
+    }
 
     return applyMutation(
         [&](WorkspaceDocument &doc, QString & /*err*/) -> bool {
