@@ -4,6 +4,7 @@
 
 #include <QApplication>
 #include <QFileInfo>
+#include <QFocusEvent>
 #include <QHelpEvent>
 #include <QKeyEvent>
 #include <QLineF>
@@ -73,6 +74,7 @@ void WorkspaceLayoutCanvas::setTabTree(const WorkspaceSplitNode &root, const Tre
         update();
         return;
     }
+    m_root = collapseAndNormalize(std::move(m_root));
     if (!selectedPath.isEmpty() && !findPaneAt(m_root, selectedPath)) {
         QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION"
                             << " event_name=workspace.tree.mutation_rejected"
@@ -269,6 +271,10 @@ void WorkspaceLayoutCanvas::mousePressEvent(QMouseEvent *event) {
 }
 
 void WorkspaceLayoutCanvas::mouseMoveEvent(QMouseEvent *event) {
+    if ((m_draggingDivider || !m_pressPanePath.isEmpty()) && !(event->buttons() & Qt::LeftButton)) {
+        static_cast<void>(cancelActiveDrag());
+        return;
+    }
     const QPointF pos = event->position();
     if (m_draggingDivider) {
         const double deltaPx = (m_dragDivider.orientation == Qt::Horizontal)
@@ -379,4 +385,9 @@ void WorkspaceLayoutCanvas::keyPressEvent(QKeyEvent *event) {
     default: break;
     }
     QWidget::keyPressEvent(event);
+}
+
+void WorkspaceLayoutCanvas::focusOutEvent(QFocusEvent *event) {
+    static_cast<void>(cancelActiveDrag());
+    QWidget::focusOutEvent(event);
 }

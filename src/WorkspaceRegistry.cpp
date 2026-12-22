@@ -2,6 +2,7 @@
 
 #include "CommandFilter.h"
 #include "WorkspaceStore.h"
+#include "WorkspaceTreeOps.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -246,6 +247,13 @@ bool WorkspaceRegistry::upsertPreset(const WorkspacePreset &rawPreset, QString *
     }
     preset.activeTabIndex =
         std::clamp(preset.activeTabIndex, 0, static_cast<int>(preset.tabs.size()) - 1);
+    for (WorkspaceTabSpec &tab : preset.tabs) {
+        bool repaired = false;
+        tab.root = collapseAndNormalize(std::move(tab.root), &repaired);
+        if (repaired) {
+            QTextStream(stderr) << "ghostty-union: seam_type=BOUNDARY_FAULT event_name=workspace.tree.ratio_clamped reason=upsert_ratio_normalized\n";
+        }
+    }
 
     return applyMutation(
         [&](WorkspaceDocument &doc, QString & /*err*/) -> bool {

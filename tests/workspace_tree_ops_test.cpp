@@ -276,6 +276,45 @@ private Q_SLOTS:
         QVERIFY(!ok && upsertErr.contains(QStringLiteral("split tree")));
         QVERIFY(rejLog.contains(QStringLiteral("event_name=workspace.tree.mutation_rejected")));
         QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("workspaces.json"))));
+
+        // Sub-ULP ratio starvation repairs to equal shares without dropping leaves or leaving orphan dividers
+        bool starvedRepaired = false;
+        const WorkspaceSplitNode starved = collapseAndNormalize(
+            split(Qt::Horizontal, {0.5, 0.5, 1e-17},
+                  {leaf(QStringLiteral("A"), true), leaf(QStringLiteral("B")), leaf(QStringLiteral("C"))}),
+            &starvedRepaired);
+        QVERIFY(starvedRepaired && starved.isValid());
+        QVERIFY(qAbs(starved.ratios[0] - (1.0 / 3.0)) < kEps && qAbs(starved.ratios[2] - (1.0 / 3.0)) < kEps);
+        QCOMPARE(computeLayoutRects(starved, QRectF(0, 0, 300, 100)).size(), 3);
+        QCOMPARE(computeDividerHandles(starved, QRectF(0, 0, 300, 100)).size(), 2);
+        bool pairStarved = false;
+        const WorkspaceSplitNode pStarved = collapseAndNormalize(
+            split(Qt::Horizontal, {0.9999999999999999, 1e-17},
+                  {leaf(QStringLiteral("A"), true), leaf(QStringLiteral("B"))}),
+            &pairStarved);
+        QVERIFY(pairStarved && qAbs(pStarved.ratios[0] - 0.5) < kEps);
+
+        // Unnormalized positive presets normalize identically in memory and on disk
+        WorkspacePreset scaledP{QStringLiteral("scaled"), QStringLiteral("Scaled"), 0,
+                                {{QStringLiteral("T1"), false,
+                                  split(Qt::Horizontal, {35.0, 65.0},
+                                        {leaf(QStringLiteral("A"), true), leaf(QStringLiteral("B"))})}}};
+        QVERIFY(reg.upsertPreset(scaledP));
+        const auto memScaled = reg.presetById(QStringLiteral("scaled"));
+        QVERIFY(memScaled && qAbs(memScaled->tabs[0].root.ratios[0] - 0.35) < kEps &&
+                qAbs(memScaled->tabs[0].root.ratios[1] - 0.65) < kEps);
+        WorkspacePreset hugeP{QStringLiteral("huge"), QStringLiteral("Huge"), 0,
+                              {{QStringLiteral("T1"), false,
+                                split(Qt::Horizontal, {1e308, 1e308},
+                                      {leaf(QStringLiteral("A"), true), leaf(QStringLiteral("B"))})}}};
+        bool hugeOk = false;
+        const QString hugeLog = captureStderr([&]() { hugeOk = reg.upsertPreset(hugeP); });
+        QVERIFY(hugeOk && hugeLog.contains(QStringLiteral("event_name=workspace.tree.ratio_clamped")));
+        const auto memHuge = reg.presetById(QStringLiteral("huge"));
+        QVERIFY(memHuge && qAbs(memHuge->tabs[0].root.ratios[0] - 0.5) < kEps &&
+                qAbs(memHuge->tabs[0].root.ratios[1] - 0.5) < kEps);
+        QVERIFY(reg.reloadFromDisk());
+        QVERIFY(qAbs(reg.presetById(QStringLiteral("huge"))->tabs[0].root.ratios[0] - 0.5) < kEps);
     }
 };
 

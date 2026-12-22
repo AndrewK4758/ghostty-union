@@ -418,7 +418,13 @@ GhosttyUnionWorkspace::WorkspaceTabCapture TerminalTabPane::captureWorkspaceTabS
     WorkspaceTabCapture cap;
     cap.spec.title = m_customTitle.trimmed();
     cap.spec.zoomed = m_zoomed;
-    cap.liveTitleHint = title();
+    if (m_active && !m_active->title().isEmpty()) {
+        cap.liveTitleHint = m_active->title();
+    } else if (m_active) {
+        cap.liveTitleHint = m_active->shellProfile().fallbackTitle();
+    } else {
+        cap.liveTitleHint = QStringLiteral("shell");
+    }
 
     auto lookupPreZoom = [&](const QSplitter *sp, int count, QList<double> &out) -> bool {
         for (const PreZoomSplitterEntry &e : m_preZoomRatios) {

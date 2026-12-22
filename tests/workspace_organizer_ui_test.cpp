@@ -137,10 +137,15 @@ private Q_SLOTS:
         QCOMPARE(draft.tabs[baseIdx].root.children[0].pane.label, qs("API"));
         QCOMPARE(draft.tabs[baseIdx].root.children[1].pane.label, qs("Logs"));
         QVERIFY(qAbs(draft.tabs[baseIdx].root.ratios[0] - 0.30) < 0.05);
-        QVERIFY(draft.tabs[baseIdx + 1].title.isEmpty());
+        QVERIFY(draft.tabs[baseIdx + 1].title.isEmpty() && dlg->liveTabTitleHintsForTesting()[baseIdx] != qs("Backend"));
         auto *strip = byName<WorkspaceTabStrip>(dlg, "workspaceTabStrip");
         QVERIFY(strip != nullptr);
         QCOMPARE(strip->displayTitleAt(baseIdx + 1), liveHint.isEmpty() ? QStringLiteral("Tab %1").arg(baseIdx + 2) : liveHint);
+        strip->setCurrentIndex(baseIdx);
+        auto *tEdit = byName<QLineEdit>(dlg, "workspaceTabTitleEdit");
+        tEdit->setText(QString()); Q_EMIT tEdit->textEdited(QString());
+        QVERIFY(strip->displayTitleAt(baseIdx) != qs("Backend"));
+        tEdit->setText(qs("Backend")); Q_EMIT tEdit->textEdited(qs("Backend"));
 
         // Save emits DELTA_AUDIT_GAP + store commit, v1, zero paneId, empty dynamic tab title
         const QString savedId = draft.id;
@@ -303,6 +308,13 @@ private Q_SLOTS:
         QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(2, div.hitRect.center().toPoint().y()));
         QVERIFY(qAbs(dlg.currentDraftForTesting().tabs[0].root.ratios[0] - kMinSplitRatio) < 0.01);
 
+        const double preRatio = dlg.currentDraftForTesting().tabs[0].root.ratios[0];
+        const auto d2 = canvas->dividerHandlesForTesting().first();
+        QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, d2.hitRect.center().toPoint());
+        QFocusEvent fout(QEvent::FocusOut); QCoreApplication::sendEvent(canvas, &fout);
+        QMouseEvent bareMove(QEvent::MouseMove, QPointF(4, d2.hitRect.center().y()), canvas->mapToGlobal(QPointF(4, d2.hitRect.center().y())), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(canvas, &bareMove);
+        QVERIFY(!canvas->isDragging() && canvas->activeDropPreviewLabelForTesting().isEmpty() && qAbs(dlg.currentDraftForTesting().tabs[0].root.ratios[0] - preRatio) < 1e-6);
         // Second Escape dismisses modal
         QTest::keyClick(&dlg, Qt::Key_Escape);
         QVERIFY(!dlg.isVisible());

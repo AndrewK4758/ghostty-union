@@ -32,17 +32,16 @@ QList<double> normalizeRatiosSafe(const QList<double> &raw, int count, bool *rep
     };
     if (raw.size() != count) return eqFill();
     double sum = 0.0;
-    for (double r : raw) {
-        if (!std::isfinite(r) || r <= 0.0) return eqFill();
-        sum += r;
-    }
+    for (double r : raw) { if (!std::isfinite(r) || r <= 0.0) return eqFill(); sum += r; }
     if (!std::isfinite(sum) || sum <= 0.0) return eqFill();
     out.reserve(count);
+    double running = 0.0;
     for (double r : raw) {
-        const double norm = r / sum;
-        if (!std::isfinite(norm) || norm <= 0.0) return eqFill();
-        out.append(norm);
+        const double norm = r / sum, next = running + norm;
+        if (!std::isfinite(norm) || norm < 1e-12 || next == running) return eqFill();
+        running = next; out.append(norm);
     }
+    if (count >= 2 && (1.0 - (running - out.last())) <= 0.0) return eqFill();
     return out;
 }
 
@@ -174,13 +173,15 @@ void computeGeomRec(const WorkspaceSplitNode &n, const TreePath &path, const QRe
     const bool horiz = (n.orientation == Qt::Horizontal);
     const double span = horiz ? b.width() : b.height();
     double cur = horiz ? b.left() : b.top();
+    const double endEdge = horiz ? b.right() : b.bottom();
     for (int i = 0; i < cnt; ++i) {
-        const double ext = (i + 1 == cnt) ? ((horiz ? b.right() : b.bottom()) - cur) : (span * norm[i]);
+        const double rem = std::max(0.0, endEdge - cur);
+        const double ext = (i + 1 == cnt) ? rem : std::min(span * norm[i], std::max(0.0, rem - span * 1e-12 * (cnt - 1 - i)));
         const QRectF cr = horiz ? QRectF(cur, b.top(), ext, b.height()) : QRectF(b.left(), cur, b.width(), ext);
         TreePath cp = path; cp.append(i);
         computeGeomRec(n.children[i], cp, cr, hitPx, rects, divs);
         cur += ext;
-        if (divs && i + 1 < cnt) {
+        if (divs && i + 1 < cnt && cur < endEdge) {
             const double half = std::max(1.0, hitPx * 0.5);
             const QRectF hit = (horiz ? QRectF(cur - half, b.top(), half * 2.0, b.height())
                                       : QRectF(b.left(), cur - half, b.width(), half * 2.0)).intersected(b);
