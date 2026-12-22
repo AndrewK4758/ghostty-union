@@ -241,8 +241,8 @@ jobs:
           REPO_GPG_PASSPHRASE: ${{ secrets.REPO_GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
-          HOST_UID="$(id -u)"
-          HOST_GID="$(id -g)"
+          export HOST_UID="$(id -u)"
+          export HOST_GID="$(id -g)"
           mkdir -p "$PWD/repo-work"
           for sub in pacman apt rpm; do
             if [[ -d "$PWD/staged-repo/$sub" ]]; then
