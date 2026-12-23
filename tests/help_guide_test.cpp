@@ -45,6 +45,12 @@ struct StderrCapture {
 };
 
 bool writeFile(const QString &p, const QByteArray &d) { QFile f(p); return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(d) == d.size() && f.flush(); }
+#if defined(Q_OS_MACOS)
+constexpr Qt::KeyboardModifier kLogicalCtrlMod = Qt::MetaModifier;
+#else
+constexpr Qt::KeyboardModifier kLogicalCtrlMod = Qt::ControlModifier;
+#endif
+
 void sendKey(QWidget *t, int key, Qt::KeyboardModifiers mods, const QString &text = {}) {
     QKeyEvent ov(QEvent::ShortcutOverride, key, mods, text); QCoreApplication::sendEvent(t, &ov);
     QKeyEvent press(QEvent::KeyPress, key, mods, text); QCoreApplication::sendEvent(t, &press);
@@ -296,10 +302,10 @@ private Q_SLOTS:
         for (QWidget *w : QApplication::topLevelWidgets()) if (w->objectName() == QLatin1String("configHelpDialog") && w->isVisible()) dlg = qobject_cast<QDialog *>(w);
         QVERIFY(dlg != nullptr);
         const int tBefore = win2->findChild<QTabWidget *>()->count();
-        sendKey(dlg, Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
+        sendKey(dlg, Qt::Key_N, kLogicalCtrlMod | Qt::AltModifier);
         QCOMPARE(win2->findChild<QTabWidget *>()->count(), tBefore);
         QVERIFY(writeFile(cfgPath, "[window]\nconfirm_tab_close=false\nconfirm_window_close_session=false\n[keybinds]\npreset=\"kde\"\n"));
-        sendKey(dlg, Qt::Key_Comma, Qt::ControlModifier | Qt::ShiftModifier);
+        sendKey(dlg, Qt::Key_Comma, kLogicalCtrlMod | Qt::ShiftModifier);
         QCOMPARE(win2->helpWidget()->displayedPresetBadge(), QStringLiteral("kde"));
         win2->setTerminalTheme(TerminalThemeId::Ollie, false);
         QVERIFY(win2->helpWidget()->styleSheet().contains(QLatin1String("#222125")));
@@ -339,12 +345,12 @@ private Q_SLOTS:
             auto *search = byName<QLineEdit>(hw, "helpKeymapSearchInput");
             auto *popBtn = byName<QPushButton>(hw, "helpDockToggleButton");
             search->setFocus();
-            sendKey(search, Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
-            sendKey(search, Qt::Key_W, Qt::ControlModifier | Qt::ShiftModifier);
+            sendKey(search, Qt::Key_T, kLogicalCtrlMod | Qt::ShiftModifier);
+            sendKey(search, Qt::Key_W, kLogicalCtrlMod | Qt::ShiftModifier);
             QCOMPARE(tabs->count(), 2);
             popBtn->setFocus();
             { StderrCapture cap; sendKey(popBtn, Qt::Key_A, Qt::NoModifier, QStringLiteral("a")); QVERIFY(!cap.take().contains(QLatin1String("BOUNDARY_FAULT"))); }
-            { StderrCapture cap; sendKey(popBtn, Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier); QCOMPARE(cap.take().count(QLatin1String("help.shortcut.yielded_while_docked")), 1); }
+            { StderrCapture cap; sendKey(popBtn, Qt::Key_T, kLogicalCtrlMod | Qt::ShiftModifier); QCOMPARE(cap.take().count(QLatin1String("help.shortcut.yielded_while_docked")), 1); }
             QCOMPARE(tabs->count(), 2);
 
             auto *pane = qobject_cast<TerminalTabPane *>(tabs->currentWidget());
@@ -354,7 +360,7 @@ private Q_SLOTS:
             term->setFocus();
             sendKey(term, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
             term->setPtyOutputSpyForTesting(nullptr);
-            sendKey(term, Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
+            sendKey(term, Qt::Key_T, kLogicalCtrlMod | Qt::ShiftModifier);
             QVERIFY(ptyOut.contains('x') && tabs->count() == 3);
 
             pane->splitActive(Qt::Horizontal);

@@ -30,6 +30,11 @@ using GhosttyUnionShell::TargetOs;
 namespace {
 
 static_assert(TerminalWidget::viewportOffset() == QPoint(6, 4));
+#if defined(Q_OS_MACOS)
+constexpr Qt::KeyboardModifier kLogicalCtrlMod = Qt::MetaModifier;
+#else
+constexpr Qt::KeyboardModifier kLogicalCtrlMod = Qt::ControlModifier;
+#endif
 
 bool writeFile(const QString &path, const QByteArray &data) {
     QFile f(path);
@@ -97,7 +102,7 @@ private Q_SLOTS:
         term0->setFocus();
 
         // Bound Ctrl+Alt+N creates a second tab.
-        sendKey(term0, Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
+        sendKey(term0, Qt::Key_N, kLogicalCtrlMod | Qt::AltModifier);
         QCOMPARE(tabs->count(), 2);
 
         // Unbound Alt+1 and Ctrl+Backspace pass cleanly to the PTY spy without switching tabs or emitting 0x17.
@@ -113,16 +118,16 @@ private Q_SLOTS:
         QVERIFY(!captured.isEmpty());
 
         captured.clear();
-        sendKey(term1, Qt::Key_Backspace, Qt::ControlModifier);
+        sendKey(term1, Qt::Key_Backspace, kLogicalCtrlMod);
         QVERIFY(!captured.isEmpty());
         QVERIFY(captured != QByteArray("\x17", 1));
         term1->setPtyOutputSpyForTesting(nullptr);
 
         // Modal rename overlay QLineEdit receives keystrokes without triggering new_tab.
-        sendKey(term1, Qt::Key_A, Qt::ControlModifier | Qt::ShiftModifier);
+        sendKey(term1, Qt::Key_A, kLogicalCtrlMod | Qt::ShiftModifier);
         auto *renameEdit = win.findChild<QLineEdit *>();
         QVERIFY(renameEdit != nullptr && renameEdit->isVisible());
-        sendKey(renameEdit, Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
+        sendKey(renameEdit, Qt::Key_N, kLogicalCtrlMod | Qt::AltModifier);
         QCOMPARE(tabs->count(), 2);
         sendKey(renameEdit, Qt::Key_Escape, Qt::NoModifier);
 
@@ -130,7 +135,7 @@ private Q_SLOTS:
         QWidget lightbox(&win);
         lightbox.setObjectName(QStringLiteral("imagePreviewLightbox"));
         lightbox.show();
-        sendKey(&lightbox, Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
+        sendKey(&lightbox, Qt::Key_N, kLogicalCtrlMod | Qt::AltModifier);
         QCOMPARE(tabs->count(), 2);
         lightbox.hide();
 

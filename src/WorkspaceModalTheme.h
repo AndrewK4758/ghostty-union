@@ -5,7 +5,7 @@
 #include "WorkspaceModel.h"
 
 #include <QComboBox>
-#include <QFileInfo>
+#include <QFont>
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QPushButton>
@@ -14,7 +14,45 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <algorithm>
+#include <cmath>
+
 namespace GhosttyUnionWorkspace {
+
+inline QString extractCrossOsBaseName(const QString &rawPath) {
+    QString trimmed = rawPath.trimmed();
+    if (trimmed.size() >= 2 &&
+        ((trimmed.front() == QLatin1Char('"') && trimmed.back() == QLatin1Char('"')) ||
+         (trimmed.front() == QLatin1Char('\'') && trimmed.back() == QLatin1Char('\'')))) {
+        trimmed = trimmed.mid(1, trimmed.size() - 2);
+    }
+    while (trimmed.size() > 1 &&
+           (trimmed.endsWith(QLatin1Char('/')) || trimmed.endsWith(QLatin1Char('\\')))) {
+        trimmed.chop(1);
+    }
+    const qsizetype slashIdx = std::max(trimmed.lastIndexOf(QLatin1Char('/')),
+                                        trimmed.lastIndexOf(QLatin1Char('\\')));
+    return (slashIdx >= 0) ? trimmed.mid(slashIdx + 1) : trimmed;
+}
+
+inline QFont makeScaledUiFont(const QFont &base,
+                              double scaleFactor,
+                              double minPointSize,
+                              int minPixelSize,
+                              bool bold = false) {
+    QFont f = base;
+    if (f.pixelSize() > 0) {
+        f.setPixelSize(std::max(
+            minPixelSize,
+            static_cast<int>(std::lround(static_cast<double>(f.pixelSize()) * scaleFactor))));
+    } else if (f.pointSizeF() > 0.0) {
+        f.setPointSizeF(std::max(minPointSize, f.pointSizeF() * scaleFactor));
+    } else {
+        f.setPointSizeF(minPointSize);
+    }
+    f.setBold(bold);
+    return f;
+}
 
 inline void populateWorkspacePaneProfileCombo(QComboBox *combo,
                                               const GhosttyUnionShell::ShellCatalog &catalog,
@@ -32,7 +70,7 @@ inline void populateWorkspacePaneProfileCombo(QComboBox *combo,
         }
         combo->setCurrentIndex(idx);
     } else if (!pane.shellProgram.isEmpty()) {
-        combo->addItem(QStringLiteral("Custom (%1)").arg(QFileInfo(pane.shellProgram).fileName()),
+        combo->addItem(QStringLiteral("Custom (%1)").arg(extractCrossOsBaseName(pane.shellProgram)),
                        QStringLiteral("__adhoc__"));
         combo->setCurrentIndex(combo->count() - 1);
     } else {
