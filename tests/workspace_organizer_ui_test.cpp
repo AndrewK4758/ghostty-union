@@ -12,6 +12,7 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QtTest>
+#include <algorithm>
 
 #include "MainWindow.h"
 #include "ShellProfile.h"
@@ -199,8 +200,10 @@ private Q_SLOTS:
         QVERIFY(strip->documentMode());
         QCOMPARE(strip->displayTitleAt(0), qs("API")); QCOMPARE(strip->paneCountAt(0), 2); QVERIFY(strip->isStartupActiveAt(0));
         QCOMPARE(strip->displayTitleAt(1), qs("worker-shell")); QCOMPARE(strip->displayTitleAt(2), qs("Tab 3")); QCOMPARE(strip->paneCountAt(2), 3);
-        QFont bigPx; bigPx.setPixelSize(18); strip->setFont(bigPx);
-        QVERIFY(strip->sizeHint().height() > 30);
+        QFont bigPx; bigPx.setPixelSize(24); strip->setFont(bigPx);
+        const int fmH = strip->fontMetrics().height();
+        QVERIFY(strip->sizeHint().height() >= std::max(30, fmH + 12));
+        if (fmH > 18) QVERIFY(strip->sizeHint().height() > 30);
         strip->setFont(QApplication::font());
 
         // Rename refreshes strip live
