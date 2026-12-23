@@ -13,6 +13,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPainter>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QTextStream>
 #include <QVBoxLayout>
@@ -25,10 +26,17 @@ WorkspaceSetupDialog::WorkspaceSetupDialog(WorkspaceRegistry *registry, QWidget 
     setAttribute(Qt::WA_NoSystemBackground);
     setFocusPolicy(Qt::StrongFocus);
     hide();
-    auto *outer = new QVBoxLayout(this); outer->setContentsMargins(20, 20, 20, 20); outer->addStretch(1);
+    auto *rootLayout = new QVBoxLayout(this); rootLayout->setContentsMargins(0, 0, 0, 0); rootLayout->setSpacing(0);
+    auto *scroll = new QScrollArea(this); scroll->setObjectName(QStringLiteral("workspaceSetupScrollArea"));
+    scroll->setFrameShape(QFrame::NoFrame); scroll->setWidgetResizable(true); scroll->setFocusPolicy(Qt::NoFocus);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded); scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scroll->setStyleSheet(QStringLiteral("QScrollArea#workspaceSetupScrollArea, QWidget#workspaceSetupScrollViewport { background: transparent; border: none; }"));
+    scroll->viewport()->setAutoFillBackground(false);
+    auto *viewportHost = new QWidget(scroll); viewportHost->setObjectName(QStringLiteral("workspaceSetupScrollViewport"));
+    auto *outer = new QVBoxLayout(viewportHost); outer->setContentsMargins(16, 16, 16, 16); outer->addStretch(1);
     auto *row = new QHBoxLayout(); row->addStretch(1);
-    auto *card = new QFrame(this); card->setObjectName(QStringLiteral("workspaceSetupCard"));
-    card->setMinimumWidth(680); card->setMaximumWidth(820);
+    auto *card = new QFrame(viewportHost); card->setObjectName(QStringLiteral("workspaceSetupCard"));
+    card->setMinimumWidth(620); card->setMaximumWidth(840);
     card->setStyleSheet(workspaceModalStyleSheet(
         "workspaceSetupCard", "workspaceSetupTitle", "workspaceSetupErrorLabel",
         "QPushButton#workspaceSavePresetButton, QPushButton#workspaceLaunchPresetButton",
@@ -39,7 +47,7 @@ WorkspaceSetupDialog::WorkspaceSetupDialog(WorkspaceRegistry *registry, QWidget 
     auto *body = new QHBoxLayout(); body->setSpacing(12);
     auto *leftCol = new QVBoxLayout();
     m_presetList = new QListWidget(card); m_presetList->setObjectName(QStringLiteral("workspacePresetList"));
-    m_presetList->setMinimumSize(188, 280);
+    m_presetList->setMinimumSize(176, 180);
     m_emptyHintLabel = new QLabel(QStringLiteral("No saved presets yet."), card); m_emptyHintLabel->setTextFormat(Qt::PlainText);
     auto *newBtn = makeModalButton("New Preset", "workspaceNewPresetButton", card);
     auto *capBtn = makeModalButton("Capture Current", "workspaceCaptureCurrentButton", card);
@@ -92,6 +100,7 @@ WorkspaceSetupDialog::WorkspaceSetupDialog(WorkspaceRegistry *registry, QWidget 
     auto *closeBtn = makeModalButton("Close", "workspaceCloseButton", card);
     footer->addWidget(cmdBtn); footer->addStretch(1); footer->addWidget(saveBtn); footer->addWidget(closeBtn);
     cardCol->addLayout(footer); row->addWidget(card); row->addStretch(1); outer->addLayout(row); outer->addStretch(1);
+    scroll->setWidget(viewportHost); rootLayout->addWidget(scroll);
 
     connect(m_presetList, &QListWidget::currentRowChanged, this, [this](int idx) {
         if (m_updatingUi || !m_registry || idx < 0) return;

@@ -64,6 +64,12 @@ bool hasDiag(const QList<ConfigDiagnostic> &diags, const QString &code, Diagnost
     return false;
 }
 
+#if defined(Q_OS_MACOS)
+constexpr Qt::KeyboardModifier kLogicalCtrlMod = Qt::MetaModifier;
+#else
+constexpr Qt::KeyboardModifier kLogicalCtrlMod = Qt::ControlModifier;
+#endif
+
 void sendKey(QWidget *target, int key, Qt::KeyboardModifiers mods) {
     QKeyEvent ov(QEvent::ShortcutOverride, key, mods); QCoreApplication::sendEvent(target, &ov);
     QKeyEvent press(QEvent::KeyPress, key, mods); QCoreApplication::sendEvent(target, &press);
@@ -150,7 +156,7 @@ private Q_SLOTS:
             TerminalWidget *term1 = activeTerm(win1);
             QVERIFY(term1 != nullptr);
             term1->setFocus();
-            sendKey(term1, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+            sendKey(term1, Qt::Key_N, kLogicalCtrlMod | Qt::ShiftModifier);
             MainWindow *win2 = findOtherWindow({&win1});
             QVERIFY(win2 != nullptr);
             QCOMPARE(win2->terminalTheme(), ThemeId::SolarForge);
@@ -163,7 +169,7 @@ private Q_SLOTS:
             // Session-local UI theme change carries visually into NewWindow without poisoning reload.
             win1.setTerminalTheme(ThemeId::SolarForge, /*persist=*/false);
             term1->setFocus();
-            sendKey(term1, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+            sendKey(term1, Qt::Key_N, kLogicalCtrlMod | Qt::ShiftModifier);
             MainWindow *win3 = findOtherWindow({&win1, win2});
             QVERIFY(win3 != nullptr);
             QCOMPARE(win3->terminalTheme(), ThemeId::SolarForge);
@@ -189,7 +195,7 @@ private Q_SLOTS:
             TerminalWidget *cliTerm1 = activeTerm(cliWin1);
             QVERIFY(cliTerm1 != nullptr);
             cliTerm1->setFocus();
-            sendKey(cliTerm1, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+            sendKey(cliTerm1, Qt::Key_N, kLogicalCtrlMod | Qt::ShiftModifier);
             MainWindow *cliWin2 = findOtherWindow({&cliWin1});
             QVERIFY(cliWin2 != nullptr);
             QCOMPARE(cliWin2->terminalTheme(), ThemeId::Ollie);

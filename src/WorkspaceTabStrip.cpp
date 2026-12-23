@@ -1,6 +1,7 @@
 #include "WorkspaceTabStrip.h"
 
 #include "Theme.h"
+#include "WorkspaceModalTheme.h"
 
 #include <QPainter>
 #include <QSignalBlocker>
@@ -15,6 +16,7 @@ WorkspaceTabStrip::WorkspaceTabStrip(QWidget *parent)
     setMovable(true);
     setExpanding(false);
     setDrawBase(false);
+    setDocumentMode(true);
     setUsesScrollButtons(true);
     setElideMode(Qt::ElideRight);
     setMouseTracking(true);
@@ -111,14 +113,19 @@ QSize WorkspaceTabStrip::tabSizeHint(int index) const {
     const QString label = resolveDisplayTitle(m_items[index], index);
     const int textW = fontMetrics().horizontalAdvance(label);
     const int dotW = m_items[index].isStartupActive ? 14 : 0;
-    const int badgeW = fontMetrics().horizontalAdvance(QString::number(std::max(1, m_items[index].paneCount))) + 14;
-    const int w = std::clamp(textW + dotW + badgeW + 22, 92, 196);
-    return {w, 30};
+    const QFont badgeFont = GhosttyUnionWorkspace::makeScaledUiFont(font(), 0.85, 7.5, 9, true);
+    const QFontMetrics badgeFm(badgeFont);
+    const int badgeW = std::max(
+        badgeFm.height() + 4,
+        badgeFm.horizontalAdvance(QString::number(std::max(1, m_items[index].paneCount))) + 10);
+    const int h = std::max(30, std::max(fontMetrics().height(), badgeFm.height()) + 12);
+    const int w = std::clamp(textW + dotW + badgeW + 24, 92, 204);
+    return {w, h};
 }
 
 QSize WorkspaceTabStrip::minimumTabSizeHint(int index) const {
     const QSize hint = tabSizeHint(index);
-    return {std::min(76, hint.width()), 30};
+    return {std::min(76, hint.width()), hint.height()};
 }
 
 void WorkspaceTabStrip::paintEvent(QPaintEvent *) {
@@ -156,15 +163,15 @@ void WorkspaceTabStrip::paintEvent(QPaintEvent *) {
         }
 
         const QString badgeText = QString::number(std::max(1, item.paneCount));
-        const int badgeW = fontMetrics().horizontalAdvance(badgeText) + 10;
-        const QRectF badgeRect(card.right() - badgeW - 6.0, card.center().y() - 8.5, badgeW, 17.0);
+        const QFont badgeFont = GhosttyUnionWorkspace::makeScaledUiFont(font(), 0.85, 7.5, 9, true);
+        const QFontMetrics badgeFm(badgeFont);
+        const qreal badgeH = std::min(card.height() - 4.0, static_cast<qreal>(badgeFm.height() + 4));
+        const qreal badgeW = std::max(badgeH, static_cast<qreal>(badgeFm.horizontalAdvance(badgeText) + 10));
+        const QRectF badgeRect(card.right() - badgeW - 6.0, card.center().y() - badgeH * 0.5, badgeW, badgeH);
         p.setPen(Qt::NoPen);
         p.setBrush(selected ? QColor(255, 211, 0, 48) : QColor(QStringLiteral("#2E2B3A")));
-        p.drawRoundedRect(badgeRect, 8.0, 8.0);
+        p.drawRoundedRect(badgeRect, badgeH * 0.5, badgeH * 0.5);
         p.setPen(selected ? gold : QColor(GhosttyUnionTheme::kDimTextHex));
-        QFont badgeFont = font();
-        badgeFont.setPointSizeF(std::max(8.0, badgeFont.pointSizeF() - 1.5));
-        badgeFont.setBold(true);
         p.setFont(badgeFont);
         p.drawText(badgeRect, Qt::AlignCenter, badgeText);
 

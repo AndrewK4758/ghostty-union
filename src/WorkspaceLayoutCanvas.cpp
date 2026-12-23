@@ -1,9 +1,9 @@
 #include "WorkspaceLayoutCanvas.h"
 
 #include "Theme.h"
+#include "WorkspaceModalTheme.h"
 
 #include <QApplication>
-#include <QFileInfo>
 #include <QFocusEvent>
 #include <QHelpEvent>
 #include <QKeyEvent>
@@ -22,7 +22,7 @@ namespace {
 
 QString summarizeProfile(const WorkspacePaneSpec &pane) {
     if (!pane.shellProfileId.trimmed().isEmpty()) return pane.shellProfileId.trimmed();
-    if (!pane.shellProgram.trimmed().isEmpty()) return QFileInfo(pane.shellProgram.trimmed()).fileName();
+    if (!pane.shellProgram.trimmed().isEmpty()) return extractCrossOsBaseName(pane.shellProgram);
     return QStringLiteral("Default Shell");
 }
 
@@ -33,7 +33,7 @@ WorkspaceLayoutCanvas::WorkspaceLayoutCanvas(QWidget *parent)
     setObjectName(QStringLiteral("workspaceLayoutCanvas"));
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
-    setMinimumSize(320, 180);
+    setMinimumSize(280, 150);
     setAccessibleName(QStringLiteral("Workspace Layout Canvas"));
     setAccessibleDescription(QStringLiteral(
         "Proportional preview of panes and splits. Drag a pane to dock or swap, drag dividers to resize, "
@@ -166,42 +166,41 @@ void WorkspaceLayoutCanvas::paintEvent(QPaintEvent *) {
         const QString title = entry.pane->label.trimmed().isEmpty()
                                   ? QStringLiteral("Pane %1").arg(i + 1)
                                   : entry.pane->label.trimmed();
-        QFont f = font();
-        f.setBold(true);
-        p.setFont(f);
-        qreal titleRight = inner.right();
-        if (isActive && inner.width() > 64.0) {
-            const QRectF pill(inner.right() - 44.0, inner.top(), 44.0, 15.0);
-            p.setPen(Qt::NoPen);
-            p.setBrush(QColor(137, 221, 247, 45));
-            p.drawRoundedRect(pill, 4.0, 4.0);
-            QFont pf = font();
-            pf.setPointSizeF(std::max(7.0, pf.pointSizeF() - 2.0));
-            pf.setBold(true);
-            p.setFont(pf);
-            p.setPen(cyan);
-            p.drawText(pill, Qt::AlignCenter, QStringLiteral("ACTIVE"));
-            titleRight = pill.left() - 4.0;
-            p.setFont(f);
+        QFont f = font(); f.setBold(true); const QFontMetrics titleFm(f);
+        const qreal titleH = std::max(16.0, static_cast<qreal>(titleFm.height() + 2));
+        p.setFont(f); qreal titleRight = inner.right();
+        if (isActive) {
+            const QFont pf = makeScaledUiFont(font(), 0.78, 7.0, 8, true);
+            const QFontMetrics pfFm(pf);
+            const QString pillText = QStringLiteral("ACTIVE");
+            const qreal pillW = static_cast<qreal>(pfFm.horizontalAdvance(pillText) + 10);
+            const qreal pillH = std::max(14.0, static_cast<qreal>(pfFm.height() + 2));
+            if (inner.width() > pillW + 20.0) {
+                const QRectF pill(inner.right() - pillW, inner.top() + (titleH - pillH) * 0.5, pillW, pillH);
+                p.setPen(Qt::NoPen); p.setBrush(QColor(137, 221, 247, 45)); p.drawRoundedRect(pill, 4.0, 4.0);
+                p.setFont(pf); p.setPen(cyan); p.drawText(pill, Qt::AlignCenter, pillText);
+                titleRight = pill.left() - 4.0; p.setFont(f);
+            }
         }
         p.setPen(isSelected ? gold : QColor(GhosttyUnionTheme::kChromeTextHex));
-        const QRectF titleRect(inner.left(), inner.top(), std::max(8.0, titleRight - inner.left()), 18.0);
+        const QRectF titleRect(inner.left(), inner.top(), std::max(8.0, titleRight - inner.left()), titleH);
         p.drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft,
-                   fontMetrics().elidedText(title, Qt::ElideRight, static_cast<int>(titleRect.width())));
+                   titleFm.elidedText(title, Qt::ElideRight, static_cast<int>(titleRect.width())));
 
-        QFont sub = font();
-        sub.setPointSizeF(std::max(8.0, sub.pointSizeF() - 1.5));
-        p.setFont(sub);
+        const QFont sub = makeScaledUiFont(font(), 0.85, 7.5, 9, false);
         const QFontMetrics subFm(sub);
-        p.setPen(QColor(GhosttyUnionTheme::kDimTextHex));
-        if (inner.height() >= 38.0) {
+        const qreal subH = std::max(14.0, static_cast<qreal>(subFm.height() + 2));
+        p.setFont(sub); p.setPen(QColor(GhosttyUnionTheme::kDimTextHex));
+        const qreal profY = inner.top() + titleH + 2.0;
+        if (profY + subH <= inner.bottom() + 0.5) {
             const QString prof = summarizeProfile(*entry.pane);
-            const QRectF profRect(inner.left(), inner.top() + 20.0, inner.width(), 16.0);
+            const QRectF profRect(inner.left(), profY, inner.width(), subH);
             p.drawText(profRect, Qt::AlignVCenter | Qt::AlignLeft,
                        subFm.elidedText(prof, Qt::ElideRight, static_cast<int>(profRect.width())));
         }
-        if (inner.height() >= 56.0 && !entry.pane->cwd.trimmed().isEmpty()) {
-            const QRectF cwdRect(inner.left(), inner.top() + 37.0, inner.width(), 16.0);
+        const qreal cwdY = profY + subH + 1.0;
+        if (cwdY + subH <= inner.bottom() + 0.5 && !entry.pane->cwd.trimmed().isEmpty()) {
+            const QRectF cwdRect(inner.left(), cwdY, inner.width(), subH);
             p.drawText(cwdRect, Qt::AlignVCenter | Qt::AlignLeft,
                        subFm.elidedText(entry.pane->cwd.trimmed(), Qt::ElideMiddle, static_cast<int>(cwdRect.width())));
         }
@@ -225,8 +224,9 @@ void WorkspaceLayoutCanvas::paintEvent(QPaintEvent *) {
         p.drawRoundedRect(m_hoverDropHit->previewRect.adjusted(1.5, 1.5, -1.5, -1.5), 6.0, 6.0);
         const QString &lbl = m_hoverDropHit->label;
         const int lw = fontMetrics().horizontalAdvance(lbl) + 18;
+        const qreal lh = std::max(22.0, static_cast<qreal>(fontMetrics().height() + 8));
         const QRectF pill(m_hoverDropHit->previewRect.center().x() - lw * 0.5,
-                          m_hoverDropHit->previewRect.center().y() - 12.0, lw, 24.0);
+                          m_hoverDropHit->previewRect.center().y() - lh * 0.5, lw, lh);
         p.setBrush(QColor(QStringLiteral("#1A1822")));
         p.setPen(QPen(gold, 1.2));
         p.drawRoundedRect(pill, 6.0, 6.0);
