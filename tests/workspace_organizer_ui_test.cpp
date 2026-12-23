@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QTabWidget>
@@ -191,16 +192,16 @@ private Q_SLOTS:
         const QString desyncLog = captureStderr([&]() { dlg.open(testCatalog(), p, {qs("h1")}); });
         QVERIFY(desyncLog.contains(qs("event_name=workspace.tab.hint_desync_repaired")));
 
-        // Badges, hints, fallback, startup marker
+        // Badges, hints, fallback, startup marker, and documentMode for QMacStyle
         dlg.open(testCatalog(), p, {qs(""), qs("worker-shell"), qs("")});
         auto *strip = byName<WorkspaceTabStrip>(&dlg, "workspaceTabStrip");
         auto *titleEdit = byName<QLineEdit>(&dlg, "workspaceTabTitleEdit");
-        QCOMPARE(strip->displayTitleAt(0), qs("API"));
-        QCOMPARE(strip->paneCountAt(0), 2);
-        QVERIFY(strip->isStartupActiveAt(0));
-        QCOMPARE(strip->displayTitleAt(1), qs("worker-shell"));
-        QCOMPARE(strip->displayTitleAt(2), qs("Tab 3"));
-        QCOMPARE(strip->paneCountAt(2), 3);
+        QVERIFY(strip->documentMode());
+        QCOMPARE(strip->displayTitleAt(0), qs("API")); QCOMPARE(strip->paneCountAt(0), 2); QVERIFY(strip->isStartupActiveAt(0));
+        QCOMPARE(strip->displayTitleAt(1), qs("worker-shell")); QCOMPARE(strip->displayTitleAt(2), qs("Tab 3")); QCOMPARE(strip->paneCountAt(2), 3);
+        QFont bigPx; bigPx.setPixelSize(18); strip->setFont(bigPx);
+        QVERIFY(strip->sizeHint().height() > 30);
+        strip->setFont(QApplication::font());
 
         // Rename refreshes strip live
         strip->setCurrentIndex(1);
@@ -254,31 +255,33 @@ private Q_SLOTS:
         WorkspaceRegistry reg(QDir(m_iso.rootPath()).filePath(qs("canvas-ws.json")));
         WorkspaceSetupDialog dlg(&reg);
         dlg.resize(900, 640);
+        // Scroll area, compact viewport fit, cross-OS basename, and macOS font render
+        auto *scroll = byName<QScrollArea>(&dlg, "workspaceSetupScrollArea");
+        QVERIFY(scroll && scroll->frameShape() == QFrame::NoFrame && scroll->focusPolicy() == Qt::NoFocus);
+        dlg.resize(640, 480); QCoreApplication::processEvents();
         WorkspacePreset p = makeTwoTabPreset(qs("pc"), qs("Canvas"));
         p.tabs[0].root.ratios = {0.5, 0.5};
-        p.tabs[0].root.children[1].pane.shellProgram = qs("/custom/sh");
-        p.tabs[0].root.children[1].pane.shellArgs = {qs("-l")};
+        p.tabs[0].root.children[1].pane.shellProgram = qs(R"(C:\Windows\System32\cmd.exe)");
+        p.tabs[0].root.children[1].pane.shellArgs = {qs("/K")};
         dlg.open(testCatalog(), p);
         auto *canvas = byName<WorkspaceLayoutCanvas>(&dlg, "workspaceLayoutCanvas");
         QVERIFY(canvas && canvas->layoutRectsForTesting().size() == 2);
-
-        // Stale selection path falls back safely
+        QFont macFont; macFont.setPointSizeF(14.0); canvas->setFont(macFont);
+        QVERIFY(!canvas->grab().toImage().isNull());
+        canvas->setFont(QApplication::font());
         const QString staleLog = captureStderr([&]() { canvas->setTabTree(p.tabs[0].root, {9, 9}); });
-        QVERIFY(staleLog.contains(qs("stale_selection_fallback")));
-        QVERIFY(findPaneAt(p.tabs[0].root, canvas->selectedPath()) != nullptr);
-        // Click pane 1 -> ad-hoc retained on label/cwd edits
+        QVERIFY(staleLog.contains(qs("stale_selection_fallback")) && findPaneAt(p.tabs[0].root, canvas->selectedPath()) != nullptr);
         const auto r1 = canvas->layoutRectsForTesting()[1].rect;
         QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, r1.center().toPoint());
-        auto *lblEd = byName<QLineEdit>(&dlg, "workspacePaneLabelEdit");
-        auto *cwdEd = byName<QLineEdit>(&dlg, "workspacePaneCwdEdit");
+        auto *profCombo = byName<QComboBox>(&dlg, "workspacePaneProfileCombo");
+        QVERIFY(profCombo && profCombo->currentText() == qs("Custom (cmd.exe)"));
+        auto *lblEd = byName<QLineEdit>(&dlg, "workspacePaneLabelEdit"); auto *cwdEd = byName<QLineEdit>(&dlg, "workspacePaneCwdEdit");
         lblEd->setText(qs("Runner")); Q_EMIT lblEd->textEdited(qs("Runner"));
         const QString workDir = QDir(m_iso.rootPath()).filePath(qs("work"));
         cwdEd->setText(workDir); Q_EMIT cwdEd->textEdited(workDir);
         const auto &edited = dlg.currentDraftForTesting().tabs[0].root.children[1].pane;
-        QCOMPARE(edited.label, qs("Runner"));
-        QCOMPARE(edited.cwd, workDir);
-        QCOMPARE(edited.shellProgram, qs("/custom/sh"));
-        QCOMPARE(edited.shellArgs, (QStringList{qs("-l")}));
+        QCOMPARE(edited.label, qs("Runner")); QCOMPARE(edited.cwd, workDir);
+        QCOMPARE(edited.shellProgram, qs(R"(C:\Windows\System32\cmd.exe)")); QCOMPARE(edited.shellArgs, (QStringList{qs("/K")}));
 
         // Preview label + CenterSwap drag
         const QPoint p0 = canvas->layoutRectsForTesting()[0].rect.center().toPoint();
@@ -335,42 +338,30 @@ private Q_SLOTS:
 
         // Parity: toolbar buttons vs focused canvas chords on valid 2-pane split
         const QList<std::pair<const char *, Qt::Key>> actions = {
-            {"workspaceSplitRightButton", Qt::Key_H},
-            {"workspaceSplitDownButton", Qt::Key_V},
-            {"workspaceFlipSplitButton", Qt::Key_F},
-            {"workspaceEqualizeButton", Qt::Key_E},
-            {"workspaceSetActivePaneButton", Qt::Key_Return},
-            {"workspaceRemovePaneButton", Qt::Key_Delete},
-        };
+            {"workspaceSplitRightButton", Qt::Key_H}, {"workspaceSplitDownButton", Qt::Key_V},
+            {"workspaceFlipSplitButton", Qt::Key_F}, {"workspaceEqualizeButton", Qt::Key_E},
+            {"workspaceSetActivePaneButton", Qt::Key_Return}, {"workspaceRemovePaneButton", Qt::Key_Delete}};
         const WorkspacePreset base = makeTwoTabPreset(qs("base"), qs("Base"));
         for (const auto &[btnName, key] : actions) {
             WorkspaceRegistry rA(QDir(m_iso.rootPath()).filePath(qs("a.json")));
             WorkspaceRegistry rB(QDir(m_iso.rootPath()).filePath(qs("b.json")));
             WorkspaceSetupDialog dA(&rA), dB(&rB);
-            dA.resize(900, 640); dB.resize(900, 640);
-            dA.open(testCatalog(), base); dB.open(testCatalog(), base);
+            dA.resize(900, 640); dB.resize(900, 640); dA.open(testCatalog(), base); dB.open(testCatalog(), base);
             QTest::mouseClick(byName<QPushButton>(&dA, btnName), Qt::LeftButton);
             auto *cB = byName<WorkspaceLayoutCanvas>(&dB, "workspaceLayoutCanvas");
-            cB->setFocus();
-            QTest::keyClick(cB, key);
+            cB->setFocus(); QTest::keyClick(cB, key);
             const auto &rtA = dA.currentDraftForTesting().tabs[0].root;
             const auto &rtB = dB.currentDraftForTesting().tabs[0].root;
-            QCOMPARE(rtA.paneCount(), rtB.paneCount());
-            QCOMPARE(rtA.orientation, rtB.orientation);
-            QCOMPARE(rtA.ratios, rtB.ratios);
-            QCOMPARE(activeLeafPath(rtA), activeLeafPath(rtB));
+            QCOMPARE(rtA.paneCount(), rtB.paneCount()); QCOMPARE(rtA.orientation, rtB.orientation);
+            QCOMPARE(rtA.ratios, rtB.ratios); QCOMPARE(activeLeafPath(rtA), activeLeafPath(rtB));
         }
 
         // Arrow / bracket pane cycling + Tab keeps standard dialog traversal
         dlg->open(testCatalog(), makeTwoTabPreset(qs("cyc"), qs("<b>Ops</b> & Logs")));
-        canvas->setFocus();
-        const TreePath initial = canvas->selectedPath();
-        QTest::keyClick(canvas, Qt::Key_BracketRight);
-        QVERIFY(canvas->selectedPath() != initial);
-        QTest::keyClick(canvas, Qt::Key_Left);
-        QCOMPARE(canvas->selectedPath(), initial);
-        QTest::keyClick(canvas, Qt::Key_Tab);
-        QVERIFY(!canvas->hasFocus());
+        canvas->setFocus(); const TreePath initial = canvas->selectedPath();
+        QTest::keyClick(canvas, Qt::Key_BracketRight); QVERIFY(canvas->selectedPath() != initial);
+        QTest::keyClick(canvas, Qt::Key_Left); QCOMPARE(canvas->selectedPath(), initial);
+        QTest::keyClick(canvas, Qt::Key_Tab); QVERIFY(!canvas->hasFocus());
 
         // Typing organizer letters in text input does not mutate tree
         const int before = dlg->currentDraftForTesting().tabs[0].root.paneCount();

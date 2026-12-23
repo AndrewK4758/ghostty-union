@@ -1,3 +1,4 @@
+#include <QFont>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -5,6 +6,7 @@
 #include <QtTest>
 
 #include "TestStderrCapture.h"
+#include "WorkspaceModalTheme.h"
 #include "WorkspaceModel.h"
 #include "WorkspaceRegistry.h"
 #include "WorkspaceStore.h"
@@ -315,6 +317,39 @@ private Q_SLOTS:
                 qAbs(memHuge->tabs[0].root.ratios[1] - 0.5) < kEps);
         QVERIFY(reg.reloadFromDisk());
         QVERIFY(qAbs(reg.presetById(QStringLiteral("huge"))->tabs[0].root.ratios[0] - 0.5) < kEps);
+    }
+
+    void testCrossOsBaseNameAndScaledFonts() {
+        QCOMPARE(extractCrossOsBaseName(QStringLiteral(R"(C:\Windows\System32\cmd.exe)")),
+                 QStringLiteral("cmd.exe"));
+        QCOMPARE(extractCrossOsBaseName(QStringLiteral(R"("C:\Program Files\PowerShell\7\pwsh.exe")")),
+                 QStringLiteral("pwsh.exe"));
+        QCOMPARE(extractCrossOsBaseName(QStringLiteral("/usr/local/bin/zsh")),
+                 QStringLiteral("zsh"));
+        QCOMPARE(extractCrossOsBaseName(QStringLiteral("/opt/bin/fish/")),
+                 QStringLiteral("fish"));
+        QCOMPARE(extractCrossOsBaseName(QStringLiteral("bash")),
+                 QStringLiteral("bash"));
+
+        QFont px;
+        px.setPixelSize(12);
+        const QFont scaledPx = makeScaledUiFont(px, 0.85, 7.5, 9, true);
+        QCOMPARE(scaledPx.pixelSize(), 10);
+        QVERIFY(scaledPx.pointSizeF() < 0.0);
+        QVERIFY(scaledPx.bold());
+        QCOMPARE(makeScaledUiFont(px, 0.2, 7.5, 9, false).pixelSize(), 9);
+
+        QFont macPt;
+        macPt.setPointSizeF(13.0);
+        const QFont scaledMac = makeScaledUiFont(macPt, 0.78, 7.0, 8, true);
+        QVERIFY(qAbs(scaledMac.pointSizeF() - (13.0 * 0.78)) < 1e-6);
+        QVERIFY(scaledMac.bold());
+
+        QFont winPt;
+        winPt.setPointSizeF(9.0);
+        const QFont scaledWin = makeScaledUiFont(winPt, 0.78, 7.0, 8, false);
+        QCOMPARE(scaledWin.pointSizeF(), 7.02);
+        QCOMPARE(makeScaledUiFont(winPt, 0.5, 7.5, 9, false).pointSizeF(), 7.5);
     }
 };
 

@@ -78,6 +78,15 @@ constexpr int kLiveShellTimeoutMs = 8000;
 #else
 constexpr int kLiveShellTimeoutMs = 5000;
 #endif
+#if defined(Q_OS_MACOS)
+constexpr Qt::KeyboardModifiers kPhysicalCtrlMod = Qt::MetaModifier;
+constexpr Qt::KeyboardModifiers kNewTabShortcutMods = Qt::ControlModifier;
+constexpr Qt::KeyboardModifiers kCloseTabShortcutMods = Qt::ControlModifier;
+#else
+constexpr Qt::KeyboardModifiers kPhysicalCtrlMod = Qt::ControlModifier;
+constexpr Qt::KeyboardModifiers kNewTabShortcutMods = Qt::ControlModifier | Qt::ShiftModifier;
+constexpr Qt::KeyboardModifiers kCloseTabShortcutMods = Qt::ControlModifier | Qt::ShiftModifier;
+#endif
 
 std::unique_ptr<GhosttyUnionTest::ShellTestIsolation> g_shellIsolation;
 
@@ -300,7 +309,8 @@ private Q_SLOTS:
             ghostty_key_encoder_set(enc, GHOSTTY_KEY_ENCODER_OPT_KITTY_FLAGS, &kittyFlags);
 
             QByteArray utf8Storage;
-            GhosttyUnionKeyMap::populateGhosttyKeyEvent(ev, &qev, action, utf8Storage);
+            GhosttyUnionKeyMap::populateGhosttyKeyEvent(
+                ev, &qev, action, utf8Storage, GhosttyUnionShell::TargetOs::Linux);
 
             uint8_t buf[128];
             size_t len = 0;
@@ -417,8 +427,12 @@ private Q_SLOTS:
         QCOMPARE(GhosttyUnionKeyMap::mapQtKey(Qt::Key_Pause, 0), GHOSTTY_KEY_PAUSE);
         QCOMPARE(GhosttyUnionKeyMap::mapQtKey(Qt::Key_Help, 0), GHOSTTY_KEY_HELP);
         QCOMPARE(GhosttyUnionKeyMap::mapQtKey(Qt::Key_AltGr, 0), GHOSTTY_KEY_ALT_RIGHT);
-        QCOMPARE(GhosttyUnionKeyMap::mapQtKey(Qt::Key_Super_L, 0), GHOSTTY_KEY_META_LEFT);
-        QCOMPARE(GhosttyUnionKeyMap::mapQtKey(Qt::Key_Super_R, 0), GHOSTTY_KEY_META_RIGHT);
+        QCOMPARE(GhosttyUnionKeyMap::mapQtKey(Qt::Key_Super_L, 0, Qt::NoModifier, 0,
+                                              GhosttyUnionShell::TargetOs::Linux),
+                 GHOSTTY_KEY_META_LEFT);
+        QCOMPARE(GhosttyUnionKeyMap::mapQtKey(Qt::Key_Super_R, 0, Qt::NoModifier, 0,
+                                              GhosttyUnionShell::TargetOs::Linux),
+                 GHOSTTY_KEY_META_RIGHT);
         QCOMPARE(GhosttyUnionKeyMap::mapQtKey(Qt::Key_MediaPlay, 0), GHOSTTY_KEY_MEDIA_PLAY_PAUSE);
         QCOMPARE(GhosttyUnionKeyMap::mapQtKey(Qt::Key_Copy, 0), GHOSTTY_KEY_COPY);
         QCOMPARE(GhosttyUnionKeyMap::mapQtKey(Qt::Key_Cut, 0), GHOSTTY_KEY_CUT);
@@ -1746,7 +1760,7 @@ private Q_SLOTS:
             QTest::keyClicks(t, QStringLiteral("exit"));
             QTest::keyClick(t, Qt::Key_Return);
 #else
-            QTest::keyClick(t, Qt::Key_D, Qt::ControlModifier);
+            QTest::keyClick(t, Qt::Key_D, kPhysicalCtrlMod);
 #endif
         };
 
@@ -1803,9 +1817,9 @@ private Q_SLOTS:
         QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(guardA.data()));
 
         // MRU tab focus restoration: open 3 tabs, visit Tab 0 -> Tab 2, close Tab 2 -> restores Tab 0
-        QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, kNewTabShortcutMods);
         QTRY_COMPARE_WITH_TIMEOUT(tabs->count(), 2, 3000);
-        QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, kNewTabShortcutMods);
         QTRY_COMPARE_WITH_TIMEOUT(tabs->count(), 3, 3000);
 
         tabs->setCurrentIndex(0);
@@ -2000,7 +2014,7 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(term0->hasFocus(), 2000);
 
         // Open a second tab
-        QTest::keyClick(term0, Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
+        QTest::keyClick(term0, Qt::Key_T, kNewTabShortcutMods);
         QTRY_COMPARE_WITH_TIMEOUT(tabs->count(), 2, 3000);
         auto *pane1 = qobject_cast<TerminalTabPane *>(tabs->widget(1));
         QVERIFY(pane1 != nullptr);
@@ -2025,7 +2039,7 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(cancelBtn->hasFocus(), 2000);
 
         // Window shortcuts must be blocked while modal is open
-        QTest::keyClick(cancelBtn, Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
+        QTest::keyClick(cancelBtn, Qt::Key_T, kNewTabShortcutMods);
         QApplication::processEvents();
         QCOMPARE(tabs->count(), 2);
         QVERIFY(modal->isVisible());
@@ -2075,7 +2089,7 @@ private Q_SLOTS:
         QCOMPARE(pane1->terminalCount(), 2);
         QTRY_VERIFY_WITH_TIMEOUT(pane1->activeTerminal() && pane1->activeTerminal()->hasFocus(), 2000);
 
-        QTest::keyClick(pane1->activeTerminal(), Qt::Key_W, Qt::ControlModifier | Qt::ShiftModifier);
+        QTest::keyClick(pane1->activeTerminal(), Qt::Key_W, kCloseTabShortcutMods);
         QTRY_COMPARE_WITH_TIMEOUT(pane1->terminalCount(), 1, 2000);
         QVERIFY(!modal->isVisible());
         QCOMPARE(tabs->count(), 2);
@@ -2178,7 +2192,7 @@ private Q_SLOTS:
             QVERIFY(modal && confirmBtn && pane0 && pane0->activeTerminal());
             QTRY_VERIFY_WITH_TIMEOUT(pane0->activeTerminal()->hasFocus(), 2000);
 
-            QTest::keyClick(pane0->activeTerminal(), Qt::Key_W, Qt::ControlModifier | Qt::ShiftModifier);
+            QTest::keyClick(pane0->activeTerminal(), Qt::Key_W, kCloseTabShortcutMods);
             QTRY_VERIFY_WITH_TIMEOUT(modal->isVisible(), 2000);
             QCOMPARE(confirmBtn->text(), QStringLiteral("Close Window"));
             QTest::mouseClick(confirmBtn, Qt::LeftButton);
@@ -2205,7 +2219,7 @@ private Q_SLOTS:
             QTRY_VERIFY_WITH_TIMEOUT(paneA->activeTerminal()->hasFocus(), 2000);
 
             // Auto-dismiss when pending tab itself empties while modal is open
-            QTest::keyClick(paneA->activeTerminal(), Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
+            QTest::keyClick(paneA->activeTerminal(), Qt::Key_T, kNewTabShortcutMods);
             QTRY_COMPARE_WITH_TIMEOUT(tabs->count(), 2, 3000);
             auto *paneD = qobject_cast<TerminalTabPane *>(tabs->widget(1));
             QVERIFY(paneD != nullptr);
@@ -2220,7 +2234,7 @@ private Q_SLOTS:
             QTRY_VERIFY_WITH_TIMEOUT(paneA->activeTerminal()->hasFocus(), 2000);
 
             // Open Tab 1 again, show close modal ("Close Tab"), then let Tab 0 exit -> dynamically switches to "Close Window"
-            QTest::keyClick(paneA->activeTerminal(), Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
+            QTest::keyClick(paneA->activeTerminal(), Qt::Key_T, kNewTabShortcutMods);
             QTRY_COMPARE_WITH_TIMEOUT(tabs->count(), 2, 3000);
             const QPointer<TerminalTabPane> paneB(qobject_cast<TerminalTabPane *>(tabs->widget(1)));
             QVERIFY(paneB);
@@ -2310,7 +2324,7 @@ private Q_SLOTS:
 
         // 3 tabs on 1000px window still have plenty of space -> all remain 200px
         for (int i = 0; i < 2; ++i) {
-            QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, kNewTabShortcutMods);
             QTRY_COMPARE_WITH_TIMEOUT(tabs->count(), i + 2, 3000);
         }
         tabs->setTabText(1, QStringLiteral("/"));
@@ -2323,7 +2337,7 @@ private Q_SLOTS:
 
         // Add 3 more tabs (total 6 -> 1200px > ~970px container): tabs shrink evenly to fit
         for (int i = 0; i < 3; ++i) {
-            QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, kNewTabShortcutMods);
             QTRY_COMPARE_WITH_TIMEOUT(tabs->count(), i + 4, 3000);
         }
         QApplication::processEvents();
@@ -2540,7 +2554,7 @@ private Q_SLOTS:
             "REMOTE_TUI_ALT_SCREEN"));
         QCOMPARE(pressAndRelease(Qt::Key_Up, Qt::NoModifier),
                  QByteArrayLiteral("\x1b[1;1:1A\x1b[1;1:3A"));
-        QCOMPARE(pressAndRelease(Qt::Key_L, Qt::ControlModifier, QStringLiteral("\x0c")),
+        QCOMPARE(pressAndRelease(Qt::Key_L, kPhysicalCtrlMod, QStringLiteral("\x0c")),
                  QByteArrayLiteral("\x1b[108;5u\x1b[108;5:3u"));
         QCOMPARE(pressAndRelease(Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r")),
                  QByteArrayLiteral("\x1b[13u\x1b[13;1:3u"));
@@ -2553,7 +2567,7 @@ private Q_SLOTS:
         QVERIFY(snapAfterReturn.contains(QLatin1String("PRIMARY_SCROLLBACK_MARKER")));
         QVERIFY(snapAfterReturn.contains(QLatin1String("LOCAL_PROMPT$")));
         QCOMPARE(pressAndRelease(Qt::Key_Up, Qt::NoModifier), QByteArrayLiteral("\x1b[A"));
-        QCOMPARE(pressAndRelease(Qt::Key_L, Qt::ControlModifier, QStringLiteral("\x0c")), QByteArrayLiteral("\x0c"));
+        QCOMPARE(pressAndRelease(Qt::Key_L, kPhysicalCtrlMod, QStringLiteral("\x0c")), QByteArrayLiteral("\x0c"));
         QCOMPARE(pressAndRelease(Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r")), QByteArrayLiteral("\r"));
 
         // Focus events must be disabled after sanitization
@@ -2580,14 +2594,14 @@ private Q_SLOTS:
         term.feedVtBytes(QByteArrayLiteral("\\\x1b]133;A\x07" "AFTER_ST_PROMPT$ \x1b]133;B\x07"));
         QVERIFY(term.plainTextSnapshot().contains(QLatin1String("AFTER_ST_PROMPT$")));
         QCOMPARE(pressAndRelease(Qt::Key_Up, Qt::NoModifier), QByteArrayLiteral("\x1b[A"));
-        QCOMPARE(pressAndRelease(Qt::Key_L, Qt::ControlModifier, QStringLiteral("\x0c")), QByteArrayLiteral("\x0c"));
+        QCOMPARE(pressAndRelease(Qt::Key_L, kPhysicalCtrlMod, QStringLiteral("\x0c")), QByteArrayLiteral("\x0c"));
 
         // 5. Manual Ctrl+Shift+K soft reset clears leaked modes + unfinished OSC without wiping primary scrollback
         term.feedVtBytes(QByteArrayLiteral("\x1b[?1049h\x1b[>15u\x1b[>4;2m\x1b[?1002h\x1b[?1006h\x1b[?1004h\x1b]2;unterminated"));
         QTest::keyClick(&term, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
         QVERIFY(term.plainTextSnapshot().contains(QLatin1String("PRIMARY_SCROLLBACK_MARKER")));
         QCOMPARE(pressAndRelease(Qt::Key_Up, Qt::NoModifier), QByteArrayLiteral("\x1b[A"));
-        QCOMPARE(pressAndRelease(Qt::Key_L, Qt::ControlModifier, QStringLiteral("\x0c")), QByteArrayLiteral("\x0c"));
+        QCOMPARE(pressAndRelease(Qt::Key_L, kPhysicalCtrlMod, QStringLiteral("\x0c")), QByteArrayLiteral("\x0c"));
         QCOMPARE(pressAndRelease(Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r")), QByteArrayLiteral("\r"));
         ptyBytes.clear();
         QTest::mouseClick(&term, Qt::LeftButton, Qt::NoModifier, QPoint(40, 40));
