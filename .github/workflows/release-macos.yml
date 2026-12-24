@@ -49,6 +49,82 @@ jobs:
             --version "$VER" \
             --verify-pins-only
 
+      - name: Build and run full CTest suite outside Homebrew sandbox
+        run: |
+          set -euo pipefail
+          source packaging/libghostty-vt.env
+
+          ARCH="$(uname -m)"
+          case "$ARCH" in
+            arm64)
+              ZIG_URL="$ZIG_AARCH64_MACOS_URL"
+              ZIG_SHA="$ZIG_AARCH64_MACOS_SHA256"
+              ;;
+            x86_64)
+              ZIG_URL="$ZIG_X86_64_MACOS_URL"
+              ZIG_SHA="$ZIG_X86_64_MACOS_SHA256"
+              ;;
+            *)
+              echo "Error: Unsupported macOS architecture: $ARCH" >&2
+              exit 1
+              ;;
+          esac
+
+          WORK="${RUNNER_TEMP}/gu-macos-ctest"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          trap 'rm -rf "$WORK"' EXIT
+
+          ZIG_TARBALL="${WORK}/zig-${ZIG_VERSION}-${ARCH}-macos.tar.xz"
+          ZIG_DIR="${WORK}/zig-toolchain"
+          VT_PREFIX="${WORK}/libghostty-vt-prefix"
+          GHOSTTY_SRC="${WORK}/ghostty"
+          TEST_BUILD="${WORK}/build"
+
+          curl -fsSL "$ZIG_URL" -o "$ZIG_TARBALL"
+          ACTUAL_ZIG_SHA="$(shasum -a 256 "$ZIG_TARBALL" | awk '{print $1}')"
+          if [[ "$ACTUAL_ZIG_SHA" != "$ZIG_SHA" ]]; then
+            echo "Error: Zig SHA-256 mismatch! Expected $ZIG_SHA, got $ACTUAL_ZIG_SHA" >&2
+            exit 1
+          fi
+          mkdir -p "$ZIG_DIR"
+          tar -xf "$ZIG_TARBALL" --strip-components=1 -C "$ZIG_DIR"
+          ZIG_BIN="${ZIG_DIR}/zig"
+          [[ -x "$ZIG_BIN" ]] || { echo "Error: Zig binary not found at $ZIG_BIN" >&2; exit 1; }
+
+          git init -q "$GHOSTTY_SRC"
+          git -C "$GHOSTTY_SRC" remote add origin https://github.com/ghostty-org/ghostty.git
+          git -C "$GHOSTTY_SRC" fetch --depth 1 origin "$GHOSTTY_COMMIT_SHA"
+          git -C "$GHOSTTY_SRC" checkout -q --detach FETCH_HEAD
+          ACTUAL_COMMIT="$(git -C "$GHOSTTY_SRC" rev-parse HEAD)"
+          if [[ "$ACTUAL_COMMIT" != "$GHOSTTY_COMMIT_SHA" ]]; then
+            echo "Error: ghostty commit mismatch! Expected $GHOSTTY_COMMIT_SHA, got $ACTUAL_COMMIT" >&2
+            exit 1
+          fi
+
+          (
+            cd "$GHOSTTY_SRC"
+            "$ZIG_BIN" build \
+              -Demit-lib-vt \
+              -Doptimize=ReleaseFast \
+              -Dcpu=baseline \
+              -Dsimd=false \
+              -Dlib-version-string="$LIBGHOSTTY_VT_VERSION" \
+              --prefix "$VT_PREFIX"
+          )
+
+          QT_PREFIX="$(brew --prefix qt)"
+          cmake -S "$PWD" -B "$TEST_BUILD" \
+            -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${QT_PREFIX};${VT_PREFIX}" \
+            -DCMAKE_BUILD_RPATH="${VT_PREFIX}/lib;${QT_PREFIX}/lib" \
+            -DQt6_DIR="${QT_PREFIX}/lib/cmake/Qt6" \
+            -DGHOSTTY_UNION_PACKAGED=ON \
+            -DGHOSTTY_UNION_PACKAGE_MANAGER=homebrew
+          cmake --build "$TEST_BUILD" -j"$(sysctl -n hw.ncpu)"
+          ctest --test-dir "$TEST_BUILD" --timeout 120 --output-on-failure --test-output-size-failed 1048576
+
       - name: Build, verify, and rename Homebrew bottle
         env:
           VER: ${{ steps.meta.outputs.version }}

@@ -8,6 +8,9 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#ifdef Q_OS_WIN
+#include <QThread>
+#endif
 #include <QtTest/QtTest>
 
 using namespace GhosttyUnionConfig;
@@ -41,22 +44,43 @@ private:
 
 bool writeFileBytes(const QString &path, const QByteArray &data) {
     QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    bool opened = f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+#ifdef Q_OS_WIN
+    for (int attempt = 1; !opened && attempt <= 5; ++attempt) {
+        QThread::msleep(static_cast<unsigned long>(10 * attempt));
+        opened = f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    }
+#endif
+    if (!opened) {
         return false;
     }
     return f.write(data) == data.size() && f.flush();
 }
 
 bool atomicWriteFile(const QString &path, const QByteArray &data) {
-    QSaveFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        return false;
+#ifdef Q_OS_WIN
+    constexpr int kMaxAttempts = 8;
+#else
+    constexpr int kMaxAttempts = 1;
+#endif
+    for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
+        QSaveFile f(path);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            if (f.write(data) != data.size()) {
+                f.cancelWriting();
+                return false;
+            }
+            if (f.commit()) {
+                return true;
+            }
+        }
+#ifdef Q_OS_WIN
+        if (attempt < kMaxAttempts) {
+            QThread::msleep(static_cast<unsigned long>(15 * attempt));
+        }
+#endif
     }
-    if (f.write(data) != data.size()) {
-        f.cancelWriting();
-        return false;
-    }
-    return f.commit();
+    return false;
 }
 
 bool hasDiag(const QList<ConfigDiagnostic> &diags, const QString &code, DiagnosticSeverity sev) {
@@ -329,18 +353,19 @@ private Q_SLOTS:
 
         // 2. Rewriting identical bytes is suppressed by SHA-256 content-hash dedup.
         QVERIFY(atomicWriteFile(path, updatedBytes));
-        QTest::qWait(400);
+        QTest::qWait(1500);
         QCOMPARE(spy.count(), 1);
         QCOMPARE(watcher.reloadEpoch(), uint64_t{1});
 
         // 3. Manual reload cancels armed debounce timer and prevents stale auto-reload.
         const QByteArray manualBytes = "[config]\nauto_reload = true\n[font]\nsize = 15.0\n";
         QVERIFY(atomicWriteFile(path, manualBytes));
-        QTest::qWait(50);
+        QCoreApplication::processEvents();
+        QCOMPARE(spy.count(), 1);
         const ConfigLoadResult manualRes = loadAppConfig(cli, reloadRes.config, TargetOs::Linux, {}, {});
         const uint64_t epoch2 = watcher.notifyManualReload(manualRes.contentSha256, manualRes.config);
         QCOMPARE(epoch2, uint64_t{2});
-        QTest::qWait(400);
+        QTest::qWait(1000);
         QCOMPARE(spy.count(), 1);
 
         // 4. Toggle-off stops watching so subsequent edits emit zero auto-reloads.

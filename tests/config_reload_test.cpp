@@ -20,6 +20,9 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#ifdef Q_OS_WIN
+#include <QThread>
+#endif
 #include <QtTest/QtTest>
 #include <cmath>
 #include <ghostty/vt.h>
@@ -49,14 +52,40 @@ private:
 
 bool writeFileBytes(const QString &path, const QByteArray &data) {
     QFile f(path);
-    return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(data) == data.size() && f.flush();
+    bool opened = f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+#ifdef Q_OS_WIN
+    for (int attempt = 1; !opened && attempt <= 5; ++attempt) {
+        QThread::msleep(static_cast<unsigned long>(10 * attempt));
+        opened = f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    }
+#endif
+    return opened && f.write(data) == data.size() && f.flush();
 }
 
 bool atomicWriteFile(const QString &path, const QByteArray &data) {
-    QSaveFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
-    if (f.write(data) != data.size()) { f.cancelWriting(); return false; }
-    return f.commit();
+#ifdef Q_OS_WIN
+    constexpr int kMaxAttempts = 8;
+#else
+    constexpr int kMaxAttempts = 1;
+#endif
+    for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
+        QSaveFile f(path);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            if (f.write(data) != data.size()) {
+                f.cancelWriting();
+                return false;
+            }
+            if (f.commit()) {
+                return true;
+            }
+        }
+#ifdef Q_OS_WIN
+        if (attempt < kMaxAttempts) {
+            QThread::msleep(static_cast<unsigned long>(15 * attempt));
+        }
+#endif
+    }
+    return false;
 }
 
 bool hasDiag(const QList<ConfigDiagnostic> &diags, const QString &code, DiagnosticSeverity sev) {
@@ -145,7 +174,7 @@ private Q_SLOTS:
         // 1. Without CLI --theme, NewWindow does not pin a CLI theme override on the spawned window.
         {
             CliConfigOverrides cli; cli.configPath = cfgPath;
-            const ConfigLoadResult loaded = loadAppConfig(cli, nullptr, TargetOs::Linux, {}, {});
+            const ConfigLoadResult loaded = loadAppConfig(cli, nullptr, GhosttyUnionShell::currentTargetOs(), {}, {});
             QVERIFY(!loaded.fatalError);
             MainWindow win1(m_tempDir.path(), nullptr, std::nullopt, makeTestProfile(),
                             loaded.config, cli, loaded.diagnostics);
@@ -186,7 +215,7 @@ private Q_SLOTS:
         {
             QVERIFY(writeFileBytes(cfgPath, solarToml));
             CliConfigOverrides cliPinned; cliPinned.configPath = cfgPath; cliPinned.themeOverride = ThemeId::Ollie;
-            const ConfigLoadResult pinned = loadAppConfig(cliPinned, nullptr, TargetOs::Linux, {}, {});
+            const ConfigLoadResult pinned = loadAppConfig(cliPinned, nullptr, GhosttyUnionShell::currentTargetOs(), {}, {});
             QVERIFY(!pinned.fatalError);
             MainWindow cliWin1(m_tempDir.path(), nullptr, cliPinned.themeOverride, makeTestProfile(),
                                pinned.config, cliPinned, pinned.diagnostics);
@@ -288,7 +317,7 @@ private Q_SLOTS:
         manWin.show();
         QVERIFY(QTest::qWaitForWindowExposed(&manWin));
         QVERIFY(writeFileBytes(manPath, QByteArray(kMaxConfigFileBytes + 64, '#')));
-        QTest::qWait(50);
+        QCoreApplication::processEvents();
         manWin.reloadConfig();
         QVERIFY(manWin.configBanner()->isVisible());
         QCOMPARE(manWin.configBanner()->highestSeverity(), DiagnosticSeverity::Error);
