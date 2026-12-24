@@ -382,3 +382,5 @@ if(UNIX AND NOT GHOSTTY_UNION_BUILD_RELAY STREQUAL "OFF")
         message(STATUS "Ghostty Union: libsodium not found; skipping optional relay target")
     endif()
 endif()
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionProto.cmake")
