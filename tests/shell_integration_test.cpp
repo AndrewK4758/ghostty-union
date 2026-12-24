@@ -108,7 +108,7 @@ void ShellIntegrationTest::testLiveZshPromptOneHandoffSecretFilterAndOptOut() {
         "_ghostty_deferred_init() { preexec_functions+=(_ghostty_preexec); precmd_functions=(${precmd_functions:#_ghostty_deferred_init}); builtin unfunction _ghostty_deferred_init; }; "
         "precmd_functions=(_ghostty_union_osc133_precmd _ghostty_deferred_init); "
         "snap=(\"${precmd_functions[@]}\"); for fn in \"${snap[@]}\"; do \"$fn\"; done; "
-        "for fn in \"${preexec_functions[@]}\"; do \"$fn\" \"git commit -m 'a;b=c 100% café'\"; done; "
+        "for fn in \"${preexec_functions[@]}\"; do \"$fn\" $'git commit -m \\'a;b=c 100% caf\\xc3\\xa9\\''; done; "
         "print -r -- \"|STATE=$_ghostty_state|PS1=$PS1|HASOLD=${preexec_functions[(Ie)_ghostty_preexec]}|\""
     ));
     QVERIFY(!coordOut.contains("OLD_PREEXEC") && coordOut.count("\x1b]133;C") == 1);

@@ -317,7 +317,7 @@ private Q_SLOTS:
         manWin.show();
         QVERIFY(QTest::qWaitForWindowExposed(&manWin));
         QVERIFY(writeFileBytes(manPath, QByteArray(kMaxConfigFileBytes + 64, '#')));
-        QTest::qWait(50);
+        QCoreApplication::processEvents();
         manWin.reloadConfig();
         QVERIFY(manWin.configBanner()->isVisible());
         QCOMPARE(manWin.configBanner()->highestSeverity(), DiagnosticSeverity::Error);
