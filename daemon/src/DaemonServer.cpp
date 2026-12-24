@@ -1,0 +1,364 @@
+#include "ghostty_union_daemon/DaemonServer.h"
+
+#include <unordered_map>
+#include <vector>
+
+#ifndef _WIN32
+#include <cerrno>
+#include <poll.h>
+#endif
+
+namespace ghostty_union::daemon {
+
+DaemonServer::DaemonServer(DaemonServerOptions opts)
+    : opts_(std::move(opts)),
+      logger_(opts_.log_sink),
+      sessions_(&logger_, opts_.pty_factory, opts_.ring_capacity_bytes),
+      ipc_(&logger_) {}
+
+DaemonServer::~DaemonServer() { stop(); }
+
+proto::Result<void> DaemonServer::start() {
+    if (auto init = proto::ensureCryptoInit(); !init) return init.error();
+
+    auto sock_path = resolveSocketPath(opts_.paths.socket_path);
+    if (!sock_path) return sock_path.error();
+    auto pd_path = resolvePairedDevicesPath(opts_.paths.paired_devices_path);
+    if (!pd_path) return pd_path.error();
+    auto re_path = resolveRelayEnvPath(opts_.paths.relay_env_path);
+    if (!re_path) return re_path.error();
+    auto hk_path = resolveHostKeyPath(opts_.paths.host_key_path);
+    if (!hk_path) return hk_path.error();
+
+    paired_devices_path_ = std::move(pd_path.value());
+    relay_env_path_ = std::move(re_path.value());
+    host_key_path_ = std::move(hk_path.value());
+
+    auto kp = loadOrCreateHostIdentityKey(host_key_path_);
+    if (!kp) {
+        logger_.emitStoreFailure("host_identity_key_load_failed");
+        return kp.error();
+    }
+
+    RelayBridgeConfig rcfg;
+    rcfg.host_keypair = std::move(kp.value());
+    rcfg.idle_timeout_minutes = opts_.idle_timeout_minutes;
+    rcfg.allow_loopback_ws = opts_.allow_loopback_ws;
+
+    relay_ = std::make_unique<RelayBridge>(std::move(rcfg), &logger_,
+                                           opts_.ws_factory, opts_.clock_fn);
+    relay_->setRemoteFrameCallback(
+        [this](const std::string &device_id, const proto::FrameVariant &frame) {
+            handleRemoteFrame(device_id, frame);
+        });
+    relay_->setCommitPairedCallback([this](const proto::LocalPairControlFrame &commit) {
+        ipc_.broadcastFrame(commit);
+    });
+    relay_->setHandoffStoppedCallback([this](std::string_view dev_id) {
+        for (const auto &u : sessions_.releaseMobileLeases(dev_id)) {
+            ipc_.broadcastFrame(u);
+            if (relay_) relay_->broadcastFrame(u);
+        }
+    });
+
+    reloadRelayEnvFromDisk();
+    reloadPairedDevicesFromDisk();
+
+    ipc_.setFrameCallback([this](uint64_t cid, const proto::FrameVariant &f) {
+        handleLocalFrame(cid, f);
+    });
+    if (auto lr = ipc_.listen(sock_path.value()); !lr) return lr.error();
+
+    started_ = true;
+    logger_.emitInfo("daemon.started", "listening");
+    return {};
+}
+
+void DaemonServer::stop() noexcept {
+    if (!started_) return;
+    started_ = false;
+    if (relay_) {
+        relay_->cancelPairing();
+        relay_->stopHandoff();
+    }
+    ipc_.close();
+    logger_.emitInfo("daemon.stopped", "shutdown");
+}
+
+void DaemonServer::reloadPairedDevicesFromDisk() {
+    if (!relay_ || paired_devices_path_.empty()) return;
+    auto loaded = loadPairedDevicesReadOnly(paired_devices_path_, opts_.allow_loopback_ws);
+    if (!loaded) {
+        logger_.emitStoreFailure("paired_devices_reload_rejected");
+        return;
+    }
+    relay_->reloadPairedDevices(std::move(loaded.value()));
+}
+
+void DaemonServer::reloadRelayEnvFromDisk() {
+    if (!relay_ || relay_env_path_.empty()) return;
+    auto env_res = loadRelayEnvReadOnly(relay_env_path_, opts_.allow_loopback_ws);
+    if (!env_res) {
+        logger_.emitStoreFailure("relay_env_reload_rejected");
+        return;
+    }
+    if (env_res.value().has_value()) {
+        relay_->setRelayEnv(std::move(*env_res.value()));
+    }
+}
+
+void DaemonServer::applyActionResult(uint64_t local_client_id,
+                                     const std::string &remote_device_id,
+                                     const SessionActionResult &res) {
+    for (const auto &f : res.direct_replies) {
+        if (local_client_id != 0) {
+            (void)ipc_.sendFrame(local_client_id, f);
+        } else if (!remote_device_id.empty() && relay_) {
+            (void)relay_->sendFrameToDevice(remote_device_id, f);
+        }
+    }
+    for (const auto &f : res.broadcast_frames) {
+        ipc_.broadcastFrame(f);
+        if (relay_) relay_->broadcastFrame(f);
+    }
+}
+
+void DaemonServer::handlePairControl(uint64_t client_id,
+                                     const proto::LocalPairControlFrame &req) {
+    if (!relay_) {
+        ipc_.sendFrame(client_id, proto::ErrorFrame{proto::ErrorCode::InvalidState,
+                                                    "relay_bridge_unavailable"});
+        return;
+    }
+    switch (req.op) {
+        case proto::PairControlOp::StartPair: {
+            reloadRelayEnvFromDisk();
+            auto rep = relay_->startPairing(req);
+            if (!rep) {
+                ipc_.sendFrame(client_id, proto::ErrorFrame{rep.code(), rep.error().message});
+            } else {
+                ipc_.sendFrame(client_id, rep.value());
+                proto::secureZero(rep.value().room_secret_b64url.data(),
+                                  rep.value().room_secret_b64url.size());
+            }
+            break;
+        }
+        case proto::PairControlOp::CancelPair:
+            relay_->cancelPairing();
+            break;
+        case proto::PairControlOp::RevokeDevice: {
+            relay_->revokeDevice(req.device_id);
+            const auto lease_updates = sessions_.revokeDevice(req.device_id);
+            for (const auto &u : lease_updates) {
+                ipc_.broadcastFrame(u);
+                relay_->broadcastFrame(u);
+            }
+            break;
+        }
+        case proto::PairControlOp::ReloadDevices:
+            reloadRelayEnvFromDisk();
+            reloadPairedDevicesFromDisk();
+            break;
+        case proto::PairControlOp::StartHandoff: {
+            reloadRelayEnvFromDisk();
+            reloadPairedDevicesFromDisk();
+            if (auto r = relay_->startHandoff(req.device_id); !r) {
+                ipc_.sendFrame(client_id, proto::ErrorFrame{r.code(), r.error().message});
+            }
+            break;
+        }
+        case proto::PairControlOp::StopHandoff:
+            relay_->stopHandoff(req.device_id);
+            break;
+        case proto::PairControlOp::CommitPairedDevice:
+            // CommitPairedDevice is daemon -> desktop only; ignore unsolicited inbound.
+            break;
+    }
+}
+
+void DaemonServer::handleLocalFrame(uint64_t client_id, const proto::FrameVariant &frame) {
+    if (const auto *sp = std::get_if<proto::LocalSpawnPaneFrame>(&frame)) {
+        auto r = sessions_.spawnPane(*sp);
+        if (!r) {
+            ipc_.sendFrame(client_id, proto::ErrorFrame{r.code(), r.error().message});
+            return;
+        }
+        ipc_.subscribeClientToPane(client_id, sp->pane_id, true);
+        applyActionResult(client_id, {}, r.value());
+        return;
+    }
+    if (const auto *att = std::get_if<proto::PaneAttachFrame>(&frame)) {
+        const bool allow_zlib = (att->supported_codecs & proto::kCodecBitZlib) != 0;
+        ipc_.subscribeClientToPane(client_id, att->pane_id, allow_zlib);
+        applyActionResult(client_id, {},
+                          sessions_.handlePaneAttach(*att, kReservedDesktopDeviceId));
+        return;
+    }
+    if (const auto *in = std::get_if<proto::PaneInputFrame>(&frame)) {
+        applyActionResult(client_id, {},
+                          sessions_.handlePaneInput(*in, proto::LeaseHolder::Desktop,
+                                                    kReservedDesktopDeviceId));
+        return;
+    }
+    if (const auto *acq = std::get_if<proto::LeaseAcquireFrame>(&frame)) {
+        applyActionResult(client_id, {},
+                          sessions_.handleLeaseAcquire(*acq, proto::LeaseHolder::Desktop,
+                                                       kReservedDesktopDeviceId));
+        return;
+    }
+    if (const auto *rel = std::get_if<proto::LeaseReleaseFrame>(&frame)) {
+        applyActionResult(client_id, {},
+                          sessions_.handleLeaseRelease(*rel, proto::LeaseHolder::Desktop,
+                                                       kReservedDesktopDeviceId));
+        return;
+    }
+    if (const auto *det = std::get_if<proto::LocalDetachPaneFrame>(&frame)) {
+        ipc_.unsubscribeClientFromPane(client_id, det->pane_id);
+        applyActionResult(client_id, {}, sessions_.detachLocalPane(det->pane_id));
+        return;
+    }
+    if (const auto *term = std::get_if<proto::LocalTerminatePaneFrame>(&frame)) {
+        ipc_.unsubscribeClientFromPane(client_id, term->pane_id);
+        applyActionResult(client_id, {}, sessions_.terminatePane(*term));
+        return;
+    }
+    if (const auto *ws = std::get_if<proto::WorkspaceStateFrame>(&frame)) {
+        const auto canonical = sessions_.reorderFromLocalWorkspaceState(*ws);
+        ipc_.broadcastFrame(canonical);
+        if (relay_) relay_->broadcastFrame(canonical);
+        return;
+    }
+    if (const auto *cfg = std::get_if<proto::LocalConfigUpdateFrame>(&frame)) {
+        if (relay_) {
+            if (auto r = relay_->updateConfig(cfg->relay_url, cfg->idle_timeout_minutes); !r) {
+                ipc_.sendFrame(client_id, proto::ErrorFrame{r.code(), r.error().message});
+            }
+        }
+        return;
+    }
+    if (const auto *pc = std::get_if<proto::LocalPairControlFrame>(&frame)) {
+        handlePairControl(client_id, *pc);
+        return;
+    }
+    if (const auto *ping = std::get_if<proto::PingFrame>(&frame)) {
+        ipc_.sendFrame(client_id, proto::PongFrame{ping->nonce});
+        return;
+    }
+}
+
+void DaemonServer::handleRemoteFrame(const std::string &device_id,
+                                     const proto::FrameVariant &frame) {
+    if (const auto *att = std::get_if<proto::PaneAttachFrame>(&frame)) {
+        const bool allow_zlib = (att->supported_codecs & proto::kCodecBitZlib) != 0;
+        if (relay_) relay_->subscribeDeviceToPane(device_id, att->pane_id, allow_zlib);
+        applyActionResult(0, device_id, sessions_.handlePaneAttach(*att, device_id));
+        return;
+    }
+    if (const auto *in = std::get_if<proto::PaneInputFrame>(&frame)) {
+        applyActionResult(0, device_id,
+                          sessions_.handlePaneInput(*in, proto::LeaseHolder::Mobile, device_id));
+        return;
+    }
+    if (const auto *acq = std::get_if<proto::LeaseAcquireFrame>(&frame)) {
+        applyActionResult(0, device_id,
+                          sessions_.handleLeaseAcquire(*acq, proto::LeaseHolder::Mobile, device_id));
+        return;
+    }
+    if (const auto *rel = std::get_if<proto::LeaseReleaseFrame>(&frame)) {
+        applyActionResult(0, device_id,
+                          sessions_.handleLeaseRelease(*rel, proto::LeaseHolder::Mobile, device_id));
+        return;
+    }
+    if (relay_) {
+        (void)relay_->sendFrameToDevice(
+            device_id, proto::ErrorFrame{proto::ErrorCode::AuthRejected,
+                                         "frame_not_allowed_from_remote"});
+    }
+}
+
+void DaemonServer::fanOutPtyOutputs() {
+    const auto outputs = sessions_.pollAllPtys();
+    for (const auto &ev : outputs) {
+        if (ev.raw_bytes.empty()) continue;
+        const auto local_subs = ipc_.subscribersForPane(ev.pane_id);
+        for (const uint64_t cid : local_subs) {
+            const auto delta = DaemonSessionStore::makeDeltaFrame(
+                ev.pane_id, ev.seq, ev.raw_bytes, ipc_.clientSupportsZlib(cid));
+            (void)ipc_.sendFrame(cid, delta);
+        }
+        if (relay_) {
+            const auto remote_subs = relay_->subscribersForPane(ev.pane_id);
+            for (const auto &did : remote_subs) {
+                const auto delta = DaemonSessionStore::makeDeltaFrame(
+                    ev.pane_id, ev.seq, ev.raw_bytes, relay_->deviceSupportsZlib(did));
+                (void)relay_->sendFrameToDevice(did, delta);
+            }
+        }
+    }
+    const auto meta_updates = sessions_.pollExitedAndMeta();
+    for (const auto &m : meta_updates) {
+        ipc_.broadcastFrame(m);
+        if (m.exited) {
+            const auto ws = sessions_.buildWorkspaceState();
+            ipc_.broadcastFrame(ws);
+            if (relay_) relay_->broadcastFrame(ws);
+        }
+    }
+}
+
+void DaemonServer::runOnce(int poll_timeout_ms) {
+#ifndef _WIN32
+    std::vector<struct pollfd> pfds;
+    auto ipc_entries = ipc_.pollEntries();
+    auto pty_entries = sessions_.activePtyPollEntries();
+    std::vector<RelayPollEntry> relay_entries;
+    if (relay_) relay_entries = relay_->pollEntries();
+
+    pfds.reserve(ipc_entries.size() + pty_entries.size() + relay_entries.size());
+    for (const auto &e : ipc_entries) {
+        short ev = POLLIN;
+        if (e.want_write) ev = static_cast<short>(ev | POLLOUT);
+        pfds.push_back({e.fd, ev, 0});
+    }
+    for (const auto &e : pty_entries) {
+        short ev = POLLIN;
+        if (e.want_write) ev = static_cast<short>(ev | POLLOUT);
+        pfds.push_back({e.fd, ev, 0});
+    }
+    for (const auto &e : relay_entries) {
+        short ev = 0;
+        if (e.want_read) ev = static_cast<short>(ev | POLLIN);
+        if (e.want_write) ev = static_cast<short>(ev | POLLOUT);
+        if (ev != 0) pfds.push_back({e.fd, ev, 0});
+    }
+
+    if (!pfds.empty()) {
+        int rc = 0;
+        do {
+            rc = ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), poll_timeout_ms);
+        } while (rc < 0 && errno == EINTR);
+        if (rc > 0) {
+            std::unordered_map<int, short> rev;
+            rev.reserve(pfds.size());
+            for (const auto &p : pfds) {
+                if (p.revents != 0) rev[p.fd] = p.revents;
+            }
+            ipc_.serviceReadyFds(rev);
+        }
+    }
+#else
+    (void)poll_timeout_ms;
+#endif
+    sessions_.flushAllPtyWrites();
+    fanOutPtyOutputs();
+    if (relay_) relay_->tick();
+}
+
+void DaemonServer::run(std::atomic<bool> &stop_flag) {
+    while (!stop_flag.load(std::memory_order_relaxed)) {
+        runOnce(50);
+    }
+    stop();
+}
+
+} // namespace ghostty_union::daemon

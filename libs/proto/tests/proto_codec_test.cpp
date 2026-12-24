@@ -57,6 +57,8 @@ void testAllWireAndLocalFramesRoundTrip() {
         LocalPairControlFrame{PairControlOp::CommitPairedDevice, "dev-1",
                               "Pixel", "wss://relay.example.com/v1/relay",
                               "pub_b64", "sec_b64"},
+        LocalPairControlFrame{PairControlOp::StartHandoff, "dev-1", "", "", "", ""},
+        LocalPairControlFrame{PairControlOp::StopHandoff, "", "", "", "", ""},
         LocalDetachPaneFrame{kUuidA},
         LocalTerminatePaneFrame{kUuidA, 9},
     };
