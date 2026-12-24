@@ -187,7 +187,7 @@ Result<FrameVariant> decodeLocalPayload(FrameType type,
         case FrameType::LocalPairControl: {
             LocalPairControlFrame f;
             auto op = r.readU8(); if (!op) return op.error();
-            if (op.value() > static_cast<uint8_t>(PairControlOp::ReloadDevices)) {
+            if (op.value() > static_cast<uint8_t>(PairControlOp::StopHandoff)) {
                 return Result<FrameVariant>(ErrorCode::MalformedFrame,
                                             "invalid pair control op");
             }

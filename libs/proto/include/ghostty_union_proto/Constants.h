@@ -66,6 +66,8 @@ enum class PairControlOp : uint8_t {
     CommitPairedDevice = 2,
     RevokeDevice = 3,
     ReloadDevices = 4,
+    StartHandoff = 5,
+    StopHandoff = 6,
 };
 
 inline constexpr uint32_t kCodecBitRaw = 1u << 0;

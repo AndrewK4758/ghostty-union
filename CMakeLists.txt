@@ -384,3 +384,4 @@ if(UNIX AND NOT GHOSTTY_UNION_BUILD_RELAY STREQUAL "OFF")
 endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionProto.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionDaemon.cmake")
