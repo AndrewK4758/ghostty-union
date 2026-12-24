@@ -23,25 +23,45 @@ void DaemonBackedSession::wireIpcSignals() {
     if (!m_ipc) return;
     connect(m_ipc, &DaemonIpcClient::paneDeltaReceived, this,
             [this](const QString &pid, uint64_t seq, const QByteArray &bytes) {
-                if (pid != m_paneId || bytes.isEmpty()) return;
-                if (seq > m_lastSeenSeq) m_lastSeenSeq = seq;
+                if (pid != m_paneId || bytes.isEmpty() || seq <= m_lastSeenSeq) return;
+                m_lastSeenSeq = seq;
                 Q_EMIT outputReceived(bytes);
             });
     connect(m_ipc, &DaemonIpcClient::paneSnapshotReady, this,
             [this](const QString &pid, uint64_t snapSeq, uint8_t format, const QByteArray &bytes) {
-                if (pid != m_paneId) return;
-                if (snapSeq > m_lastSeenSeq) m_lastSeenSeq = snapSeq;
+                if (pid != m_paneId || snapSeq < m_lastSeenSeq) return;
+                m_lastSeenSeq = snapSeq;
                 Q_EMIT snapshotReceived(format, bytes);
             });
     connect(m_ipc, &DaemonIpcClient::paneLeaseStateReceived, this,
             [this](const QString &pid, uint64_t epoch, uint8_t holder,
                    const QString &devId, uint16_t cols, uint16_t rows) {
                 if (pid != m_paneId) return;
+                if (holder != static_cast<uint8_t>(ghostty_union::proto::LeaseHolder::None)) {
+                    m_startingSpawn = false;
+                }
                 m_leaseEpoch = epoch;
                 m_mobileLeased = (holder == static_cast<uint8_t>(ghostty_union::proto::LeaseHolder::Mobile));
                 m_holderDeviceId = m_mobileLeased ? devId : QString();
                 m_leasedDims = (cols > 0 && rows > 0) ? QSize(cols, rows) : QSize();
                 Q_EMIT leaseStateChanged(m_mobileLeased, epoch, cols, rows, m_holderDeviceId);
+                if (m_acquireIfFreeOnReattach &&
+                    holder == static_cast<uint8_t>(ghostty_union::proto::LeaseHolder::None)) {
+                    m_acquireIfFreeOnReattach = false;
+                    requestAcquireLease(m_reattachCols, m_reattachRows, false);
+                } else if (m_acquireIfFreeOnReattach) {
+                    m_acquireIfFreeOnReattach = false;
+                }
+            });
+    connect(m_ipc, &DaemonIpcClient::errorReceived, this,
+            [this](uint16_t code, const QString &reason) {
+                if (m_startingSpawn &&
+                    code == static_cast<uint16_t>(ghostty_union::proto::ErrorCode::InvalidState) &&
+                    reason.contains(QLatin1String("duplicate pane_id"))) {
+                    m_startingSpawn = false;
+                    m_acquireIfFreeOnReattach = true;
+                    (void)attachExisting(m_paneId, false);
+                }
             });
     connect(m_ipc, &DaemonIpcClient::paneMetaReceived, this,
             [this](const QString &pid, const QString &cwd, bool echoOff,
@@ -106,12 +126,16 @@ bool DaemonBackedSession::start(const ShellLaunchPlan &plan,
     req.history_path = historyPath.toStdString();
     req.cols = cols;
     req.rows = rows;
+    m_reattachCols = cols;
+    m_reattachRows = rows;
+    m_startingSpawn = true;
+    m_acquireIfFreeOnReattach = false;
     if (!m_ipc->sendSpawnPane(req)) {
+        m_startingSpawn = false;
         handleDisconnect();
         return false;
     }
     m_started = true;
-    requestAcquireLease(cols, rows, true);
     return true;
 }
 

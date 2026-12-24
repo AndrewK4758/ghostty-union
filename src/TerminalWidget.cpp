@@ -1614,6 +1614,8 @@ void TerminalWidget::bindTerminalCallbacksAndOptions() {
 
     constexpr size_t maxKittyApcBytes = 128ULL * 1024ULL * 1024ULL;
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY, &maxKittyApcBytes);
+    constexpr size_t maxContinuationBytes = 1024ULL * 1024ULL;
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &maxContinuationBytes);
 
     GhosttyUnionVtConfig::applyVtOptions(
         m_terminal, m_config->terminal, nullptr, this,

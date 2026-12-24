@@ -87,7 +87,9 @@ private:
     QString m_pendingRelayUrl;
     QString m_pendingHostName;
     QByteArray m_pendingAdmitKeyBytes;
+    QString m_pendingPairDeviceId;
     bool m_awaitingStartPairReply = false;
+    bool m_pairingActive = false;
     QStringList m_cachedDaemonPaneIds;
 
     DaemonIpcClient *m_ipc = nullptr;

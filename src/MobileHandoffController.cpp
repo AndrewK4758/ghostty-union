@@ -63,8 +63,10 @@ MobileHandoffController::MobileHandoffController(QString socketPathOverride,
 
     connect(m_ipc, &DaemonIpcClient::errorReceived, this,
             [this](uint16_t /*code*/, const QString &reason) {
-                if (m_awaitingStartPairReply) {
+                if (m_awaitingStartPairReply || m_pairingActive) {
                     m_awaitingStartPairReply = false;
+                    m_pairingActive = false;
+                    m_pendingPairDeviceId.clear();
                     clearPendingPairingSecrets();
                     Q_EMIT pairingFailed(reason);
                 } else {
@@ -104,6 +106,8 @@ MobileHandoffController::MobileHandoffController(QString socketPathOverride,
                     }
                     QString uri = QString::fromStdString(uriRes.value());
                     secureZero(uriRes.value().data(), uriRes.value().size());
+                    m_pendingPairDeviceId = QString::fromStdString(pc.device_id);
+                    m_pairingActive = !m_pendingPairDeviceId.isEmpty();
                     const QString relayUrl = QString::fromStdString(pc.relay_url);
                     const QString hostName = localHostDisplayName();
                     Q_EMIT pairingUriReady(uri, relayUrl, hostName,
@@ -112,6 +116,13 @@ MobileHandoffController::MobileHandoffController(QString socketPathOverride,
                     return;
                 }
                 if (pc.op == PairControlOp::CommitPairedDevice && m_writer) {
+                    if (!m_pairingActive || m_pendingPairDeviceId.isEmpty() ||
+                        pc.device_id != m_pendingPairDeviceId.toStdString()) {
+                        Q_EMIT daemonError(QStringLiteral("Rejected unsolicited pairing commit."));
+                        return;
+                    }
+                    m_pairingActive = false;
+                    m_pendingPairDeviceId.clear();
                     PairedDeviceEntry entry;
                     entry.deviceId = QString::fromStdString(pc.device_id);
                     entry.deviceName = QString::fromStdString(pc.device_name);
@@ -267,6 +278,8 @@ PairingStartResult MobileHandoffController::startPairing(const QString &deviceNa
     envRes.secret.wipe();
     m_pendingRelayUrl = effUrl;
     m_pendingHostName = localHostDisplayName();
+    m_pendingPairDeviceId.clear();
+    m_pairingActive = false;
     m_awaitingStartPairReply = true;
 
     ghostty_union::proto::LocalPairControlFrame req;
@@ -291,6 +304,8 @@ PairingStartResult MobileHandoffController::startPairing(const QString &deviceNa
 
 void MobileHandoffController::cancelPairing() {
     m_awaitingStartPairReply = false;
+    m_pairingActive = false;
+    m_pendingPairDeviceId.clear();
     clearPendingPairingSecrets();
 #if GHOSTTY_UNION_HAS_HANDOFF
     if (m_ipc && m_ipc->isConnected()) {
@@ -309,6 +324,10 @@ bool MobileHandoffController::revokeDevice(const QString &deviceId, QString *err
     return false;
 #else
     if (!m_writer) return false;
+    if (m_ipc && !m_ipc->isConnected()) {
+        // Connect without spawning so a running daemon always receives RevokeDevice.
+        (void)m_ipc->connectToDaemon(/*autoSpawn=*/false, 300);
+    }
     const PairedStoreResult sr = m_writer->revokeDevice(deviceId, m_ipc);
     if (!sr.ok) {
         if (errorOut) *errorOut = sr.error;
@@ -341,6 +360,9 @@ bool MobileHandoffController::stopHandoff(const QString &targetDeviceId) {
     (void)targetDeviceId;
     return false;
 #else
+    if (m_ipc && !m_ipc->isConnected()) {
+        (void)m_ipc->connectToDaemon(/*autoSpawn=*/false, 300);
+    }
     if (!m_ipc || !m_ipc->isConnected()) return false;
     ghostty_union::proto::LocalPairControlFrame req;
     req.op = ghostty_union::proto::PairControlOp::StopHandoff;

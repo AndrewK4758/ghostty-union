@@ -17,6 +17,10 @@
 #include "ghostty_union_proto/CryptoUtil.h"
 #include "ghostty_union_proto/WireFrames.h"
 
+#ifndef Q_OS_WIN
+#include <sys/stat.h>
+#endif
+
 namespace GhosttyUnionHandoff {
 
 namespace {
@@ -32,7 +36,12 @@ bool isReservedDesktopId(const QString &id) {
 
 void backupCorruptOnce(const QString &path) {
     const QString backup = path + QStringLiteral(".corrupt");
+#ifndef Q_OS_WIN
+    struct stat bst {};
+    if (::lstat(QFile::encodeName(backup).constData(), &bst) == 0) return;
+#else
     if (QFileInfo::exists(backup)) return;
+#endif
     QByteArray raw;
     bool missing = false;
     QString err;

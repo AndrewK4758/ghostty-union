@@ -35,6 +35,17 @@ struct QrMatrix {
         }
         return modules[static_cast<size_t>(y * size + x)] != 0;
     }
+
+    void wipe() noexcept {
+        volatile uint8_t *p = modules.data();
+        for (size_t i = 0; i < modules.size(); ++i) {
+            p[i] = 0;
+        }
+        modules.clear();
+        version = 0;
+        size = 0;
+        mask = 0;
+    }
 };
 
 /**

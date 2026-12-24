@@ -11,10 +11,16 @@
 #include <QTextStream>
 #include <QThread>
 
+#include <algorithm>
 #include <cstring>
 
 #include "ghostty_union_proto/ByteBuffer.h"
 #include "ghostty_union_proto/Constants.h"
+
+#ifndef Q_OS_WIN
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 namespace GhosttyUnionHandoff {
 
@@ -84,17 +90,56 @@ bool DaemonIpcClient::trySpawnSiblingDaemon() const {
     return QProcess::startDetached(binary, {});
 }
 
+bool DaemonIpcClient::verifyConnectedPeerUid() const {
+#ifdef Q_OS_WIN
+    return m_socket && m_socket->state() == QLocalSocket::ConnectedState;
+#else
+    if (!m_socket || m_socket->state() != QLocalSocket::ConnectedState) return false;
+    const auto sd = m_socket->socketDescriptor();
+    if (sd < 0) return false;
+    const int fd = static_cast<int>(sd);
+#if defined(__linux__)
+    struct ucred cred {};
+    socklen_t len = sizeof(cred);
+    if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0 || len != sizeof(cred)) {
+        return false;
+    }
+    return cred.uid == ::geteuid();
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    uid_t euid = 0;
+    gid_t egid = 0;
+    if (::getpeereid(fd, &euid, &egid) != 0) {
+        return false;
+    }
+    return euid == ::geteuid();
+#else
+    (void)fd;
+    return false;
+#endif
+#endif
+}
+
 bool DaemonIpcClient::connectToDaemon(bool autoSpawn, int timeoutMs) {
     if (isConnected()) {
         return true;
     }
     m_intentionalDisconnect = false;
     const QString path = socketPath();
+    auto acceptConnected = [this]() -> bool {
+        if (!verifyConnectedPeerUid()) {
+            logIpcError("ipc_peer_uid_mismatch");
+            m_intentionalDisconnect = true;
+            m_socket->abort();
+            m_intentionalDisconnect = false;
+            return false;
+        }
+        Q_EMIT connectedChanged(true);
+        return true;
+    };
     m_socket->abort();
     m_socket->connectToServer(path);
     if (m_socket->waitForConnected(std::min(timeoutMs, 250))) {
-        Q_EMIT connectedChanged(true);
-        return true;
+        return acceptConnected();
     }
     if (!autoSpawn || !trySpawnSiblingDaemon()) {
         return false;
@@ -105,8 +150,7 @@ bool DaemonIpcClient::connectToDaemon(bool autoSpawn, int timeoutMs) {
         m_socket->abort();
         m_socket->connectToServer(path);
         if (m_socket->waitForConnected(150)) {
-            Q_EMIT connectedChanged(true);
-            return true;
+            return acceptConnected();
         }
         QThread::msleep(40);
     }
@@ -183,42 +227,50 @@ void DaemonIpcClient::compactRxBuffer() {
 
 void DaemonIpcClient::onSocketReadyRead() {
     if (!m_socket) return;
-    const QByteArray chunk = m_socket->readAll();
-    if (!chunk.isEmpty()) {
+    while (m_socket && m_socket->state() == QLocalSocket::ConnectedState) {
         compactRxBuffer();
-        if ((m_rxBuf.size() - m_rxOff) + static_cast<size_t>(chunk.size()) > kRxBurstCap) {
+        const size_t unread = m_rxBuf.size() - m_rxOff;
+        if (m_socket->bytesAvailable() <= 0) {
+            break;
+        }
+        const size_t room = (unread < kRxBurstCap) ? (kRxBurstCap - unread + 1u) : 1u;
+        const qint64 maxRead = static_cast<qint64>(std::min<size_t>(65536u, room));
+        const QByteArray chunk = m_socket->read(maxRead);
+        if (chunk.isEmpty()) break;
+        if (unread + static_cast<size_t>(chunk.size()) > kRxBurstCap) {
             logCodecLimit("ipc_rx_buffer_exceeded");
             m_socket->abort();
             return;
         }
         const auto *ptr = reinterpret_cast<const uint8_t *>(chunk.constData());
         m_rxBuf.insert(m_rxBuf.end(), ptr, ptr + chunk.size());
-    }
-    while (m_socket && m_socket->state() == QLocalSocket::ConnectedState) {
-        const size_t avail = m_rxBuf.size() - m_rxOff;
-        if (avail < ghostty_union::proto::kInnerHeaderBytes) break;
-        const uint8_t *hdr = m_rxBuf.data() + m_rxOff;
-        const uint32_t payloadLen = readBe32(hdr + 1);
-        if (payloadLen > ghostty_union::proto::kMaxInnerPayloadBytes) {
-            logCodecLimit("ipc_frame_too_large");
-            m_socket->abort();
-            return;
-        }
-        const size_t total = ghostty_union::proto::kInnerHeaderBytes + payloadLen;
-        if (avail < total) break;
-        std::vector<uint8_t> raw(hdr, hdr + total);
-        m_rxOff += total;
-        compactRxBuffer();
-        auto decoded = ghostty_union::proto::decodeFrame(raw);
-        if (!decoded) {
-            if (decoded.code() == ghostty_union::proto::ErrorCode::FrameTooLarge) {
-                logCodecLimit("ipc_decode_too_large");
-            } else {
-                logIpcError("ipc_decode_failed");
+
+        while (m_socket && m_socket->state() == QLocalSocket::ConnectedState) {
+            const size_t avail = m_rxBuf.size() - m_rxOff;
+            if (avail < ghostty_union::proto::kInnerHeaderBytes) break;
+            const uint8_t *hdr = m_rxBuf.data() + m_rxOff;
+            const uint32_t payloadLen = readBe32(hdr + 1);
+            if (payloadLen > ghostty_union::proto::kMaxInnerPayloadBytes) {
+                logCodecLimit("ipc_frame_too_large");
+                m_socket->abort();
+                return;
             }
-            continue;
+            const size_t total = ghostty_union::proto::kInnerHeaderBytes + payloadLen;
+            if (avail < total) break;
+            std::vector<uint8_t> raw(hdr, hdr + total);
+            m_rxOff += total;
+            compactRxBuffer();
+            auto decoded = ghostty_union::proto::decodeFrame(raw);
+            if (!decoded) {
+                if (decoded.code() == ghostty_union::proto::ErrorCode::FrameTooLarge) {
+                    logCodecLimit("ipc_decode_too_large");
+                } else {
+                    logIpcError("ipc_decode_failed");
+                }
+                continue;
+            }
+            dispatchDecodedFrame(decoded.value());
         }
-        dispatchDecodedFrame(decoded.value());
     }
 }
 

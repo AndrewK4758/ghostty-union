@@ -31,9 +31,10 @@ public:
     }
 
     void clear() {
-        m_matrix = {};
+        m_matrix.wipe();
         update();
     }
+    ~QrDisplayWidget() override { m_matrix.wipe(); }
 
 protected:
     void paintEvent(QPaintEvent * /*event*/) override {
@@ -176,7 +177,7 @@ void MobilePairDialog::open() {
 }
 
 void MobilePairDialog::dismiss() {
-    if (m_ttlTimer.isActive() || m_qrMatrix.isValid()) {
+    if (m_pairRequested || m_ttlTimer.isActive() || m_qrMatrix.isValid()) {
         if (m_controller) m_controller->cancelPairing();
     }
     clearPairingDisplay();
@@ -187,7 +188,8 @@ void MobilePairDialog::dismiss() {
 void MobilePairDialog::clearPairingDisplay() noexcept {
     m_ttlTimer.stop();
     m_remainingSeconds = 0;
-    m_qrMatrix = {};
+    m_pairRequested = false;
+    m_qrMatrix.wipe();
     if (m_qrWidget) m_qrWidget->clear();
     m_activeRelayUrl.clear();
     m_activeHostName.clear();
@@ -201,6 +203,11 @@ void MobilePairDialog::setPairingUriForDisplay(const QString &uri,
                                                const QString &relayUrl,
                                                const QString &hostName,
                                                int ttlSeconds) {
+    if (!isVisible()) {
+        if (m_controller) m_controller->cancelPairing();
+        clearPairingDisplay();
+        return;
+    }
     QByteArray utf8 = uri.toUtf8();
     const QrMatrix matrix = encodeQrByteMode(utf8);
 #if GHOSTTY_UNION_HAS_HANDOFF
@@ -258,6 +265,7 @@ void MobilePairDialog::onGenerateClicked() {
         m_errorLabel->show();
         return;
     }
+    m_pairRequested = true;
     m_ttlLabel->setText(QStringLiteral("Requesting single-use pairing code\u2026"));
     m_cancelPairBtn->setEnabled(true);
 }

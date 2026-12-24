@@ -54,6 +54,10 @@ bool ensureSecureParentDir(const QString &filePath, QString &errOut) {
             errOut = QStringLiteral("Config directory is not a trusted owner-owned directory.");
             return false;
         }
+        if ((st.st_mode & 0077) != 0 && ::chmod(parentUtf8.constData(), 0700) != 0) {
+            errOut = QStringLiteral("Unable to tighten config directory permissions to 0700.");
+            return false;
+        }
         return true;
     }
     if (!QDir().mkpath(parent)) {
@@ -175,6 +179,16 @@ bool readStrictPrivateBytes(const QString &path,
 }
 
 bool atomicWrite0600(const QString &path, const QByteArray &bytes, QString &errOut) {
+#ifndef Q_OS_WIN
+    const QByteArray p = QFile::encodeName(path);
+    struct stat st {};
+    if (::lstat(p.constData(), &st) == 0) {
+        if (S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
+            errOut = QStringLiteral("Refusing atomic write to symlink or untrusted target.");
+            return false;
+        }
+    }
+#endif
     QSaveFile out(path);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         errOut = QStringLiteral("Unable to open paired-devices.json for atomic write.");
@@ -215,8 +229,21 @@ RelayEnvSecret::~RelayEnvSecret() { wipe(); }
 void RelayEnvSecret::wipe() noexcept { admissionKey.clear(); relayUrl.clear(); }
 
 QString resolveDefaultConfigDir() {
-    const QString cfg = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
-    return cfg.isEmpty() ? (QDir::homePath() + QStringLiteral("/.config/ghostty-union")) : cfg;
+#ifdef Q_OS_WIN
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    return base.isEmpty() ? (QDir::homePath() + QStringLiteral("/.config/ghostty-union"))
+                          : QDir(base).filePath(QStringLiteral("ghostty-union"));
+#else
+    if (QString xdg = qEnvironmentVariable("XDG_CONFIG_HOME").trimmed(); !xdg.isEmpty()) {
+        while (xdg.size() > 1 && xdg.endsWith(QLatin1Char('/'))) xdg.chop(1);
+        return xdg + QStringLiteral("/ghostty-union");
+    }
+    if (QString home = qEnvironmentVariable("HOME").trimmed(); !home.isEmpty()) {
+        while (home.size() > 1 && home.endsWith(QLatin1Char('/'))) home.chop(1);
+        return home + QStringLiteral("/.config/ghostty-union");
+    }
+    return QDir::homePath() + QStringLiteral("/.config/ghostty-union");
+#endif
 }
 
 QString resolvePairedDevicesPath(const QString &overridePath) {
@@ -258,9 +285,9 @@ RelayEnvLoadResult loadRelayEnvStrict(const QString &overridePath, bool allowLoo
         return res;
     }
     QString prefUrl, fallbackUrl, prefKey, fallbackKey;
-    const QList<QByteArray> lines = raw.split('\n');
+    QList<QByteArray> lines = raw.split('\n');
     ghostty_union::proto::secureZero(raw.data(), static_cast<size_t>(raw.size()));
-    for (QByteArray line : lines) {
+    for (QByteArray &line : lines) {
         QString s = QString::fromUtf8(line).trimmed();
         ghostty_union::proto::secureZero(line.data(), static_cast<size_t>(line.size()));
         if (s.isEmpty() || s.startsWith(QLatin1Char('#'))) { Detail::wipeQString(s); continue; }
@@ -280,8 +307,10 @@ RelayEnvLoadResult loadRelayEnvStrict(const QString &overridePath, bool allowLoo
     QString chosenKey = prefKey.isEmpty() ? fallbackKey : prefKey;
     Detail::wipeQString(prefKey);
     Detail::wipeQString(fallbackKey);
-    auto decoded = ghostty_union::proto::admitKeyFromHex(chosenKey.toStdString());
+    std::string keyStd = chosenKey.toStdString();
     Detail::wipeQString(chosenKey);
+    auto decoded = ghostty_union::proto::admitKeyFromHex(keyStd);
+    ghostty_union::proto::secureZero(keyStd.data(), keyStd.size());
     if (!decoded) {
         Detail::logHandoffStoreFailure("relay_env_invalid_key");
         res.error = QStringLiteral("relay.env admission key must be 64 hex characters.");

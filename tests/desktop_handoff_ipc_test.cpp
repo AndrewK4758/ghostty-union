@@ -210,8 +210,36 @@ private Q_SLOTS:
         QTest::qWait(50);
         QVERIFY(daemon.state() == QProcess::Running);
 
-        // Detach preserves pane; explicit terminate stops it cleanly.
+        // Detach preserves pane; restart calling start(same pane_id) reattaches live output cleanly.
         session.stop(true);
+        DaemonBackedSession reattached(&ipc, paneId);
+        QByteArray reOut;
+        connect(&reattached, &TerminalBackend::outputReceived, this, [&](const QByteArray &b) {
+            reOut.append(b);
+        });
+        QVERIFY(reattached.start(plan, paneId, histPath, 80, 24));
+        QTRY_VERIFY_WITH_TIMEOUT(reOut.contains("DESKTOP_IPC_ROUNDTRIP_OK"), 3000);
+        reattached.stop(true);
+
+        // Verify duplicate/stale delta seq is ignored idempotently.
+        QByteArray dedupOut;
+        DaemonBackedSession dedup(&ipc, QStringLiteral("33333333-3333-4333-8333-333333333333"));
+        connect(&dedup, &TerminalBackend::outputReceived, this, [&](const QByteArray &b) { dedupOut.append(b); });
+        Q_EMIT ipc.paneDeltaReceived(QStringLiteral("33333333-3333-4333-8333-333333333333"), 5, QByteArrayLiteral("ONCE"));
+        Q_EMIT ipc.paneDeltaReceived(QStringLiteral("33333333-3333-4333-8333-333333333333"), 5, QByteArrayLiteral("ONCE"));
+        Q_EMIT ipc.paneDeltaReceived(QStringLiteral("33333333-3333-4333-8333-333333333333"), 4, QByteArrayLiteral("STALE"));
+        QCOMPARE(dedupOut, QByteArrayLiteral("ONCE"));
+
+        // Verify resolveDefaultConfigDir() matches daemon's $XDG_CONFIG_HOME/ghostty-union (no doubled segment).
+        const QString prevOrg = QCoreApplication::organizationName();
+        const QString prevApp = QCoreApplication::applicationName();
+        QCoreApplication::setOrganizationName(QStringLiteral("ghostty-union"));
+        QCoreApplication::setApplicationName(QStringLiteral("ghostty-union"));
+        const QString expectedCfg = QDir::cleanPath(qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/ghostty-union"));
+        QCOMPARE(QDir::cleanPath(resolveDefaultConfigDir()), expectedCfg);
+        QCoreApplication::setOrganizationName(prevOrg);
+        QCoreApplication::setApplicationName(prevApp);
+
         QVERIFY(ipc.sendTerminatePane(paneId, 15));
         Q_UNUSED(snapSpy);
     }
@@ -290,6 +318,51 @@ private Q_SLOTS:
         QVERIFY(pc != nullptr);
         QCOMPARE(pc->op, PairControlOp::RevokeDevice);
         QCOMPARE(QString::fromStdString(pc->device_id), QStringLiteral("phone-x"));
+
+        // 4. Unconnected controller revokeDevice() auto-connects (no spawn) and sends RevokeDevice.
+        const QString pd2 = QDir(m_iso.rootPath()).filePath(QStringLiteral("unconn-dir/paired-devices.json"));
+        QDir().mkpath(QFileInfo(pd2).absolutePath());
+#ifndef Q_OS_WIN
+        ::chmod(QFile::encodeName(QFileInfo(pd2).absolutePath()).constData(), 0755);
+#endif
+        PairedDevicesWriter writer2(pd2, false);
+        PairedDeviceEntry e2{QStringLiteral("phone-y"), QStringLiteral("Phone Y"), randomB64Key(), randomB64Key(),
+                             QStringLiteral("wss://relay.example.com"), QString()};
+        QVERIFY(writer2.commitPairedDevice(e2, nullptr).ok);
+#ifndef Q_OS_WIN
+        struct stat dst {};
+        QCOMPARE(::stat(QFile::encodeName(QFileInfo(pd2).absolutePath()).constData(), &dst), 0);
+        QCOMPARE(static_cast<unsigned int>(dst.st_mode & 0777), 0700u);
+#endif
+        serverRx.clear();
+        MobileHandoffController unconnCtrl(fakeSock, pd2, m_relayEnvPath, false);
+        QVERIFY(!unconnCtrl.ipcClient()->isConnected());
+        QVERIFY(unconnCtrl.revokeDevice(QStringLiteral("phone-y")));
+        QTRY_VERIFY_WITH_TIMEOUT(serverRx.size() >= 6, 2000);
+        const auto dec2 = decodeFrame(std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t *>(serverRx.constData()), static_cast<size_t>(serverRx.size())));
+        QVERIFY(dec2.ok());
+        const auto *pc2 = std::get_if<LocalPairControlFrame>(&dec2.value());
+        QVERIFY(pc2 != nullptr);
+        QCOMPARE(pc2->op, PairControlOp::RevokeDevice);
+        QCOMPARE(QString::fromStdString(pc2->device_id), QStringLiteral("phone-y"));
+
+        // 5. Unsolicited CommitPairedDevice rejected; hidden dialog rejects pairingUriReady.
+        const QString pd3 = QDir(m_iso.rootPath()).filePath(QStringLiteral("unsolicited.json"));
+        MobileHandoffController guardCtrl(fakeSock, pd3, m_relayEnvPath, false);
+        QVERIFY(guardCtrl.ipcClient()->connectToDaemon(false, 2000));
+        QTRY_VERIFY_WITH_TIMEOUT(serverConn != nullptr, 2000);
+        writeFrame(LocalPairControlFrame{PairControlOp::CommitPairedDevice, "evil-id", "Evil",
+                                         "wss://relay.example.com", randomB64Key().toStdString(),
+                                         randomB64Key().toStdString()});
+        QTest::qWait(50);
+        QCOMPARE(PairedDevicesWriter(pd3, false).listDevicesPublic().size(), 0);
+        MobilePairDialog hiddenDlg(&guardCtrl);
+        hiddenDlg.setPairingUriForDisplay(QStringLiteral("ghostty-union://pair/v1?x=1"),
+                                          QStringLiteral("wss://relay.example.com"),
+                                          QStringLiteral("host"), 300);
+        QVERIFY(!hiddenDlg.hasActiveQr());
+
         QLocalServer::removeServer(fakeSock);
     }
 

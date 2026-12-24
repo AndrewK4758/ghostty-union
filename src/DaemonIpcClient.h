@@ -77,6 +77,7 @@ Q_SIGNALS:
 
 private:
     bool trySpawnSiblingDaemon() const;
+    bool verifyConnectedPeerUid() const;
     void onSocketReadyRead();
     void onSocketDisconnected();
     void compactRxBuffer();

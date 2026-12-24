@@ -73,6 +73,10 @@ private:
     uint64_t m_lastSeenSeq = 0;
     uint64_t m_nextInputSeq = 1;
     uint64_t m_lastAppliedInputSeq = 0;
+    uint16_t m_reattachCols = 80;
+    uint16_t m_reattachRows = 24;
+    bool m_startingSpawn = false;
+    bool m_acquireIfFreeOnReattach = false;
 };
 
 } // namespace GhosttyUnionHandoff

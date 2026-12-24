@@ -63,6 +63,7 @@ private:
     QString m_activeRelayUrl;
     QString m_activeHostName;
     int m_remainingSeconds = 0;
+    bool m_pairRequested = false;
     QTimer m_ttlTimer;
 
     QrDisplayWidget *m_qrWidget = nullptr;
