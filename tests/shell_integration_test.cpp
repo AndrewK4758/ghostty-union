@@ -160,14 +160,16 @@ void ShellIntegrationTest::testLiveZshPromptOneHandoffSecretFilterAndOptOut() {
         bproc.setProcessEnvironment(benv);
         bproc.start(bashExe, {qs("--norc"), qs("--noprofile"), qs("-c"),
                               qs("unset _ghostty_executing; source \"$1\"; "
-                                 "if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then echo SKIP; exit 0; fi; "
+                                 "if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then printf SKIP; exit 0; fi; "
                                  "PS1=\"user@host:/$(printf 'p%.0s' {1..78})\\$ \"; "
                                  "_ghostty_union_bash_osc133_prompt >/dev/null; _ghostty_union_bash_osc133_prompt >/dev/null; "
                                  "p=\"${PS1@P}\"; printf '%s' \"${p//[$'\\001\\002']/}\""),
                               qs("--"), bashRcPath});
         QVERIFY(bproc.waitForFinished(5000));
+        QVERIFY2(bproc.exitStatus() == QProcess::NormalExit && bproc.exitCode() == 0,
+                 bproc.readAllStandardError().constData());
         const QByteArray bashWrapPs1 = bproc.readAllStandardOutput();
-        if (bashWrapPs1 != "SKIP") {
+        if (bashWrapPs1.trimmed() != "SKIP") {
             QCOMPARE(bashWrapPs1.count("\x1b]133;P;k=i\x07"), 1);
             QCOMPARE(bashWrapPs1.count("\x1b]133;B\x07"), 1);
             term.commandTracker()->resetSessionTracking();
