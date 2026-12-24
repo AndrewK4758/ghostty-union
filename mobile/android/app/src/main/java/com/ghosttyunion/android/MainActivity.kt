@@ -1,0 +1,251 @@
+package com.ghosttyunion.android
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.ghosttyunion.android.crypto.PairingUriValidator
+import com.ghosttyunion.android.input.AccessoryKey
+import com.ghosttyunion.android.input.StickyCtrlState
+import com.ghosttyunion.android.input.TerminalKeyEncoder
+import com.ghosttyunion.android.model.ConnectionStatus
+import com.ghosttyunion.android.model.ObservabilityEvent
+import com.ghosttyunion.android.model.PairedHostProfile
+import com.ghosttyunion.android.model.TerminalRenderFrame
+import com.ghosttyunion.android.nativebridge.NativeBridge
+import com.ghosttyunion.android.nativebridge.NativeNoiseBridge
+import com.ghosttyunion.android.nativebridge.NativeTerminalBridge
+import com.ghosttyunion.android.network.AndroidNetworkAndScreenMonitor
+import com.ghosttyunion.android.network.NoiseBridgeFactory
+import com.ghosttyunion.android.network.OkHttpRelayTransport
+import com.ghosttyunion.android.network.SessionCallbacks
+import com.ghosttyunion.android.network.SessionStateMachine
+import com.ghosttyunion.android.network.SessionUiSnapshot
+import com.ghosttyunion.android.network.TerminalSessionSink
+import com.ghosttyunion.android.storage.AndroidKeystoreCryptoEngine
+import com.ghosttyunion.android.storage.DeviceKeystoreStore
+import com.ghosttyunion.android.ui.PairingScreen
+import com.ghosttyunion.android.ui.SessionScreen
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.io.File
+
+class MainActivity : ComponentActivity() {
+    private lateinit var store: DeviceKeystoreStore
+    private lateinit var terminalBridge: NativeTerminalBridge
+    private var snapshotAssemblerPtr: Long = 0L
+    private lateinit var sessionMachine: SessionStateMachine
+    private lateinit var monitor: AndroidNetworkAndScreenMonitor
+    private val keyEncoder = TerminalKeyEncoder()
+
+    private val uiState = MutableStateFlow(SessionUiSnapshot())
+    private val savedHosts = MutableStateFlow<List<PairedHostProfile>>(emptyList())
+    private val ctrlState = MutableStateFlow(StickyCtrlState.OFF)
+    private val pairingError = MutableStateFlow<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        NativeBridge.ensureLoaded()
+        terminalBridge = requireNotNull(NativeBridge.openTerminal(80, 24)) {
+            "Failed to initialize native terminal bridge"
+        }
+        snapshotAssemblerPtr = NativeBridge.nativeSnapshotAssemblerCreate()
+
+        store = DeviceKeystoreStore(
+            storeFile = File(filesDir, "paired_hosts.enc"),
+            crypto = AndroidKeystoreCryptoEngine(),
+            onEvent = ::recordObservabilityEvent
+        )
+        savedHosts.value = store.loadProfiles().getOrElse { emptyList() }
+
+        val sink = object : TerminalSessionSink {
+            override fun decompressDelta(payload: ByteArray, codec: Int): ByteArray? =
+                NativeBridge.nativeDecompressDelta(payload, codec)
+
+            override fun beginSnapshot(
+                paneId: String,
+                seq: Long,
+                format: Int,
+                codec: Int,
+                vtVersion: String
+            ): Boolean = NativeBridge.nativeSnapshotAssemblerBegin(
+                snapshotAssemblerPtr, paneId, seq, format, codec, vtVersion
+            )
+
+            override fun feedSnapshotChunk(
+                paneId: String,
+                seq: Long,
+                chunkIndex: Int,
+                data: ByteArray
+            ): Boolean = NativeBridge.nativeSnapshotAssemblerFeed(
+                snapshotAssemblerPtr, paneId, seq, chunkIndex, data
+            )
+
+            override fun finishSnapshot(
+                paneId: String,
+                seq: Long,
+                sha256: ByteArray,
+                uncompressedSize: Long
+            ): ByteArray? = NativeBridge.nativeSnapshotAssemblerFinish(
+                snapshotAssemblerPtr, paneId, seq, sha256, uncompressedSize
+            )
+
+            override fun applyDelta(plainVtBytes: ByteArray): Boolean =
+                terminalBridge.feedVt(plainVtBytes)
+
+            override fun applyBinarySnapshot(snapshotBytes: ByteArray): Boolean =
+                terminalBridge.applyBinarySnapshot(snapshotBytes)
+
+            override fun applyFormatterSnapshot(vtBytes: ByteArray, cols: Int, rows: Int): Boolean =
+                terminalBridge.applyFormatterSnapshot(vtBytes, cols, rows)
+
+            override fun resize(cols: Int, rows: Int): Boolean = terminalBridge.resize(cols, rows)
+
+            override fun encodePaste(text: String, allowUnsafe: Boolean): ByteArray? =
+                terminalBridge.encodePaste(text, allowUnsafe)
+
+            override fun currentRenderFrame(): TerminalRenderFrame =
+                terminalBridge.packRenderFrame()?.let { TerminalRenderFrame.decode(it) }
+                    ?: TerminalRenderFrame.EMPTY
+        }
+
+        val noiseFactory = object : NoiseBridgeFactory {
+            override fun create(
+                clientPrivateKeyB64: String,
+                expectedHostPubB64: String
+            ): NativeNoiseBridge? =
+                NativeBridge.openNoiseSession(clientPrivateKeyB64, expectedHostPubB64)
+        }
+
+        sessionMachine = SessionStateMachine(
+            transportFactory = OkHttpRelayTransport(allowLoopbackWs = false),
+            noiseFactory = noiseFactory,
+            terminalSink = sink,
+            callbacks = object : SessionCallbacks {
+                override fun onUiChanged(snapshot: SessionUiSnapshot) {
+                    uiState.value = snapshot
+                }
+
+                override fun onPaired(profile: PairedHostProfile) {
+                    store.saveProfile(profile)
+                    savedHosts.value = store.loadProfiles().getOrElse { emptyList() }
+                }
+
+                override fun onObservabilityEvent(event: ObservabilityEvent) {
+                    recordObservabilityEvent(event)
+                }
+            }
+        )
+
+        monitor = AndroidNetworkAndScreenMonitor(
+            context = applicationContext,
+            onNetworkChanged = { handle -> sessionMachine.onNetworkChanged(handle) },
+            onScreenOff = { sessionMachine.onScreenOff() },
+            onScreenOn = { sessionMachine.onScreenOn() }
+        )
+        monitor.start()
+
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                val snap by uiState.collectAsState()
+                val hosts by savedHosts.collectAsState()
+                val ctrl by ctrlState.collectAsState()
+                val err by pairingError.collectAsState()
+
+                if (snap.status == ConnectionStatus.DISCONNECTED || snap.status == ConnectionStatus.AUTH_ERROR) {
+                    PairingScreen(
+                        savedHosts = hosts,
+                        errorMessage = err ?: snap.lastErrorReason,
+                        onPairUri = ::handlePairUri,
+                        onConnectHost = { host ->
+                            pairingError.value = null
+                            sessionMachine.connect(host)
+                        },
+                        onForgetHost = { hostId ->
+                            store.removeProfile(hostId)
+                            savedHosts.value = store.loadProfiles().getOrElse { emptyList() }
+                        }
+                    )
+                } else {
+                    SessionScreen(
+                        snapshot = snap,
+                        ctrlState = ctrl,
+                        onSelectPane = { sessionMachine.selectPane(it) },
+                        onTapCtrl = { ctrlState.value = keyEncoder.tapCtrl() },
+                        onAccessoryKey = ::handleAccessoryKey,
+                        onQuickText = ::handleQuickText,
+                        onSubmitComposer = { text ->
+                            sessionMachine.sendUserInput(keyEncoder.encodePromptComposerSubmit(text))
+                        },
+                        onPasteClipboard = ::handlePasteClipboard,
+                        onTakeControl = { sessionMachine.takeControl() },
+                        onScrollDelta = { delta ->
+                            if (terminalBridge.scrollDelta(delta)) {
+                                uiState.value = sessionMachine.snapshot()
+                            }
+                        },
+                        onDebouncedResize = { c, r -> sessionMachine.onDebouncedResize(c, r) },
+                        onDisconnect = { sessionMachine.disconnect() }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handlePairUri(rawUri: String) {
+        val parsed = PairingUriValidator.parsePairingUri(rawUri).getOrElse {
+            pairingError.value = it.message ?: "Invalid pairing URI"
+            return
+        }
+        val kp = NativeBridge.nativeGenerateKeypair()
+        if (kp == null || kp.size != 2) {
+            parsed.wipeSecrets()
+            pairingError.value = "Failed to generate device keypair"
+            return
+        }
+        pairingError.value = null
+        sessionMachine.startPairing(parsed, kp[0], kp[1])
+        parsed.wipeSecrets()
+    }
+
+    private fun handleAccessoryKey(key: AccessoryKey) {
+        val bytes = keyEncoder.encodeAccessory(key)
+        ctrlState.value = keyEncoder.ctrlState
+        if (bytes.isNotEmpty()) sessionMachine.sendUserInput(bytes)
+    }
+
+    private fun handleQuickText(text: String) {
+        val bytes = keyEncoder.encodeTextInput(text)
+        ctrlState.value = keyEncoder.ctrlState
+        if (bytes.isNotEmpty()) sessionMachine.sendUserInput(bytes)
+    }
+
+    private fun handlePasteClipboard() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (clip.isNotEmpty()) {
+            sessionMachine.sendClipboardPaste(clip, allowUnsafe = true)
+        }
+    }
+
+    private fun recordObservabilityEvent(event: ObservabilityEvent) {
+        // Structured zero-secret event hook; intentionally omits any key or token material.
+        android.util.Log.i("GhosttyUnion", "${event.seamType}:${event.eventName}:${event.detail}")
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::monitor.isInitialized) monitor.stop()
+        if (::sessionMachine.isInitialized) sessionMachine.disconnect()
+        if (snapshotAssemblerPtr != 0L) {
+            NativeBridge.nativeSnapshotAssemblerDestroy(snapshotAssemblerPtr)
+            snapshotAssemblerPtr = 0L
+        }
+        if (::terminalBridge.isInitialized) terminalBridge.close()
+    }
+}

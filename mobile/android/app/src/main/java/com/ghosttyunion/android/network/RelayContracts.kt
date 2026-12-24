@@ -1,0 +1,69 @@
+package com.ghosttyunion.android.network
+
+import com.ghosttyunion.android.model.ConnectionStatus
+import com.ghosttyunion.android.model.ObservabilityEvent
+import com.ghosttyunion.android.model.PairedHostProfile
+import com.ghosttyunion.android.model.PaneSummary
+import com.ghosttyunion.android.model.TerminalRenderFrame
+import com.ghosttyunion.android.nativebridge.NativeNoiseBridge
+
+interface RelaySocketHandle {
+    fun sendBinary(bytes: ByteArray): Boolean
+    fun close(code: Int = 1000, reason: String = "normal")
+}
+
+interface RelaySocketListener {
+    fun onOpen(socket: RelaySocketHandle)
+    fun onBinaryMessage(socket: RelaySocketHandle, bytes: ByteArray)
+    fun onClosed(socket: RelaySocketHandle, code: Int, reason: String)
+    fun onFailure(socket: RelaySocketHandle, httpStatus: Int?, message: String)
+}
+
+data class RelayConnectParams(
+    val relayUrl: String,
+    val roomId: String,
+    val roomToken: String,
+    val admitHex64: String,
+    val role: String = "client"
+) {
+    override fun toString(): String =
+        "RelayConnectParams(relayUrl=$relayUrl, roomId=$roomId, role=$role, secrets=<redacted>)"
+}
+
+interface RelayTransportFactory {
+    fun connect(params: RelayConnectParams, listener: RelaySocketListener): RelaySocketHandle
+}
+
+interface NoiseBridgeFactory {
+    fun create(clientPrivateKeyB64: String, expectedHostPubB64: String): NativeNoiseBridge?
+}
+
+interface TerminalSessionSink {
+    fun decompressDelta(payload: ByteArray, codec: Int): ByteArray?
+    fun beginSnapshot(paneId: String, seq: Long, format: Int, codec: Int, vtVersion: String): Boolean
+    fun feedSnapshotChunk(paneId: String, seq: Long, chunkIndex: Int, data: ByteArray): Boolean
+    fun finishSnapshot(paneId: String, seq: Long, sha256: ByteArray, uncompressedSize: Long): ByteArray?
+    fun applyDelta(plainVtBytes: ByteArray): Boolean
+    fun applyBinarySnapshot(snapshotBytes: ByteArray): Boolean
+    fun applyFormatterSnapshot(vtBytes: ByteArray, cols: Int, rows: Int): Boolean
+    fun resize(cols: Int, rows: Int): Boolean
+    fun encodePaste(text: String, allowUnsafe: Boolean): ByteArray?
+    fun currentRenderFrame(): TerminalRenderFrame
+}
+
+data class SessionUiSnapshot(
+    val status: ConnectionStatus = ConnectionStatus.DISCONNECTED,
+    val statusDetail: String = "",
+    val hostName: String = "",
+    val panes: List<PaneSummary> = emptyList(),
+    val activePaneId: String? = null,
+    val renderFrame: TerminalRenderFrame = TerminalRenderFrame.EMPTY,
+    val currentEpoch: Long = 0L,
+    val lastErrorReason: String? = null
+)
+
+interface SessionCallbacks {
+    fun onUiChanged(snapshot: SessionUiSnapshot)
+    fun onPaired(profile: PairedHostProfile)
+    fun onObservabilityEvent(event: ObservabilityEvent)
+}

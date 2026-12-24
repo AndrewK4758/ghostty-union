@@ -1,0 +1,126 @@
+package com.ghosttyunion.android.input
+
+enum class StickyCtrlState {
+    OFF,
+    ARMED_ONCE,
+    LOCKED
+}
+
+enum class AccessoryKey {
+    ESC,
+    TAB,
+    ARROW_UP,
+    ARROW_DOWN,
+    ARROW_LEFT,
+    ARROW_RIGHT,
+    HOME,
+    END,
+    PAGE_UP,
+    PAGE_DOWN,
+    ENTER,
+    BACKSPACE
+}
+
+class TerminalKeyEncoder {
+    var ctrlState: StickyCtrlState = StickyCtrlState.OFF
+        private set
+
+    fun tapCtrl(doubleTap: Boolean = false): StickyCtrlState {
+        ctrlState = when {
+            doubleTap -> if (ctrlState == StickyCtrlState.LOCKED) StickyCtrlState.OFF else StickyCtrlState.LOCKED
+            ctrlState == StickyCtrlState.OFF -> StickyCtrlState.ARMED_ONCE
+            ctrlState == StickyCtrlState.ARMED_ONCE -> StickyCtrlState.LOCKED
+            else -> StickyCtrlState.OFF
+        }
+        return ctrlState
+    }
+
+    fun resetCtrl() {
+        ctrlState = StickyCtrlState.OFF
+    }
+
+    fun encodeAccessory(key: AccessoryKey): ByteArray {
+        val bytes = when (key) {
+            AccessoryKey.ESC -> byteArrayOf(0x1B)
+            AccessoryKey.TAB -> byteArrayOf(0x09)
+            AccessoryKey.ARROW_UP -> "\u001B[A".toByteArray(Charsets.US_ASCII)
+            AccessoryKey.ARROW_DOWN -> "\u001B[B".toByteArray(Charsets.US_ASCII)
+            AccessoryKey.ARROW_RIGHT -> "\u001B[C".toByteArray(Charsets.US_ASCII)
+            AccessoryKey.ARROW_LEFT -> "\u001B[D".toByteArray(Charsets.US_ASCII)
+            AccessoryKey.HOME -> "\u001B[H".toByteArray(Charsets.US_ASCII)
+            AccessoryKey.END -> "\u001B[F".toByteArray(Charsets.US_ASCII)
+            AccessoryKey.PAGE_UP -> "\u001B[5~".toByteArray(Charsets.US_ASCII)
+            AccessoryKey.PAGE_DOWN -> "\u001B[6~".toByteArray(Charsets.US_ASCII)
+            AccessoryKey.ENTER -> byteArrayOf(0x0D)
+            AccessoryKey.BACKSPACE -> byteArrayOf(0x7F)
+        }
+        if (ctrlState == StickyCtrlState.ARMED_ONCE) ctrlState = StickyCtrlState.OFF
+        return bytes
+    }
+
+    fun encodeTextInput(text: String): ByteArray {
+        if (text.isEmpty()) return ByteArray(0)
+        if (ctrlState == StickyCtrlState.OFF) {
+            return text.replace("\n", "\r").toByteArray(Charsets.UTF_8)
+        }
+        val first = text[0]
+        val ctrlByte = controlByteFor(first)
+        if (ctrlState == StickyCtrlState.ARMED_ONCE) {
+            ctrlState = StickyCtrlState.OFF
+        }
+        if (ctrlByte != null) {
+            val rest = text.substring(1).replace("\n", "\r").toByteArray(Charsets.UTF_8)
+            return byteArrayOf(ctrlByte) + rest
+        }
+        return text.replace("\n", "\r").toByteArray(Charsets.UTF_8)
+    }
+
+    fun encodePromptComposerSubmit(promptText: String, submitEnter: Boolean = true): ByteArray {
+        if (promptText.isEmpty()) return if (submitEnter) byteArrayOf(0x0D) else ByteArray(0)
+        val normalized = promptText.replace("\r\n", "\n")
+        val body = if (normalized.contains('\n')) {
+            // Wrap multiline prompts in bracketed paste so interactive CLIs receive all lines cleanly.
+            "\u001B[200~$normalized\u001B[201~"
+        } else {
+            normalized
+        }
+        val payload = if (submitEnter) "$body\r" else body
+        return payload.toByteArray(Charsets.UTF_8)
+    }
+
+    private fun controlByteFor(c: Char): Byte? = when (c) {
+        in 'a'..'z' -> (c.code - 'a'.code + 1).toByte()
+        in 'A'..'Z' -> (c.code - 'A'.code + 1).toByte()
+        '@' -> 0x00.toByte()
+        '[' -> 0x1B.toByte()
+        '\\' -> 0x1C.toByte()
+        ']' -> 0x1D.toByte()
+        '^' -> 0x1E.toByte()
+        '_' -> 0x1F.toByte()
+        '?' -> 0x7F.toByte()
+        else -> null
+    }
+
+    companion object {
+        const val MIN_FONT_SP = 10f
+        const val MAX_FONT_SP = 24f
+
+        fun clampFontSizeSp(sp: Float): Float = sp.coerceIn(MIN_FONT_SP, MAX_FONT_SP)
+
+        fun computeGridDimensions(
+            viewportWidthPx: Float,
+            viewportHeightPx: Float,
+            cellWidthPx: Float,
+            cellHeightPx: Float
+        ): Pair<Int, Int> {
+            if (viewportWidthPx <= 0f || viewportHeightPx <= 0f ||
+                cellWidthPx <= 0f || cellHeightPx <= 0f
+            ) {
+                return 80 to 24
+            }
+            val cols = (viewportWidthPx / cellWidthPx).toInt().coerceIn(20, 240)
+            val rows = (viewportHeightPx / cellHeightPx).toInt().coerceIn(8, 120)
+            return cols to rows
+        }
+    }
+}
