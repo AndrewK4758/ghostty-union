@@ -106,6 +106,10 @@ QByteArray generateStarterConfigTemplate() {
 [session]
 # auto_restore = true
 # pane_history_retention_hours = 24 # 1 .. 8760
+# daemon_enabled = false            # Opt-in persistent session daemon for mobile handoff
+# Optional [mobile] table:
+#   relay_url = ""                  # wss:// relay URL (GHOSTTY_UNION_RELAY_URL takes precedence)
+#   idle_timeout_minutes = 30       # 1 .. 240
 
 [telemetry]
 # visible = true

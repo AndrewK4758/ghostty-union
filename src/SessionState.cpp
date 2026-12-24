@@ -391,6 +391,9 @@ bool saveToFile(const SessionState &state, const QString &filePath) {
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         return false;
     }
+#ifndef Q_OS_WIN
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#endif
     const QJsonDocument doc(toJson(state));
     const QByteArray bytes = doc.toJson(QJsonDocument::Indented);
     if (file.write(bytes) != bytes.size()) {
