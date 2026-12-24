@@ -19,6 +19,13 @@ interface NativeNoiseBridge {
     fun close()
 }
 
+interface NativeSnapshotAssemblerBridge {
+    fun begin(paneId: String, seq: Long, format: Int, codec: Int, vtVersion: String): Boolean
+    fun feed(paneId: String, seq: Long, chunkIndex: Int, data: ByteArray): Boolean
+    fun finish(paneId: String, seq: Long, sha256: ByteArray, uncompressedSize: Long): ByteArray?
+    fun close()
+}
+
 interface NativeTerminalBridge {
     fun feedVt(bytes: ByteArray): Boolean
     fun applyBinarySnapshot(bytes: ByteArray): Boolean
@@ -133,17 +140,69 @@ object NativeBridge {
         val handle = nativeNoiseCreate(clientPrivB64, expectedHostPubB64)
         if (handle == 0L) return null
         return object : NativeNoiseBridge {
-            @Volatile private var ptr = handle
-            override fun startXX(): ByteArray? = if (ptr != 0L) nativeNoiseStartXX(ptr) else null
-            override fun startIK(): ByteArray? = if (ptr != 0L) nativeNoiseStartIK(ptr) else null
-            override fun handleOuterMessage(outerBytes: ByteArray): NoiseStepResult? =
+            private val lock = Any()
+            private var ptr = handle
+
+            override fun startXX(): ByteArray? = synchronized(lock) {
+                if (ptr != 0L) nativeNoiseStartXX(ptr) else null
+            }
+
+            override fun startIK(): ByteArray? = synchronized(lock) {
+                if (ptr != 0L) nativeNoiseStartIK(ptr) else null
+            }
+
+            override fun handleOuterMessage(outerBytes: ByteArray): NoiseStepResult? = synchronized(lock) {
                 if (ptr != 0L) unpackNoiseStep(nativeNoiseHandleOuter(ptr, outerBytes)) else null
-            override fun encryptInnerFrame(innerBytes: ByteArray): ByteArray? =
+            }
+
+            override fun encryptInnerFrame(innerBytes: ByteArray): ByteArray? = synchronized(lock) {
                 if (ptr != 0L) nativeNoiseEncrypt(ptr, innerBytes) else null
-            override fun close() {
+            }
+
+            override fun close() = synchronized(lock) {
                 val p = ptr
                 ptr = 0L
                 if (p != 0L) nativeNoiseDestroy(p)
+            }
+        }
+    }
+
+    fun openSnapshotAssembler(): NativeSnapshotAssemblerBridge {
+        ensureLoaded()
+        val handle = nativeSnapshotAssemblerCreate()
+        return object : NativeSnapshotAssemblerBridge {
+            private val lock = Any()
+            private var ptr = handle
+
+            override fun begin(
+                paneId: String,
+                seq: Long,
+                format: Int,
+                codec: Int,
+                vtVersion: String
+            ): Boolean = synchronized(lock) {
+                ptr != 0L && nativeSnapshotAssemblerBegin(ptr, paneId, seq, format, codec, vtVersion)
+            }
+
+            override fun feed(paneId: String, seq: Long, chunkIndex: Int, data: ByteArray): Boolean =
+                synchronized(lock) {
+                    ptr != 0L && nativeSnapshotAssemblerFeed(ptr, paneId, seq, chunkIndex, data)
+                }
+
+            override fun finish(
+                paneId: String,
+                seq: Long,
+                sha256: ByteArray,
+                uncompressedSize: Long
+            ): ByteArray? = synchronized(lock) {
+                if (ptr != 0L) nativeSnapshotAssemblerFinish(ptr, paneId, seq, sha256, uncompressedSize)
+                else null
+            }
+
+            override fun close() = synchronized(lock) {
+                val p = ptr
+                ptr = 0L
+                if (p != 0L) nativeSnapshotAssemblerDestroy(p)
             }
         }
     }
@@ -153,20 +212,46 @@ object NativeBridge {
         val handle = nativeTerminalCreate(cols, rows)
         if (handle == 0L) return null
         return object : NativeTerminalBridge {
-            @Volatile private var ptr = handle
-            override fun feedVt(bytes: ByteArray) = ptr != 0L && nativeTerminalFeedVt(ptr, bytes)
-            override fun applyBinarySnapshot(bytes: ByteArray) =
+            private val lock = Any()
+            private var ptr = handle
+
+            override fun feedVt(bytes: ByteArray) = synchronized(lock) {
+                ptr != 0L && nativeTerminalFeedVt(ptr, bytes)
+            }
+
+            override fun applyBinarySnapshot(bytes: ByteArray) = synchronized(lock) {
                 ptr != 0L && nativeTerminalApplyBinarySnapshot(ptr, bytes)
-            override fun applyFormatterSnapshot(bytes: ByteArray, cols: Int, rows: Int) =
+            }
+
+            override fun applyFormatterSnapshot(bytes: ByteArray, cols: Int, rows: Int) = synchronized(lock) {
                 ptr != 0L && nativeTerminalApplyFormatterSnapshot(ptr, bytes, cols, rows)
-            override fun encodePaste(text: String, allowUnsafe: Boolean) =
+            }
+
+            override fun encodePaste(text: String, allowUnsafe: Boolean) = synchronized(lock) {
                 if (ptr != 0L) nativeTerminalEncodePaste(ptr, text, allowUnsafe) else null
-            override fun resize(cols: Int, rows: Int) = ptr != 0L && nativeTerminalResize(ptr, cols, rows)
-            override fun scrollDelta(deltaLines: Int) = ptr != 0L && nativeTerminalScrollDelta(ptr, deltaLines)
-            override fun scrollToBottom() = ptr != 0L && nativeTerminalScrollToBottom(ptr)
-            override fun isCompressHistorySupported() = ptr != 0L && nativeTerminalCompressSupported(ptr)
-            override fun packRenderFrame() = if (ptr != 0L) nativeTerminalPackRenderFrame(ptr) else null
-            override fun close() {
+            }
+
+            override fun resize(cols: Int, rows: Int) = synchronized(lock) {
+                ptr != 0L && nativeTerminalResize(ptr, cols, rows)
+            }
+
+            override fun scrollDelta(deltaLines: Int) = synchronized(lock) {
+                ptr != 0L && nativeTerminalScrollDelta(ptr, deltaLines)
+            }
+
+            override fun scrollToBottom() = synchronized(lock) {
+                ptr != 0L && nativeTerminalScrollToBottom(ptr)
+            }
+
+            override fun isCompressHistorySupported() = synchronized(lock) {
+                ptr != 0L && nativeTerminalCompressSupported(ptr)
+            }
+
+            override fun packRenderFrame() = synchronized(lock) {
+                if (ptr != 0L) nativeTerminalPackRenderFrame(ptr) else null
+            }
+
+            override fun close() = synchronized(lock) {
                 val p = ptr
                 ptr = 0L
                 if (p != 0L) nativeTerminalDestroy(p)

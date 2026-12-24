@@ -2,6 +2,7 @@ package com.ghosttyunion.android
 
 import com.ghosttyunion.android.crypto.PairingUriValidator
 import com.ghosttyunion.android.crypto.RoomDerivation
+import com.ghosttyunion.android.network.OkHttpRelayTransport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -58,10 +59,13 @@ class PairingAndRoomTest {
         assertTrue(PairingUriValidator.parsePairingUri(loopbackUri, allowLoopbackWs = false).isFailure)
         assertTrue(PairingUriValidator.parsePairingUri(loopbackUri, allowLoopbackWs = true).isSuccess)
 
-        // Userinfo, query, fragment in relay rejected
+        // Userinfo, query, fragment, non-ASCII, and invalid port in relay rejected
         assertTrue(PairingUriValidator.validateRelayUrl("wss://user@relay.example.com").isFailure)
         assertTrue(PairingUriValidator.validateRelayUrl("wss://relay.example.com?x=1").isFailure)
         assertTrue(PairingUriValidator.validateRelayUrl("wss://relay.example.com#frag").isFailure)
+        assertTrue(PairingUriValidator.validateRelayUrl("wss://r\u00E9lay.example.com").isFailure)
+        assertTrue(PairingUriValidator.validateRelayUrl("wss://relay.example.com:0").isFailure)
+        assertTrue(PairingUriValidator.validateRelayUrl("wss://relay.example.com:99999").isFailure)
 
         // Padded base64url, unknown key, duplicate key, missing key, oversized/control host name
         assertTrue(PairingUriValidator.parsePairingUri(makeValidUri() + "&extra=1").isFailure)
@@ -124,6 +128,31 @@ class PairingAndRoomTest {
         val forgedToken = (if (r11.roomToken[0] == 'a') 'b' else 'a') + r11.roomToken.substring(1)
         assertFalse(
             RoomDerivation.verifyRotatePrepare(secret, 10L, 11L, r11.roomId, forgedToken)
+        )
+    }
+
+    @Test
+    fun normalizesRelayWebSocketUrlPathWithoutDuplicatingV1Relay() {
+        val roomId = "0123456789abcdef0123456789abcdef"
+        assertEquals(
+            "wss://relay.example.com/v1/relay?room=$roomId&role=client",
+            OkHttpRelayTransport.buildRelayWebSocketUrl("wss://relay.example.com", roomId, "client")
+        )
+        assertEquals(
+            "wss://relay.example.com/v1/relay?room=$roomId&role=client",
+            OkHttpRelayTransport.buildRelayWebSocketUrl("wss://relay.example.com/", roomId, "client")
+        )
+        assertEquals(
+            "wss://relay.example.com/v1/relay?room=$roomId&role=client",
+            OkHttpRelayTransport.buildRelayWebSocketUrl("wss://relay.example.com/v1/relay", roomId, "client")
+        )
+        assertEquals(
+            "wss://relay.example.com/v1/relay?room=$roomId&role=client",
+            OkHttpRelayTransport.buildRelayWebSocketUrl("wss://relay.example.com/v1/relay/", roomId, "client")
+        )
+        assertEquals(
+            "wss://relay.example.com:8443/custom/ws?room=$roomId&role=client",
+            OkHttpRelayTransport.buildRelayWebSocketUrl("wss://relay.example.com:8443/custom/ws", roomId, "client")
         )
     }
 }

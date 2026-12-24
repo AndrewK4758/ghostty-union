@@ -20,6 +20,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -117,10 +118,12 @@ class KeystoreAndInputTest {
         assertArrayEquals(byteArrayOf(0x04), enc.encodeTextInput("d"))
         assertEquals(StickyCtrlState.OFF, enc.tapCtrl())
 
-        // Multiline prompt composer wraps multiline prompts in bracketed paste + CR.
+        // Multiline prompt composer wraps multiline prompts in bracketed paste + CR and strips ESC/NUL.
         val multi = String(enc.encodePromptComposerSubmit("line one\nline two"))
         assertEquals("\u001B[200~line one\nline two\u001B[201~\r", multi)
         assertEquals("single prompt\r", String(enc.encodePromptComposerSubmit("single prompt")))
+        val breakoutAttempt = String(enc.encodePromptComposerSubmit("hi\u001B[201~evil\nnext"))
+        assertEquals("\u001B[200~hi[201~evil\nnext\u001B[201~\r", breakoutAttempt)
 
         // Pinch-to-zoom font clamping & grid dimension calculation.
         assertEquals(10f, TerminalKeyEncoder.clampFontSizeSp(4f))
@@ -157,5 +160,33 @@ class KeystoreAndInputTest {
         assertEquals(1, frame.cells.size)
         assertEquals("A", frame.cells[0].text)
         assertTrue(frame.cells[0].isBold)
+    }
+
+    @Test
+    fun keystoreStoreRefusesSymlinkTargetFailClosed() {
+        val events = ArrayList<ObservabilityEvent>()
+        val target = File(tempFolder.root, "real_target.enc").apply { writeText("decoy") }
+        val link = File(tempFolder.root, "paired_hosts_link.enc")
+        Files.createSymbolicLink(link.toPath(), target.toPath())
+
+        val store = DeviceKeystoreStore(link, JvmAesGcmEngine()) { events.add(it) }
+        assertTrue(store.loadProfiles().isFailure)
+        val profile = PairedHostProfile(
+            hostId = "h1",
+            hostName = "box",
+            relayUrl = "wss://relay.example.com",
+            admitHex64 = "0".repeat(64),
+            hostStaticPubB64Url = "A".repeat(43),
+            roomSecretB64Url = "B".repeat(43),
+            clientPrivateKeyB64Url = "C".repeat(43),
+            clientPublicKeyB64Url = "D".repeat(43),
+            pairedAtUtcSec = 100L
+        )
+        assertTrue(store.saveProfile(profile).isFailure)
+        assertTrue(
+            events.any {
+                it.seamType == ObservabilitySeamType.DELTA_AUDIT_GAP && it.detail == "store_file_is_symlink"
+            }
+        )
     }
 }

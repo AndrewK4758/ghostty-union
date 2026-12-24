@@ -31,6 +31,8 @@ import kotlin.math.ceil
 fun TerminalCanvas(
     frame: TerminalRenderFrame,
     fontSizeSp: Float,
+    isConnected: Boolean,
+    activePaneId: String?,
     onFontSizeChange: (Float) -> Unit,
     onScrollDelta: (Int) -> Unit,
     onDebouncedGridResize: (cols: Int, rows: Int) -> Unit,
@@ -67,8 +69,16 @@ fun TerminalCanvas(
 
     var lastEmittedCols by remember { mutableIntStateOf(0) }
     var lastEmittedRows by remember { mutableIntStateOf(0) }
-    LaunchedEffect(targetCols, targetRows) {
-        if (canvasSize.width == 0 || canvasSize.height == 0) return@LaunchedEffect
+    LaunchedEffect(isConnected, activePaneId) {
+        if (!isConnected) {
+            lastEmittedCols = 0
+            lastEmittedRows = 0
+        }
+    }
+    LaunchedEffect(targetCols, targetRows, isConnected, activePaneId) {
+        if (!isConnected || activePaneId == null || canvasSize.width == 0 || canvasSize.height == 0) {
+            return@LaunchedEffect
+        }
         delay(250L)
         if (targetCols != lastEmittedCols || targetRows != lastEmittedRows) {
             lastEmittedCols = targetCols

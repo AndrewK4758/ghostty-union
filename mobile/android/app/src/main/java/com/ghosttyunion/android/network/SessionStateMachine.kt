@@ -9,17 +9,7 @@ import com.ghosttyunion.android.model.ObservabilityEvent
 import com.ghosttyunion.android.model.ObservabilitySeamType
 import com.ghosttyunion.android.model.PairedHostProfile
 import com.ghosttyunion.android.model.PaneSummary
-import com.ghosttyunion.android.nativebridge.NativeNoiseBridge
 import java.util.UUID
-
-internal class SessionSlot(
-    val socket: RelaySocketHandle,
-    val noise: NativeNoiseBridge,
-    val epoch: Long,
-    val isPairing: Boolean,
-    val isOverlap: Boolean,
-    var pingNonce: Long = 0L
-)
 
 class SessionStateMachine(
     private val transportFactory: RelayTransportFactory,
@@ -46,6 +36,7 @@ class SessionStateMachine(
     internal var pausedForScreenOff: Boolean = false
     internal var skewEpochsRemaining: ArrayDeque<Long> = ArrayDeque()
     internal var pendingReconnectFlushPane: String? = null
+    internal var awaitingResyncTelemetryPane: String? = null
 
     private var lastNetworkHandle: Long = -1L
     private var nextPingNonce: Long = 1L
@@ -197,6 +188,7 @@ class SessionStateMachine(
         activeProfile = null
         pausedForScreenOff = false
         pendingReconnectFlushPane = null
+        awaitingResyncTelemetryPane = null
         status = ConnectionStatus.DISCONNECTED
         statusDetail = ""
         publishUi()
@@ -234,28 +226,39 @@ class SessionStateMachine(
             emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "noise_init_failed")
             return
         }
-        lateinit var slotRef: SessionSlot
-        val listener = object : RelaySocketListener {
-            override fun onOpen(socket: RelaySocketHandle) = handleOpen(slotRef)
-            override fun onBinaryMessage(socket: RelaySocketHandle, bytes: ByteArray) =
-                handleBinary(slotRef, bytes)
-            override fun onClosed(socket: RelaySocketHandle, code: Int, reason: String) =
-                synchronized(this@SessionStateMachine) { handler.handleClosed(slotRef, code, reason) }
-            override fun onFailure(socket: RelaySocketHandle, httpStatus: Int?, message: String) =
-                synchronized(this@SessionStateMachine) { handler.handleFailure(slotRef, httpStatus, message) }
+        // Pre-bind slot and deferred socket handle BEFORE connect() so fast/synchronous callbacks never race.
+        val deferredSocket = DeferredRelaySocketHandle()
+        val slot = SessionSlot(deferredSocket, noise, epoch, isPairing, isOverlap)
+        if (isOverlap) {
+            overlap?.let { closeSlot(it) }
+            overlap = slot
+        } else {
+            primary?.let { closeSlot(it) }
+            primary = slot
         }
-        val sock = transportFactory.connect(
+        val listener = object : RelaySocketListener {
+            override fun onOpen(socket: RelaySocketHandle) {
+                deferredSocket.attach(socket)
+                handleOpen(slot)
+            }
+            override fun onBinaryMessage(socket: RelaySocketHandle, bytes: ByteArray) {
+                deferredSocket.attach(socket)
+                handleBinary(slot, bytes)
+            }
+            override fun onClosed(socket: RelaySocketHandle, code: Int, reason: String) {
+                deferredSocket.attach(socket)
+                synchronized(this@SessionStateMachine) { handler.handleClosed(slot, code, reason) }
+            }
+            override fun onFailure(socket: RelaySocketHandle, httpStatus: Int?, message: String) {
+                deferredSocket.attach(socket)
+                synchronized(this@SessionStateMachine) { handler.handleFailure(slot, httpStatus, message) }
+            }
+        }
+        val realSock = transportFactory.connect(
             RelayConnectParams(profile.relayUrl, derived.roomId, derived.roomToken, profile.admitHex64),
             listener
         )
-        slotRef = SessionSlot(sock, noise, epoch, isPairing, isOverlap)
-        if (isOverlap) {
-            overlap?.let { closeSlot(it) }
-            overlap = slotRef
-        } else {
-            primary?.let { closeSlot(it) }
-            primary = slotRef
-        }
+        deferredSocket.attach(realSock)
     }
 
     internal fun reconnectNow(profile: PairedHostProfile) {
@@ -281,6 +284,14 @@ class SessionStateMachine(
     @Synchronized
     private fun handleBinary(slot: SessionSlot, outerBytes: ByteArray) {
         if (slot !== primary && slot !== overlap) return
+        if (outerBytes.isNotEmpty() && (outerBytes[0].toInt() and 0xFF) == 0x03 &&
+            outerBytes.size > MAX_VALID_TRANSPORT_OUTER_BYTES
+        ) {
+            emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "outer_transport_frame_too_large")
+            lastErrorReason = "Oversized transport frame rejected"
+            publishUi()
+            return
+        }
         val step = slot.noise.handleOuterMessage(outerBytes)
         if (step == null) {
             emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "noise_verify_failed")
@@ -330,6 +341,7 @@ class SessionStateMachine(
     }
 
     internal fun sendPaneAttach(slot: SessionSlot, paneId: String, forceFormatter: Boolean) {
+        awaitingResyncTelemetryPane = paneId
         sendEncrypted(
             slot,
             RemoteWireFrame.PaneAttach(
@@ -372,5 +384,9 @@ class SessionStateMachine(
 
     internal fun publishUi() {
         callbacks.onUiChanged(snapshot())
+    }
+
+    companion object {
+        const val MAX_VALID_TRANSPORT_OUTER_BYTES = 1_048_598
     }
 }

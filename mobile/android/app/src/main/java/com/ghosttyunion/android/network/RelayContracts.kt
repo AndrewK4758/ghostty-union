@@ -6,11 +6,39 @@ import com.ghosttyunion.android.model.PairedHostProfile
 import com.ghosttyunion.android.model.PaneSummary
 import com.ghosttyunion.android.model.TerminalRenderFrame
 import com.ghosttyunion.android.nativebridge.NativeNoiseBridge
+import java.util.concurrent.atomic.AtomicReference
 
 interface RelaySocketHandle {
     fun sendBinary(bytes: ByteArray): Boolean
     fun close(code: Int = 1000, reason: String = "normal")
 }
+
+internal class DeferredRelaySocketHandle : RelaySocketHandle {
+    private val ref = AtomicReference<RelaySocketHandle?>(null)
+    @Volatile private var closedBeforeAttach = false
+
+    fun attach(real: RelaySocketHandle) {
+        if (ref.compareAndSet(null, real) && closedBeforeAttach) {
+            try { real.close() } catch (_: Exception) {}
+        }
+    }
+
+    override fun sendBinary(bytes: ByteArray): Boolean = ref.get()?.sendBinary(bytes) ?: false
+
+    override fun close(code: Int, reason: String) {
+        closedBeforeAttach = true
+        ref.get()?.close(code, reason)
+    }
+}
+
+internal class SessionSlot(
+    val socket: DeferredRelaySocketHandle,
+    val noise: NativeNoiseBridge,
+    val epoch: Long,
+    val isPairing: Boolean,
+    var isOverlap: Boolean,
+    var pingNonce: Long = 0L
+)
 
 interface RelaySocketListener {
     fun onOpen(socket: RelaySocketHandle)

@@ -104,8 +104,10 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
 
     private fun handlePong(slot: SessionSlot, pong: RemoteWireFrame.Pong) {
         if (slot === sm.overlap && pong.nonce == slot.pingNonce) {
+            // Mutate in place to preserve slot reference identity for listener callbacks.
             val old = sm.primary
-            sm.primary = SessionSlot(slot.socket, slot.noise, slot.epoch, isPairing = false, isOverlap = false)
+            slot.isOverlap = false
+            sm.primary = slot
             sm.overlap = null
             old?.let { sm.closeSlot(it) }
             sm.publishUi()
@@ -139,7 +141,10 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         }
         if (sm.terminalSink.applyDelta(plain)) {
             sm.lastSeenSeqByPane[delta.paneId] = delta.seq
-            sm.emitEvent(ObservabilitySeamType.RULE_DIVERGENCE, "handoff.resync.path", "delta_replay")
+            if (sm.awaitingResyncTelemetryPane == delta.paneId) {
+                sm.awaitingResyncTelemetryPane = null
+                sm.emitEvent(ObservabilitySeamType.RULE_DIVERGENCE, "handoff.resync.path", "delta_replay")
+            }
             sm.publishUi()
         }
     }
@@ -178,6 +183,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         val ok = if (sm.snapshotInFlightFormat == WireFrameCodec.SNAPSHOT_FORMAT_BINARY) {
             val applied = sm.terminalSink.applyBinarySnapshot(inflated)
             if (applied) {
+                if (sm.awaitingResyncTelemetryPane == end.paneId) sm.awaitingResyncTelemetryPane = null
                 sm.emitEvent(ObservabilitySeamType.RULE_DIVERGENCE, "handoff.resync.path", "snapshot_binary")
                 true
             } else {
@@ -192,6 +198,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
                 inflated, pane?.cols ?: sm.desiredCols, pane?.rows ?: sm.desiredRows
             )
             if (applied) {
+                if (sm.awaitingResyncTelemetryPane == end.paneId) sm.awaitingResyncTelemetryPane = null
                 sm.emitEvent(ObservabilitySeamType.RULE_DIVERGENCE, "handoff.resync.path", "formatter_fallback")
             }
             applied

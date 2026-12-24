@@ -44,8 +44,8 @@ object PairingUriValidator {
         if (relayUrl.isEmpty() || relayUrl.length > 2048) {
             return Result.failure(IllegalArgumentException("invalid relay URL length"))
         }
-        if (relayUrl.any { it.code < 0x20 || it.code == 0x7F || it.isWhitespace() }) {
-            return Result.failure(IllegalArgumentException("control or whitespace char in relay URL"))
+        if (relayUrl.any { it.code < 0x20 || it.code >= 0x7F || it.isWhitespace() }) {
+            return Result.failure(IllegalArgumentException("non-ASCII, control, or whitespace char in relay URL"))
         }
         if (relayUrl.contains('?') || relayUrl.contains('#') || relayUrl.contains('@')) {
             return Result.failure(IllegalArgumentException("query, fragment, or userinfo disallowed in relay URL"))
@@ -59,6 +59,9 @@ object PairingUriValidator {
         val host = uri.host?.lowercase() ?: return Result.failure(IllegalArgumentException("missing host"))
         if (uri.userInfo != null) {
             return Result.failure(IllegalArgumentException("userinfo disallowed"))
+        }
+        if (uri.port != -1 && uri.port !in 1..65535) {
+            return Result.failure(IllegalArgumentException("invalid relay URL port"))
         }
         if (scheme == "wss") {
             return Result.success(relayUrl.trimEnd('/'))

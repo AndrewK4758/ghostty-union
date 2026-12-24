@@ -3,6 +3,7 @@ package com.ghosttyunion.android
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +20,7 @@ import com.ghosttyunion.android.model.PairedHostProfile
 import com.ghosttyunion.android.model.TerminalRenderFrame
 import com.ghosttyunion.android.nativebridge.NativeBridge
 import com.ghosttyunion.android.nativebridge.NativeNoiseBridge
+import com.ghosttyunion.android.nativebridge.NativeSnapshotAssemblerBridge
 import com.ghosttyunion.android.nativebridge.NativeTerminalBridge
 import com.ghosttyunion.android.network.AndroidNetworkAndScreenMonitor
 import com.ghosttyunion.android.network.NoiseBridgeFactory
@@ -37,7 +39,7 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     private lateinit var store: DeviceKeystoreStore
     private lateinit var terminalBridge: NativeTerminalBridge
-    private var snapshotAssemblerPtr: Long = 0L
+    private lateinit var snapshotAssembler: NativeSnapshotAssemblerBridge
     private lateinit var sessionMachine: SessionStateMachine
     private lateinit var monitor: AndroidNetworkAndScreenMonitor
     private val keyEncoder = TerminalKeyEncoder()
@@ -46,15 +48,18 @@ class MainActivity : ComponentActivity() {
     private val savedHosts = MutableStateFlow<List<PairedHostProfile>>(emptyList())
     private val ctrlState = MutableStateFlow(StickyCtrlState.OFF)
     private val pairingError = MutableStateFlow<String?>(null)
+    private val composerDraft = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Prevent live terminal output and pairing URIs from leaking into Android Recents screenshots.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 
         NativeBridge.ensureLoaded()
         terminalBridge = requireNotNull(NativeBridge.openTerminal(80, 24)) {
             "Failed to initialize native terminal bridge"
         }
-        snapshotAssemblerPtr = NativeBridge.nativeSnapshotAssemblerCreate()
+        snapshotAssembler = NativeBridge.openSnapshotAssembler()
 
         store = DeviceKeystoreStore(
             storeFile = File(filesDir, "paired_hosts.enc"),
@@ -73,27 +78,21 @@ class MainActivity : ComponentActivity() {
                 format: Int,
                 codec: Int,
                 vtVersion: String
-            ): Boolean = NativeBridge.nativeSnapshotAssemblerBegin(
-                snapshotAssemblerPtr, paneId, seq, format, codec, vtVersion
-            )
+            ): Boolean = snapshotAssembler.begin(paneId, seq, format, codec, vtVersion)
 
             override fun feedSnapshotChunk(
                 paneId: String,
                 seq: Long,
                 chunkIndex: Int,
                 data: ByteArray
-            ): Boolean = NativeBridge.nativeSnapshotAssemblerFeed(
-                snapshotAssemblerPtr, paneId, seq, chunkIndex, data
-            )
+            ): Boolean = snapshotAssembler.feed(paneId, seq, chunkIndex, data)
 
             override fun finishSnapshot(
                 paneId: String,
                 seq: Long,
                 sha256: ByteArray,
                 uncompressedSize: Long
-            ): ByteArray? = NativeBridge.nativeSnapshotAssemblerFinish(
-                snapshotAssemblerPtr, paneId, seq, sha256, uncompressedSize
-            )
+            ): ByteArray? = snapshotAssembler.finish(paneId, seq, sha256, uncompressedSize)
 
             override fun applyDelta(plainVtBytes: ByteArray): Boolean =
                 terminalBridge.feedVt(plainVtBytes)
@@ -156,6 +155,7 @@ class MainActivity : ComponentActivity() {
                 val hosts by savedHosts.collectAsState()
                 val ctrl by ctrlState.collectAsState()
                 val err by pairingError.collectAsState()
+                val draft by composerDraft.collectAsState()
 
                 if (snap.status == ConnectionStatus.DISCONNECTED || snap.status == ConnectionStatus.AUTH_ERROR) {
                     PairingScreen(
@@ -175,6 +175,8 @@ class MainActivity : ComponentActivity() {
                     SessionScreen(
                         snapshot = snap,
                         ctrlState = ctrl,
+                        composerDraft = draft,
+                        onComposerDraftConsumed = { composerDraft.value = null },
                         onSelectPane = { sessionMachine.selectPane(it) },
                         onTapCtrl = { ctrlState.value = keyEncoder.tapCtrl() },
                         onAccessoryKey = ::handleAccessoryKey,
@@ -228,8 +230,11 @@ class MainActivity : ComponentActivity() {
     private fun handlePasteClipboard() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-        if (clip.isNotEmpty()) {
-            sessionMachine.sendClipboardPaste(clip, allowUnsafe = true)
+        if (clip.isEmpty()) return
+        // Fail-safe against paste injection: try safe paste first; route rejected multi-line
+        // clipboard content into the multiline composer for explicit operator review.
+        if (!sessionMachine.sendClipboardPaste(clip, allowUnsafe = false)) {
+            composerDraft.value = clip
         }
     }
 
@@ -242,10 +247,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         if (::monitor.isInitialized) monitor.stop()
         if (::sessionMachine.isInitialized) sessionMachine.disconnect()
-        if (snapshotAssemblerPtr != 0L) {
-            NativeBridge.nativeSnapshotAssemblerDestroy(snapshotAssemblerPtr)
-            snapshotAssemblerPtr = 0L
-        }
+        if (::snapshotAssembler.isInitialized) snapshotAssembler.close()
         if (::terminalBridge.isInitialized) terminalBridge.close()
     }
 }

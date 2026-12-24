@@ -27,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,8 @@ import com.ghosttyunion.android.network.SessionUiSnapshot
 fun SessionScreen(
     snapshot: SessionUiSnapshot,
     ctrlState: StickyCtrlState,
+    composerDraft: String?,
+    onComposerDraftConsumed: () -> Unit,
     onSelectPane: (String) -> Unit,
     onTapCtrl: () -> Unit,
     onAccessoryKey: (AccessoryKey) -> Unit,
@@ -69,6 +72,14 @@ fun SessionScreen(
     var showComposer by remember { mutableStateOf(false) }
     var composerText by remember { mutableStateOf("") }
     var directInputText by remember { mutableStateOf("") }
+
+    LaunchedEffect(composerDraft) {
+        if (composerDraft != null) {
+            composerText = composerDraft
+            showComposer = true
+            onComposerDraftConsumed()
+        }
+    }
 
     val activePane = snapshot.panes.find { it.paneId == snapshot.activePaneId }
 
@@ -94,6 +105,8 @@ fun SessionScreen(
             TerminalCanvas(
                 frame = snapshot.renderFrame,
                 fontSizeSp = fontSizeSp,
+                isConnected = snapshot.status == ConnectionStatus.CONNECTED,
+                activePaneId = snapshot.activePaneId,
                 onFontSizeChange = { fontSizeSp = it },
                 onScrollDelta = onScrollDelta,
                 onDebouncedGridResize = onDebouncedResize

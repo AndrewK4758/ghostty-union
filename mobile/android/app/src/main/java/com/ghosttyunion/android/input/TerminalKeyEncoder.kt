@@ -77,7 +77,11 @@ class TerminalKeyEncoder {
 
     fun encodePromptComposerSubmit(promptText: String, submitEnter: Boolean = true): ByteArray {
         if (promptText.isEmpty()) return if (submitEnter) byteArrayOf(0x0D) else ByteArray(0)
-        val normalized = promptText.replace("\r\n", "\n")
+        // Strip raw ESC and NUL so pasted drafts can never break out of bracketed paste.
+        val normalized = promptText
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .filter { it != '\u001B' && it != '\u0000' }
         val body = if (normalized.contains('\n')) {
             // Wrap multiline prompts in bracketed paste so interactive CLIs receive all lines cleanly.
             "\u001B[200~$normalized\u001B[201~"

@@ -15,7 +15,9 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import java.net.URI
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class OkHttpRelayTransport(
     private val allowLoopbackWs: Boolean = false
@@ -39,9 +41,12 @@ class OkHttpRelayTransport(
         params: RelayConnectParams,
         listener: RelaySocketListener
     ): RelaySocketHandle {
-        val baseUrl = PairingUriValidator.validateRelayUrl(params.relayUrl, allowLoopbackWs)
-            .getOrThrow()
-        val wsUrl = "$baseUrl/v1/relay?room=${params.roomId}&role=${params.role}"
+        val wsUrl = buildRelayWebSocketUrl(
+            relayUrl = params.relayUrl,
+            roomId = params.roomId,
+            role = params.role,
+            allowLoopbackWs = allowLoopbackWs
+        )
 
         val request = Request.Builder()
             .url(wsUrl)
@@ -49,38 +54,65 @@ class OkHttpRelayTransport(
             .header("X-Room-Token", params.roomToken)
             .build()
 
-        lateinit var handle: RelaySocketHandle
+        // Pre-allocate handle backed by AtomicReference BEFORE newWebSocket() so fast
+        // background callbacks can never race with handle initialization.
+        val wsRef = AtomicReference<WebSocket?>(null)
+        val handle = object : RelaySocketHandle {
+            override fun sendBinary(bytes: ByteArray): Boolean =
+                wsRef.get()?.send(bytes.toByteString()) ?: false
+
+            override fun close(code: Int, reason: String) {
+                wsRef.get()?.close(code, reason)
+            }
+        }
+
         val ws = client.newWebSocket(
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    wsRef.compareAndSet(null, webSocket)
                     listener.onOpen(handle)
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    wsRef.compareAndSet(null, webSocket)
                     listener.onBinaryMessage(handle, bytes.toByteArray())
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    wsRef.compareAndSet(null, webSocket)
                     webSocket.close(code, reason)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    wsRef.compareAndSet(null, webSocket)
                     listener.onClosed(handle, code, reason)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    wsRef.compareAndSet(null, webSocket)
                     listener.onFailure(handle, response?.code, t.javaClass.simpleName)
                 }
             }
         )
-        handle = object : RelaySocketHandle {
-            override fun sendBinary(bytes: ByteArray): Boolean = ws.send(bytes.toByteString())
-            override fun close(code: Int, reason: String) {
-                ws.close(code, reason)
-            }
-        }
+        wsRef.compareAndSet(null, ws)
         return handle
+    }
+
+    companion object {
+        // Matches daemon WsClientCodec path normalization: appends /v1/relay only when path is empty or "/".
+        fun buildRelayWebSocketUrl(
+            relayUrl: String,
+            roomId: String,
+            role: String,
+            allowLoopbackWs: Boolean = false
+        ): String {
+            val baseUrl = PairingUriValidator.validateRelayUrl(relayUrl, allowLoopbackWs).getOrThrow()
+            val parsed = URI(baseUrl)
+            val rawPath = parsed.rawPath.orEmpty().trimEnd('/')
+            val endpointBase = if (rawPath.isEmpty()) "$baseUrl/v1/relay" else baseUrl
+            return "$endpointBase?room=$roomId&role=$role"
+        }
     }
 }
 
