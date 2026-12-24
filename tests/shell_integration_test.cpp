@@ -112,7 +112,8 @@ void ShellIntegrationTest::testLiveZshPromptOneHandoffSecretFilterAndOptOut() {
         "print -r -- \"|STATE=$_ghostty_state|PS1=$PS1|HASOLD=${preexec_functions[(Ie)_ghostty_preexec]}|\""
     ));
     QVERIFY(!coordOut.contains("OLD_PREEXEC") && coordOut.count("\x1b]133;C") == 1);
-    QVERIFY(coordOut.contains("\x1b]133;C;cmdline_url=git%20commit%20-m%20%27a%3Bb%3Dc%20100%25%20caf%C3%A9%27\x07"));
+    QVERIFY2(coordOut.contains("\x1b]133;C;cmdline_url=git%20commit%20-m%20%27a%3Bb%3Dc%20100%25%20caf%C3%A9%27\x07"),
+             QByteArray("coordOut=" + coordOut + " hex=" + coordOut.toHex()).constData());
     QVERIFY(coordOut.contains("\x1b]2;git commit -m 'a;b=c 100% caf") && coordOut.contains("\x1b[0 q") && coordOut.contains("|STATE=1|PS1=$ |HASOLD=0|"));
 
     // Standalone Zsh (no Ghostty): PS1 receives leading 133;P;k=i and trailing 133;B, preexec emits cmdline_url.

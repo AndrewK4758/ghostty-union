@@ -353,18 +353,18 @@ private Q_SLOTS:
 
         // 2. Rewriting identical bytes is suppressed by SHA-256 content-hash dedup.
         QVERIFY(atomicWriteFile(path, updatedBytes));
-        QTest::qWait(400);
+        QTest::qWait(800);
         QCOMPARE(spy.count(), 1);
         QCOMPARE(watcher.reloadEpoch(), uint64_t{1});
 
         // 3. Manual reload cancels armed debounce timer and prevents stale auto-reload.
         const QByteArray manualBytes = "[config]\nauto_reload = true\n[font]\nsize = 15.0\n";
         QVERIFY(atomicWriteFile(path, manualBytes));
-        QTest::qWait(50);
+        QTest::qWait(20);
         const ConfigLoadResult manualRes = loadAppConfig(cli, reloadRes.config, TargetOs::Linux, {}, {});
         const uint64_t epoch2 = watcher.notifyManualReload(manualRes.contentSha256, manualRes.config);
         QCOMPARE(epoch2, uint64_t{2});
-        QTest::qWait(400);
+        QTest::qWait(600);
         QCOMPARE(spy.count(), 1);
 
         // 4. Toggle-off stops watching so subsequent edits emit zero auto-reloads.

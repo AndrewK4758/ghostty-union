@@ -174,7 +174,7 @@ private Q_SLOTS:
         // 1. Without CLI --theme, NewWindow does not pin a CLI theme override on the spawned window.
         {
             CliConfigOverrides cli; cli.configPath = cfgPath;
-            const ConfigLoadResult loaded = loadAppConfig(cli, nullptr, TargetOs::Linux, {}, {});
+            const ConfigLoadResult loaded = loadAppConfig(cli, nullptr, GhosttyUnionShell::currentTargetOs(), {}, {});
             QVERIFY(!loaded.fatalError);
             MainWindow win1(m_tempDir.path(), nullptr, std::nullopt, makeTestProfile(),
                             loaded.config, cli, loaded.diagnostics);
@@ -215,7 +215,7 @@ private Q_SLOTS:
         {
             QVERIFY(writeFileBytes(cfgPath, solarToml));
             CliConfigOverrides cliPinned; cliPinned.configPath = cfgPath; cliPinned.themeOverride = ThemeId::Ollie;
-            const ConfigLoadResult pinned = loadAppConfig(cliPinned, nullptr, TargetOs::Linux, {}, {});
+            const ConfigLoadResult pinned = loadAppConfig(cliPinned, nullptr, GhosttyUnionShell::currentTargetOs(), {}, {});
             QVERIFY(!pinned.fatalError);
             MainWindow cliWin1(m_tempDir.path(), nullptr, cliPinned.themeOverride, makeTestProfile(),
                                pinned.config, cliPinned, pinned.diagnostics);
