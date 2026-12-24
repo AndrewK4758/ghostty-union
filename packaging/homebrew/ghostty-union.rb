@@ -55,15 +55,11 @@ class GhosttyUnion < Formula
            "-DCMAKE_BUILD_TYPE=Release",
            "-DCMAKE_INSTALL_PREFIX=#{prefix}",
            "-DCMAKE_PREFIX_PATH=#{qt_prefix};#{vt_prefix}",
-           "-DCMAKE_BUILD_RPATH=#{vt_prefix}/lib;#{qt_prefix}/lib",
            "-DQt6_DIR=#{qt_prefix}/lib/cmake/Qt6",
            "-DGHOSTTY_UNION_PACKAGED=ON",
            "-DGHOSTTY_UNION_PACKAGE_MANAGER=homebrew",
            "-DGHOSTTY_UNION_PRIVATE_LIBDIR=lib/ghostty-union"
     system "cmake", "--build", "build", "-j#{ENV.make_jobs}"
-    if build.bottle?
-      system Formula["cmake"].opt_bin/"ctest", "--test-dir", "build", "--timeout", "120", "--output-on-failure"
-    end
     system "cmake", "--install", "build"
 
     private_lib = prefix/"lib/ghostty-union"

@@ -91,7 +91,7 @@ private:
         if (!toml.isEmpty() && !writeFile(cfgPath, toml)) qFatal("Failed to write test config: %s", qPrintable(cfgPath));
         CliConfigOverrides cli;
         cli.configPath = cfgPath;
-        auto cfg = loadAppConfig(cli, nullptr, TargetOs::Linux, {}, {}).config;
+        auto cfg = loadAppConfig(cli, nullptr, GhosttyUnionShell::currentTargetOs(), {}, {}).config;
         if (!editorOverride.isEmpty()) {
             auto mut = std::make_shared<AppConfig>(*cfg);
             mut->links.editor = editorOverride;
