@@ -11,6 +11,10 @@
 
 #include <memory>
 
+#ifndef Q_OS_WIN
+#include <sys/stat.h>
+#endif
+
 namespace GhosttyUnionTest {
 
 class ShellTestIsolation {
@@ -87,6 +91,10 @@ public:
         setEnv("GHOSTTY_UNION_SESSION_PATH", rootDir.filePath(QStringLiteral("session.json")).toUtf8());
         setEnv("GHOSTTY_UNION_UPDATE_STATE_PATH", rootDir.filePath(QStringLiteral("update-state.json")).toUtf8());
         setEnv("GHOSTTY_UNION_HISTORY_DIR", m_historyPath.toUtf8());
+        setEnv("GHOSTTY_UNION_PAIRED_DEVICES_PATH", rootDir.filePath(QStringLiteral("paired-devices.json")).toUtf8());
+        setEnv("GHOSTTY_UNION_RELAY_ENV_PATH", rootDir.filePath(QStringLiteral("relay.env")).toUtf8());
+        setEnv("GHOSTTY_UNION_DAEMON_KEY_PATH", rootDir.filePath(QStringLiteral("daemon-identity.key")).toUtf8());
+        unsetEnv("GHOSTTY_UNION_RELAY_URL");
         setEnv("GHOSTTY_UNION_NO_UPDATE_CHECK", QByteArrayLiteral("1"));
         unsetEnv("GHOSTTY_UNION_NO_OSC133");
         unsetEnv("XDG_CURRENT_DESKTOP");
@@ -99,6 +107,14 @@ public:
         setEnv("XDG_DATA_HOME", xdgData.toUtf8());
         setEnv("XDG_CACHE_HOME", xdgCache.toUtf8());
         setEnv("XDG_STATE_HOME", xdgState.toUtf8());
+        m_shortRunDir = QStringLiteral("/tmp/gu-t-%1").arg(
+            QString::fromLatin1(QByteArray::number(reinterpret_cast<quintptr>(this), 16)));
+        QDir().mkpath(m_shortRunDir);
+#ifndef Q_OS_WIN
+        ::chmod(QFile::encodeName(m_shortRunDir).constData(), 0700);
+#endif
+        setEnv("XDG_RUNTIME_DIR", m_shortRunDir.toUtf8());
+        setEnv("GHOSTTY_UNION_DAEMON_SOCKET", QDir(m_shortRunDir).filePath(QStringLiteral("daemon.sock")).toUtf8());
         unsetEnv("HISTFILE");
         unsetEnv("ENV");
         unsetEnv("BASH_ENV");
@@ -135,6 +151,10 @@ public:
             m_isolatedQtGlobals = false;
         }
         m_root.reset();
+        if (!m_shortRunDir.isEmpty()) {
+            QDir(m_shortRunDir).removeRecursively();
+            m_shortRunDir.clear();
+        }
         m_homePath.clear();
         m_historyPath.clear();
         m_settingsPath.clear();
@@ -172,6 +192,7 @@ private:
     QString m_homePath;
     QString m_historyPath;
     QString m_settingsPath;
+    QString m_shortRunDir;
     QVector<SavedEnv> m_saved;
     bool m_prevTestMode = false;
     bool m_isolatedQtGlobals = false;

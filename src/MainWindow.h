@@ -29,6 +29,11 @@ class WorkspaceSetupDialog;
 namespace GhosttyUnionConfig {
 class AppConfigWatcher;
 }
+namespace GhosttyUnionHandoff {
+class LeasedCloseModal;
+class MobileHandoffController;
+class MobilePairDialog;
+}
 namespace GhosttyUnionWorkspace {
 struct WorkspacePreset;
 class WorkspaceRegistry;
@@ -51,7 +56,8 @@ public:
         const GhosttyUnionConfig::CliConfigOverrides &cliOverrides = {},
         const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics = {},
         GhosttyUnionConfig::AppConfigWatcher *configWatcher = nullptr,
-        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr);
+        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr,
+        GhosttyUnionHandoff::MobileHandoffController *handoffController = nullptr);
     explicit MainWindow(
         const GhosttyUnionSession::SessionWindowState &sessionState,
         QWidget *parent = nullptr,
@@ -60,7 +66,8 @@ public:
         const GhosttyUnionConfig::CliConfigOverrides &cliOverrides = {},
         const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics = {},
         GhosttyUnionConfig::AppConfigWatcher *configWatcher = nullptr,
-        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr);
+        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr,
+        GhosttyUnionHandoff::MobileHandoffController *handoffController = nullptr);
     ~MainWindow() override;
 
     void applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
@@ -73,6 +80,10 @@ public:
     void showWorkspaceSetupMenu();
     void openWorkspaceSetupDialog(bool captureCurrent = false);
     void openSavedCommandsDialog();
+    void openMobilePairDialog();
+    [[nodiscard]] GhosttyUnionHandoff::MobileHandoffController *handoffController() const;
+    [[nodiscard]] GhosttyUnionHandoff::MobilePairDialog *mobilePairDialog() const { return m_mobilePairModal; }
+    [[nodiscard]] GhosttyUnionHandoff::LeasedCloseModal *leasedCloseModal() const { return m_leasedCloseModal; }
     bool launchWorkspacePreset(const QString &presetId, bool openInNewWindow = false);
     [[nodiscard]] bool isAnyModalVisible() const;
     [[nodiscard]] bool shouldYieldShortcutDispatch() const;
@@ -125,7 +136,8 @@ private:
         const GhosttyUnionConfig::CliConfigOverrides &cliOverrides,
         const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics,
         GhosttyUnionConfig::AppConfigWatcher *configWatcher,
-        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry);
+        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry,
+        GhosttyUnionHandoff::MobileHandoffController *handoffController = nullptr);
 
     void initWindowChrome();
     void restoreSessionWindowState(const GhosttyUnionSession::SessionWindowState &sessionState);
@@ -143,6 +155,8 @@ private:
     void dismissTabRenameModal(bool restoreFocus);
     void applyPendingTabRename(const QString &newName);
     void requestCloseTabAt(int index);
+    void presentLeasedClosePrompt(TerminalTabPane *targetPane, TerminalWidget *singleTerm);
+    void detachAllDaemonPanes();
     void dismissTabCloseModal(bool restoreFocus);
     void confirmPendingTabClose();
     void dismissSessionSaveModal(bool restoreFocus);
@@ -181,6 +195,9 @@ private:
     UpdatePromptModalOverlay *m_updateModal = nullptr;
     WorkspaceSetupDialog *m_workspaceSetupModal = nullptr;
     SavedCommandsDialog *m_savedCommandsModal = nullptr;
+    GhosttyUnionHandoff::MobilePairDialog *m_mobilePairModal = nullptr;
+    GhosttyUnionHandoff::LeasedCloseModal *m_leasedCloseModal = nullptr;
+    QPointer<GhosttyUnionHandoff::MobileHandoffController> m_handoffController;
     QPointer<GhosttyUnionWorkspace::WorkspaceRegistry> m_workspaceRegistry;
     GhosttyUnionUpdate::UpdateCheckClient *m_updateChecker = nullptr;
     QPointer<TerminalTabPane> m_pendingClosePane;

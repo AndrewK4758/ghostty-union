@@ -385,3 +385,4 @@ endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionProto.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionDaemon.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionHandoff.cmake")
