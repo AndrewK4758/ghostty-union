@@ -1,0 +1,11 @@
+.prebuilt/
+.gradle/
+.cxx/
+.idea/
+build/
+app/build/
+app/.cxx/
+local.properties
+*.apk
+*.aab
+*.iml

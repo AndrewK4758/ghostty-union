@@ -1,0 +1,283 @@
+package com.ghosttyunion.android.network
+
+import com.ghosttyunion.android.crypto.PairingUriValidator
+import com.ghosttyunion.android.crypto.RoomDerivation
+import com.ghosttyunion.android.model.ConnectionStatus
+import com.ghosttyunion.android.model.LeaseHolder
+import com.ghosttyunion.android.model.ObservabilitySeamType
+
+internal class SessionFrameHandler(private val sm: SessionStateMachine) {
+
+    fun dispatchInnerFrame(slot: SessionSlot, rawInner: ByteArray) {
+        if (rawInner.isEmpty() || !WireFrameCodec.isRemoteWireFrameType(rawInner[0].toInt() and 0xFF)) {
+            sm.emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "wan_local_ipc_rejected")
+            return
+        }
+        val frame = WireFrameCodec.decode(rawInner).getOrElse {
+            sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "inner_decode_failed")
+            return
+        }
+        when (frame) {
+            is RemoteWireFrame.Ping -> sm.sendEncrypted(slot, RemoteWireFrame.Pong(frame.nonce))
+            is RemoteWireFrame.Pong -> handlePong(slot, frame)
+            is RemoteWireFrame.WorkspaceState -> handleWorkspaceState(slot, frame)
+            is RemoteWireFrame.PaneDelta -> handlePaneDelta(frame)
+            is RemoteWireFrame.PaneSnapshotBegin -> handleSnapshotBegin(frame)
+            is RemoteWireFrame.PaneSnapshotChunk -> handleSnapshotChunk(frame)
+            is RemoteWireFrame.PaneSnapshotEnd -> handleSnapshotEnd(slot, frame)
+            is RemoteWireFrame.InputAck -> handleInputAck(slot, frame)
+            is RemoteWireFrame.LeaseState -> handleLeaseState(slot, frame)
+            is RemoteWireFrame.Error -> handleWireError(slot, frame)
+            is RemoteWireFrame.RotatePrepare -> handleRotatePrepare(slot, frame)
+            else -> Unit
+        }
+    }
+
+    fun handleClosed(slot: SessionSlot, code: Int, reason: String) {
+        if (slot === sm.overlap) {
+            sm.closeSlot(slot)
+            sm.overlap = null
+            return
+        }
+        if (slot !== sm.primary) return
+        sm.closeSlot(slot)
+        sm.primary = null
+        if (sm.pausedForScreenOff) return
+
+        when (code) {
+            4001 -> {
+                sm.status = ConnectionStatus.ROLE_REPLACED
+                sm.statusDetail = "Replaced by another connection"
+                sm.publishUi()
+            }
+            4002 -> {
+                sm.status = ConnectionStatus.RECONNECTING
+                sm.statusDetail = "Reconnecting after slow-reader reset"
+                sm.activeProfile?.let { sm.reconnectNow(it) }
+            }
+            1009 -> {
+                sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "ws_1009")
+                sm.lastErrorReason = "Frame size limit exceeded"
+                sm.status = ConnectionStatus.RECONNECTING
+                sm.publishUi()
+            }
+            else -> {
+                val profile = sm.activeProfile ?: return
+                if (!slot.isPairing && sm.skewEpochsRemaining.isNotEmpty()) {
+                    sm.openSlot(profile, sm.skewEpochsRemaining.removeFirst(), isPairing = false, isOverlap = false)
+                } else {
+                    sm.status = ConnectionStatus.RECONNECTING
+                    sm.statusDetail = if (reason.isNotBlank()) "Disconnected ($reason)" else "Reconnecting..."
+                }
+                sm.publishUi()
+            }
+        }
+    }
+
+    fun handleFailure(slot: SessionSlot, httpStatus: Int?, message: String) {
+        if (slot === sm.overlap) {
+            sm.closeSlot(slot)
+            sm.overlap = null
+            return
+        }
+        if (slot !== sm.primary) return
+        sm.closeSlot(slot)
+        sm.primary = null
+        if (httpStatus == 401 || httpStatus == 403) {
+            sm.emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "relay_http_$httpStatus")
+            sm.status = ConnectionStatus.AUTH_ERROR
+            sm.lastErrorReason = "Authentication rejected (HTTP $httpStatus) — re-pair device"
+            sm.statusDetail = "Re-pair required"
+            sm.publishUi()
+            return
+        }
+        val profile = sm.activeProfile ?: return
+        if (!sm.pausedForScreenOff && !slot.isPairing && sm.skewEpochsRemaining.isNotEmpty()) {
+            sm.openSlot(profile, sm.skewEpochsRemaining.removeFirst(), isPairing = false, isOverlap = false)
+        } else {
+            sm.status = ConnectionStatus.RECONNECTING
+            sm.statusDetail = "Connection interrupted"
+            sm.lastErrorReason = message.take(128)
+        }
+        sm.publishUi()
+    }
+
+    private fun handlePong(slot: SessionSlot, pong: RemoteWireFrame.Pong) {
+        if (slot === sm.overlap && pong.nonce == slot.pingNonce) {
+            // Mutate in place to preserve slot reference identity for listener callbacks.
+            val old = sm.primary
+            slot.isOverlap = false
+            sm.primary = slot
+            sm.overlap = null
+            old?.let { sm.closeSlot(it) }
+            sm.publishUi()
+        }
+    }
+
+    private fun handleWorkspaceState(slot: SessionSlot, ws: RemoteWireFrame.WorkspaceState) {
+        sm.panes = ws.panes
+        if (sm.activePaneId == null || sm.panes.none { it.paneId == sm.activePaneId }) {
+            val first = sm.panes.firstOrNull()?.paneId
+            sm.activePaneId = first
+            if (first != null && slot === sm.primary) {
+                sm.sendPaneAttach(slot, first, forceFormatter = false)
+            }
+        }
+        sm.publishUi()
+    }
+
+    private fun handlePaneDelta(delta: RemoteWireFrame.PaneDelta) {
+        if (delta.paneId != sm.activePaneId) return
+        val last = sm.lastSeenSeqByPane[delta.paneId] ?: 0L
+        if (delta.seq <= last) return
+        if (delta.codec != WireFrameCodec.CODEC_RAW && delta.codec != WireFrameCodec.CODEC_ZLIB) {
+            sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "unsupported_delta_codec")
+            return
+        }
+        val plain = sm.terminalSink.decompressDelta(delta.data, delta.codec)
+        if (plain == null) {
+            sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "delta_inflate_failed")
+            return
+        }
+        if (sm.terminalSink.applyDelta(plain)) {
+            sm.lastSeenSeqByPane[delta.paneId] = delta.seq
+            if (sm.awaitingResyncTelemetryPane == delta.paneId) {
+                sm.awaitingResyncTelemetryPane = null
+                sm.emitEvent(ObservabilitySeamType.RULE_DIVERGENCE, "handoff.resync.path", "delta_replay")
+            }
+            sm.publishUi()
+        }
+    }
+
+    private fun handleSnapshotBegin(begin: RemoteWireFrame.PaneSnapshotBegin) {
+        if (begin.paneId != sm.activePaneId) return
+        val last = sm.lastSeenSeqByPane[begin.paneId] ?: 0L
+        if (begin.snapshotSeq < last) return
+        sm.snapshotInFlightFormat = begin.format
+        if (!sm.terminalSink.beginSnapshot(
+                begin.paneId, begin.snapshotSeq, begin.format, begin.codec, begin.ghosttyVtVersion
+            )
+        ) {
+            sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "snapshot_begin_failed")
+        }
+    }
+
+    private fun handleSnapshotChunk(chunk: RemoteWireFrame.PaneSnapshotChunk) {
+        if (chunk.paneId != sm.activePaneId) return
+        if (!sm.terminalSink.feedSnapshotChunk(chunk.paneId, chunk.snapshotSeq, chunk.chunkIndex, chunk.data)) {
+            sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "snapshot_chunk_failed")
+        }
+    }
+
+    private fun handleSnapshotEnd(slot: SessionSlot, end: RemoteWireFrame.PaneSnapshotEnd) {
+        if (end.paneId != sm.activePaneId) return
+        val last = sm.lastSeenSeqByPane[end.paneId] ?: 0L
+        if (end.snapshotSeq < last) return
+        val inflated = sm.terminalSink.finishSnapshot(
+            end.paneId, end.snapshotSeq, end.uncompressedSha256, end.uncompressedSize
+        )
+        if (inflated == null) {
+            sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "snapshot_finish_failed")
+            return
+        }
+        val ok = if (sm.snapshotInFlightFormat == WireFrameCodec.SNAPSHOT_FORMAT_BINARY) {
+            val applied = sm.terminalSink.applyBinarySnapshot(inflated)
+            if (applied) {
+                if (sm.awaitingResyncTelemetryPane == end.paneId) sm.awaitingResyncTelemetryPane = null
+                sm.emitEvent(ObservabilitySeamType.RULE_DIVERGENCE, "handoff.resync.path", "snapshot_binary")
+                true
+            } else {
+                if (sm.formatterRetriedPanes.add(end.paneId)) {
+                    sm.sendPaneAttach(slot, end.paneId, forceFormatter = true)
+                }
+                false
+            }
+        } else {
+            val pane = sm.panes.find { it.paneId == end.paneId }
+            val applied = sm.terminalSink.applyFormatterSnapshot(
+                inflated, pane?.cols ?: sm.desiredCols, pane?.rows ?: sm.desiredRows
+            )
+            if (applied) {
+                if (sm.awaitingResyncTelemetryPane == end.paneId) sm.awaitingResyncTelemetryPane = null
+                sm.emitEvent(ObservabilitySeamType.RULE_DIVERGENCE, "handoff.resync.path", "formatter_fallback")
+            }
+            applied
+        }
+        if (ok) {
+            sm.lastSeenSeqByPane[end.paneId] = end.snapshotSeq
+            sm.publishUi()
+        }
+    }
+
+    private fun handleInputAck(slot: SessionSlot, ack: RemoteWireFrame.InputAck) {
+        sm.inputQueue.acknowledge(ack.paneId, ack.clientInstanceId, ack.lastAppliedInputSeq)
+        if (sm.pendingReconnectFlushPane == ack.paneId) {
+            sm.pendingReconnectFlushPane = null
+            val pane = sm.panes.find { it.paneId == ack.paneId }
+            if (pane?.leaseHolder == LeaseHolder.MOBILE) {
+                flushPendingInputs(slot, ack.paneId)
+            }
+        }
+    }
+
+    private fun handleLeaseState(slot: SessionSlot, ls: RemoteWireFrame.LeaseState) {
+        val prevHolder = sm.panes.find { it.paneId == ls.paneId }?.leaseHolder
+        sm.panes = sm.panes.map {
+            if (it.paneId == ls.paneId) {
+                it.copy(leaseHolder = ls.holder, leaseEpoch = ls.leaseEpoch, cols = ls.cols, rows = ls.rows)
+            } else {
+                it
+            }
+        }
+        if (sm.leaseAcquireInFlightPane == ls.paneId) sm.leaseAcquireInFlightPane = null
+        // On fresh takeover (non-Mobile -> Mobile), flush queued input immediately.
+        // On reconnect attach when already Mobile, wait for the paired InputAck watermark right behind LeaseState.
+        if (ls.paneId == sm.activePaneId && ls.holder == LeaseHolder.MOBILE &&
+            (prevHolder != LeaseHolder.MOBILE || sm.pendingReconnectFlushPane != ls.paneId)
+        ) {
+            flushPendingInputs(slot, ls.paneId)
+        }
+        sm.publishUi()
+    }
+
+    private fun flushPendingInputs(slot: SessionSlot, paneId: String) {
+        for (item in sm.inputQueue.pendingForPane(paneId)) {
+            sm.sendEncrypted(
+                slot,
+                RemoteWireFrame.PaneInput(item.paneId, item.clientInstanceId, item.clientInputSeq, item.data)
+            )
+        }
+    }
+
+    private fun handleWireError(slot: SessionSlot, err: RemoteWireFrame.Error) {
+        sm.lastErrorReason = err.reason
+        sm.leaseAcquireInFlightPane = null
+        if (err.code == 4 || err.code == 5 || err.code == 2) {
+            sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", err.reason)
+        } else if (err.code == 7 || err.code == 8) {
+            sm.emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", err.reason)
+        }
+        if (err.code == 15) {
+            sm.activePaneId?.let { pid ->
+                if (sm.formatterRetriedPanes.add(pid)) sm.sendPaneAttach(slot, pid, forceFormatter = true)
+            }
+        }
+        sm.publishUi()
+    }
+
+    private fun handleRotatePrepare(slot: SessionSlot, rot: RemoteWireFrame.RotatePrepare) {
+        if (slot !== sm.primary) return
+        val profile = sm.activeProfile ?: return
+        val secret = PairingUriValidator.decodeBase64UrlNoPad32(profile.roomSecretB64Url).getOrElse { return }
+        val valid = try {
+            RoomDerivation.verifyRotatePrepare(secret, slot.epoch, rot.nextEpoch, rot.nextRoomId, rot.nextRoomToken)
+        } finally {
+            secret.fill(0)
+        }
+        if (!valid) {
+            sm.emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "forged_rotate_prepare")
+            return
+        }
+        sm.openSlot(profile, rot.nextEpoch, isPairing = false, isOverlap = true)
+    }
+}
