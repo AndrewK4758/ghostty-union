@@ -42,6 +42,8 @@ public:
 
     virtual proto::Result<void> spawn(const PtyLaunchSpec &spec) = 0;
     [[nodiscard]] virtual int pollFd() const noexcept = 0;
+    [[nodiscard]] virtual bool wantWrite() const noexcept { return false; }
+    virtual void flushPendingWrites() {}
     virtual PtyReadResult readNonBlocking(uint8_t *buf, size_t max_bytes) = 0;
     virtual proto::Result<size_t> writeBytes(std::span<const uint8_t> data) = 0;
     virtual proto::Result<void> resize(uint16_t cols, uint16_t rows) = 0;

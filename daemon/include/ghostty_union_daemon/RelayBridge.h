@@ -33,6 +33,7 @@ using RemoteFrameCallback =
     std::function<void(const std::string &device_id, const proto::FrameVariant &frame)>;
 using CommitPairedCallback =
     std::function<void(const proto::LocalPairControlFrame &commit_frame)>;
+using HandoffStoppedCallback = std::function<void(std::string_view device_id)>;
 
 struct RelayPollEntry {
     int fd{-1};
@@ -61,6 +62,7 @@ public:
 
     void setRemoteFrameCallback(RemoteFrameCallback cb);
     void setCommitPairedCallback(CommitPairedCallback cb);
+    void setHandoffStoppedCallback(HandoffStoppedCallback cb);
 
     proto::Result<void> updateConfig(std::string_view relay_url,
                                      uint32_t idle_timeout_minutes);
@@ -159,22 +161,27 @@ private:
                                      uint64_t epoch,
                                      std::vector<proto::Key32> allowed_statics,
                                      bool allow_xx_pairing);
-    void processRoomEvents(DeviceSlot &slot, RoomConn &rc, bool is_overlap);
+    void processRoomEvents(DeviceSlot &slot, bool is_overlap);
     void processPairingEvents();
     void dispatchDecryptedInner(const std::string &device_id,
                                 RoomConn &rc,
                                 const std::vector<uint8_t> &inner_bytes);
     void handleDisconnectPolicy(DeviceSlot &slot, const WsEvent &ev);
     void promoteOverlap(DeviceSlot &slot);
+    proto::Result<void> startHandoffInternal(std::string_view target_device_id,
+                                             bool reset_retry_block);
     std::string resolveEffectiveRelayUrl(std::string_view override_url = {}) const;
 
     RelayBridgeConfig cfg_;
-    std::string env_relay_url_;
+    std::string env_var_relay_url_;
+    std::string config_relay_url_;
+    std::string env_file_relay_url_;
     const DaemonLogger *logger_;
     WsConnectionFactory ws_factory_;
     UtcClockFn clock_fn_;
     RemoteFrameCallback remote_cb_;
     CommitPairedCallback commit_cb_;
+    HandoffStoppedCallback handoff_stopped_cb_;
 
     PairedDevicesSnapshot paired_devices_;
     std::unordered_map<std::string, DeviceSlot> device_slots_;

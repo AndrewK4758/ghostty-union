@@ -188,13 +188,30 @@ void LocalIpcServer::serviceReadyFds(const std::unordered_map<int, short> &reven
 void LocalIpcServer::handleClientRead(uint64_t client_id) {
     auto it = clients_.find(client_id);
     if (it == clients_.end()) return;
+    auto compact_rx = [](ClientConn &c) {
+        if (c.rx_off == 0) return;
+        if (c.rx_off >= c.rx_buf.size()) {
+            c.rx_buf.clear();
+            c.rx_off = 0;
+            if (c.rx_buf.capacity() > 65536) std::vector<uint8_t>{}.swap(c.rx_buf);
+            return;
+        }
+        if (c.rx_off >= 65536 || c.rx_off * 2 >= c.rx_buf.size()) {
+            const size_t rem = c.rx_buf.size() - c.rx_off;
+            std::memmove(c.rx_buf.data(), c.rx_buf.data() + c.rx_off, rem);
+            c.rx_buf.resize(rem);
+            c.rx_off = 0;
+            if (c.rx_buf.capacity() > 131072 && rem < 65536) c.rx_buf.shrink_to_fit();
+        }
+    };
     uint8_t tmp[16384];
     for (int turn = 0; turn < 8; ++turn) {
         const ssize_t n = ::read(it->second.fd, tmp, sizeof(tmp));
         if (n > 0) {
+            compact_rx(it->second);
             auto &rx = it->second.rx_buf;
             if ((rx.size() - it->second.rx_off) + static_cast<size_t>(n) >
-                proto::kMaxInnerFrameBytes + 64) {
+                proto::kMaxInnerFrameBytes + 131072) {
                 if (logger_) logger_->emitCodecLimit("ipc_rx_buffer_exceeded");
                 dropClient(client_id);
                 return;
@@ -232,11 +249,7 @@ void LocalIpcServer::handleClientRead(uint64_t client_id) {
 
         std::vector<uint8_t> frame_bytes(hdr, hdr + total);
         c.rx_off += total;
-        if (c.rx_off == c.rx_buf.size()) {
-            c.rx_buf.clear();
-            c.rx_off = 0;
-            if (c.rx_buf.capacity() > 65536) std::vector<uint8_t>{}.swap(c.rx_buf);
-        }
+        compact_rx(c);
 
         auto decoded = proto::decodeFrame(frame_bytes);
         if (!decoded) {

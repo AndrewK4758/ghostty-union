@@ -66,7 +66,8 @@ proto::Result<PairedDevicesSnapshot> loadPairedDevicesReadOnly(
 
 // Strictly read-only parser for 0600 relay.env (prefers GHOSTTY_UNION_RELAY_*
 // with fallback to RELAY_*; validates wss:// and strict 64-char hex admission key).
-proto::Result<RelayEnvConfig> loadRelayEnvReadOnly(
+// Returns std::nullopt when absent (ENOENT); fails closed on insecure mode, symlink, or invalid content.
+proto::Result<std::optional<RelayEnvConfig>> loadRelayEnvReadOnly(
     std::string_view path,
     bool allow_loopback_ws = false);
 

@@ -139,6 +139,8 @@ public:
         return {n, false, false};
     }
     proto::Result<size_t> writeBytes(std::span<const uint8_t> data) override {
+        if (fail_writes) return {proto::ErrorCode::InternalError, "injected_write_fail"};
+        if (partial_write_override.has_value()) return *partial_write_override;
         written_bytes.insert(written_bytes.end(), data.begin(), data.end());
         return data.size();
     }
@@ -173,6 +175,8 @@ public:
     bool exited{false};
     int32_t exit_code{0};
     bool pty_eof{false};
+    bool fail_writes{false};
+    std::optional<size_t> partial_write_override;
 };
 
 struct MockWsState {

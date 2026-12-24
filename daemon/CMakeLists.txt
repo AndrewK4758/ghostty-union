@@ -28,6 +28,7 @@ set(DAEMON_SOURCES
     src/DaemonPane.cpp
     src/DaemonSessionStore.cpp
     src/WsClientCodec.cpp
+    src/WsClientFrame.cpp
     src/WsClientTls.cpp
     src/WsClient.cpp
     src/RelayBridge.cpp

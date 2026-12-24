@@ -54,6 +54,12 @@ proto::Result<void> DaemonServer::start() {
     relay_->setCommitPairedCallback([this](const proto::LocalPairControlFrame &commit) {
         ipc_.broadcastFrame(commit);
     });
+    relay_->setHandoffStoppedCallback([this](std::string_view dev_id) {
+        for (const auto &u : sessions_.releaseMobileLeases(dev_id)) {
+            ipc_.broadcastFrame(u);
+            if (relay_) relay_->broadcastFrame(u);
+        }
+    });
 
     reloadRelayEnvFromDisk();
     reloadPairedDevicesFromDisk();
@@ -92,8 +98,13 @@ void DaemonServer::reloadPairedDevicesFromDisk() {
 void DaemonServer::reloadRelayEnvFromDisk() {
     if (!relay_ || relay_env_path_.empty()) return;
     auto env_res = loadRelayEnvReadOnly(relay_env_path_, opts_.allow_loopback_ws);
-    if (!env_res) return; // Optional when relay handoff is not configured.
-    relay_->setRelayEnv(std::move(env_res.value()));
+    if (!env_res) {
+        logger_.emitStoreFailure("relay_env_reload_rejected");
+        return;
+    }
+    if (env_res.value().has_value()) {
+        relay_->setRelayEnv(std::move(*env_res.value()));
+    }
 }
 
 void DaemonServer::applyActionResult(uint64_t local_client_id,
@@ -158,12 +169,6 @@ void DaemonServer::handlePairControl(uint64_t client_id,
         }
         case proto::PairControlOp::StopHandoff:
             relay_->stopHandoff(req.device_id);
-            if (!req.device_id.empty()) {
-                for (const auto &u : sessions_.revokeDevice(req.device_id)) {
-                    ipc_.broadcastFrame(u);
-                    relay_->broadcastFrame(u);
-                }
-            }
             break;
         case proto::PairControlOp::CommitPairedDevice:
             // CommitPairedDevice is daemon -> desktop only; ignore unsolicited inbound.
@@ -305,17 +310,21 @@ void DaemonServer::runOnce(int poll_timeout_ms) {
 #ifndef _WIN32
     std::vector<struct pollfd> pfds;
     auto ipc_entries = ipc_.pollEntries();
-    auto pty_fds = sessions_.activePtyPollFds();
+    auto pty_entries = sessions_.activePtyPollEntries();
     std::vector<RelayPollEntry> relay_entries;
     if (relay_) relay_entries = relay_->pollEntries();
 
-    pfds.reserve(ipc_entries.size() + pty_fds.size() + relay_entries.size());
+    pfds.reserve(ipc_entries.size() + pty_entries.size() + relay_entries.size());
     for (const auto &e : ipc_entries) {
         short ev = POLLIN;
         if (e.want_write) ev = static_cast<short>(ev | POLLOUT);
         pfds.push_back({e.fd, ev, 0});
     }
-    for (const int fd : pty_fds) pfds.push_back({fd, POLLIN, 0});
+    for (const auto &e : pty_entries) {
+        short ev = POLLIN;
+        if (e.want_write) ev = static_cast<short>(ev | POLLOUT);
+        pfds.push_back({e.fd, ev, 0});
+    }
     for (const auto &e : relay_entries) {
         short ev = 0;
         if (e.want_read) ev = static_cast<short>(ev | POLLIN);
@@ -340,6 +349,7 @@ void DaemonServer::runOnce(int poll_timeout_ms) {
 #else
     (void)poll_timeout_ms;
 #endif
+    sessions_.flushAllPtyWrites();
     fanOutPtyOutputs();
     if (relay_) relay_->tick();
 }

@@ -20,12 +20,12 @@ std::string generateUuidV4() {
     randombytes_buf(b, sizeof(b));
     b[6] = static_cast<uint8_t>((b[6] & 0x0Fu) | 0x40u);
     b[8] = static_cast<uint8_t>((b[8] & 0x3Fu) | 0x80u);
-    char out[37]{};
-    std::snprintf(out, sizeof(out),
+    std::string out(36, '\0');
+    std::snprintf(out.data(), out.size() + 1,
                   "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
                   b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
                   b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
-    return std::string(out);
+    return out;
 }
 
 bool sendEncrypted(proto::NoisePeerSession &noise,
@@ -58,8 +58,9 @@ RelayBridge::RelayBridge(RelayBridgeConfig cfg,
     }
     if (const char *env_u = std::getenv("GHOSTTY_UNION_RELAY_URL");
         env_u != nullptr && env_u[0] != '\0') {
-        env_relay_url_ = env_u;
+        env_var_relay_url_ = env_u;
     }
+    config_relay_url_ = cfg_.default_relay_url;
     last_activity_utc_s_ = nowUtcSeconds();
 }
 
@@ -72,14 +73,14 @@ RelayBridge::~RelayBridge() {
 
 void RelayBridge::setRemoteFrameCallback(RemoteFrameCallback cb) { remote_cb_ = std::move(cb); }
 void RelayBridge::setCommitPairedCallback(CommitPairedCallback cb) { commit_cb_ = std::move(cb); }
-
-int64_t RelayBridge::nowUtcSeconds() const noexcept {
-    return clock_fn_ ? clock_fn_() : static_cast<int64_t>(std::time(nullptr));
-}
+void RelayBridge::setHandoffStoppedCallback(HandoffStoppedCallback cb) { handoff_stopped_cb_ = std::move(cb); }
+int64_t RelayBridge::nowUtcSeconds() const noexcept { return clock_fn_ ? clock_fn_() : static_cast<int64_t>(std::time(nullptr)); }
 
 std::string RelayBridge::resolveEffectiveRelayUrl(std::string_view override_url) const {
     if (!override_url.empty()) return std::string(override_url);
-    return !env_relay_url_.empty() ? env_relay_url_ : cfg_.default_relay_url;
+    if (!env_var_relay_url_.empty()) return env_var_relay_url_;
+    if (!config_relay_url_.empty()) return config_relay_url_;
+    return env_file_relay_url_;
 }
 
 proto::Result<void> RelayBridge::updateConfig(std::string_view relay_url,
@@ -92,16 +93,16 @@ proto::Result<void> RelayBridge::updateConfig(std::string_view relay_url,
         if (auto ok = proto::validateRelayUrl(relay_url, {cfg_.allow_loopback_ws}); !ok) {
             return ok.error();
         }
-        cfg_.default_relay_url = std::string(relay_url);
+        config_relay_url_ = std::string(relay_url);
+    } else {
+        config_relay_url_.clear();
     }
     cfg_.idle_timeout_minutes = idle_timeout_minutes;
     return {};
 }
 
 void RelayBridge::setRelayEnv(RelayEnvConfig env_cfg) {
-    if (cfg_.default_relay_url.empty() && !env_cfg.relay_url.empty()) {
-        cfg_.default_relay_url = std::move(env_cfg.relay_url);
-    }
+    if (!env_cfg.relay_url.empty()) env_file_relay_url_ = std::move(env_cfg.relay_url);
     if (env_cfg.admission_key.size() == proto::kAdmitKeyBytes) {
         cfg_.admission_key = std::move(env_cfg.admission_key);
     }
@@ -210,8 +211,7 @@ void RelayBridge::reloadPairedDevices(PairedDevicesSnapshot snapshot) {
     for (auto &[id, slot] : device_slots_) {
         const auto *rec = paired_devices_.findById(id);
         if (!rec || !proto::constantTimeEqual(rec->static_pubkey, slot.device.static_pubkey) ||
-            !proto::constantTimeEqual(rec->room_derivation_secret,
-                                      slot.device.room_derivation_secret) ||
+            !proto::constantTimeEqual(rec->room_derivation_secret, slot.device.room_derivation_secret) ||
             rec->relay_url != slot.device.relay_url) {
             to_remove.push_back(id);
         } else {
@@ -220,13 +220,13 @@ void RelayBridge::reloadPairedDevices(PairedDevicesSnapshot snapshot) {
         }
     }
     for (const auto &id : to_remove) {
-        auto it = device_slots_.find(id);
-        if (it == device_slots_.end()) continue;
-        if (it->second.primary.ws) it->second.primary.ws->close();
-        if (it->second.overlap && it->second.overlap->ws) it->second.overlap->ws->close();
-        device_slots_.erase(it);
+        if (auto it = device_slots_.find(id); it != device_slots_.end()) {
+            if (it->second.primary.ws) it->second.primary.ws->close();
+            if (it->second.overlap && it->second.overlap->ws) it->second.overlap->ws->close();
+            device_slots_.erase(it);
+        }
     }
-    if (handoff_active_) (void)startHandoff();
+    if (handoff_active_) (void)startHandoffInternal({}, false);
 }
 
 void RelayBridge::revokeDevice(std::string_view device_id) {
@@ -242,6 +242,11 @@ void RelayBridge::revokeDevice(std::string_view device_id) {
 }
 
 proto::Result<void> RelayBridge::startHandoff(std::string_view target_device_id) {
+    return startHandoffInternal(target_device_id, true);
+}
+
+proto::Result<void> RelayBridge::startHandoffInternal(std::string_view target_device_id,
+                                                      bool reset_retry_block) {
     if (cfg_.admission_key.size() != proto::kAdmitKeyBytes) {
         return {proto::ErrorCode::InvalidState, "relay admission key not loaded"};
     }
@@ -249,16 +254,29 @@ proto::Result<void> RelayBridge::startHandoff(std::string_view target_device_id)
     const uint64_t epoch = proto::roomEpochForUtc(static_cast<uint64_t>(std::max<int64_t>(0, now)));
     handoff_active_ = true;
     last_activity_utc_s_ = now;
-
     for (const auto &dev : paired_devices_.devices) {
         if (!target_device_id.empty() && dev.device_id != target_device_id) continue;
-        if (device_slots_.contains(dev.device_id)) continue;
+        if (auto ex = device_slots_.find(dev.device_id); ex != device_slots_.end()) {
+            if (!ex->second.primary.ws && (reset_retry_block || !ex->second.retry_blocked)) {
+                if (reset_retry_block) {
+                    ex->second.retry_blocked = false;
+                    ex->second.backoff_s = kMinReconnectBackoffSeconds;
+                    ex->second.next_retry_utc_s = 0;
+                }
+                if (!openRoomConn(ex->second.primary, dev.relay_url, dev.room_derivation_secret,
+                                  epoch, {dev.static_pubkey}, false)) {
+                    ex->second.next_retry_utc_s = now + ex->second.backoff_s;
+                }
+            }
+            continue;
+        }
         if (device_slots_.size() >= kMaxConcurrentPairedRooms) break;
         DeviceSlot slot;
         slot.device = dev;
-        auto r = openRoomConn(slot.primary, dev.relay_url, dev.room_derivation_secret,
-                              epoch, {dev.static_pubkey}, false);
-        if (!r) slot.next_retry_utc_s = now + slot.backoff_s;
+        if (!openRoomConn(slot.primary, dev.relay_url, dev.room_derivation_secret,
+                          epoch, {dev.static_pubkey}, false)) {
+            slot.next_retry_utc_s = now + slot.backoff_s;
+        }
         device_slots_.emplace(dev.device_id, std::move(slot));
     }
     return {};
@@ -266,12 +284,14 @@ proto::Result<void> RelayBridge::startHandoff(std::string_view target_device_id)
 
 void RelayBridge::stopHandoff(std::string_view target_device_id) {
     if (target_device_id.empty()) {
+        const bool had_active = handoff_active_ || !device_slots_.empty();
         handoff_active_ = false;
         for (auto &[id, slot] : device_slots_) {
             if (slot.primary.ws) slot.primary.ws->close();
             if (slot.overlap && slot.overlap->ws) slot.overlap->ws->close();
         }
         device_slots_.clear();
+        if (had_active && handoff_stopped_cb_) handoff_stopped_cb_({});
         return;
     }
     if (auto it = device_slots_.find(std::string(target_device_id)); it != device_slots_.end()) {
@@ -280,14 +300,12 @@ void RelayBridge::stopHandoff(std::string_view target_device_id) {
         device_slots_.erase(it);
     }
     if (device_slots_.empty()) handoff_active_ = false;
+    if (handoff_stopped_cb_) handoff_stopped_cb_(target_device_id);
 }
 
-bool RelayBridge::sendFrameToDevice(std::string_view device_id,
-                                    const proto::FrameVariant &frame) {
+bool RelayBridge::sendFrameToDevice(std::string_view device_id, const proto::FrameVariant &frame) {
     auto it = device_slots_.find(std::string(device_id));
-    if (it == device_slots_.end() || !it->second.primary.ws || !it->second.primary.noise) {
-        return false;
-    }
+    if (it == device_slots_.end() || !it->second.primary.ws || !it->second.primary.noise) return false;
     const bool ok = sendEncrypted(*it->second.primary.noise, *it->second.primary.ws, frame);
     if (ok) last_activity_utc_s_ = nowUtcSeconds();
     return ok;
@@ -302,8 +320,7 @@ void RelayBridge::broadcastFrame(const proto::FrameVariant &frame) {
     }
 }
 
-void RelayBridge::broadcastToPaneSubscribers(std::string_view pane_id,
-                                             const proto::FrameVariant &frame) {
+void RelayBridge::broadcastToPaneSubscribers(std::string_view pane_id, const proto::FrameVariant &frame) {
     const std::string pid(pane_id);
     for (auto &[id, slot] : device_slots_) {
         if (slot.subscribed_panes.contains(pid) && slot.primary.ws && slot.primary.noise &&
@@ -339,20 +356,16 @@ std::vector<std::string> RelayBridge::subscribersForPane(std::string_view pane_i
 size_t RelayBridge::openConnectionCount() const noexcept {
     size_t n = (pairing_slot_ && isConnActive(pairing_slot_->conn.ws)) ? 1 : 0;
     for (const auto &[id, slot] : device_slots_) {
-        if (isConnActive(slot.primary.ws)) ++n;
-        if (slot.overlap && isConnActive(slot.overlap->ws)) ++n;
+        n += (isConnActive(slot.primary.ws) ? 1 : 0) + ((slot.overlap && isConnActive(slot.overlap->ws)) ? 1 : 0);
     }
     return n;
 }
 
 size_t RelayBridge::readyConnectionCount() const noexcept {
-    auto is_open = [](const std::unique_ptr<IWsConnection> &ws) noexcept {
-        return ws && ws->state() == WsConnState::Open;
-    };
+    auto is_open = [](const std::unique_ptr<IWsConnection> &ws) noexcept { return ws && ws->state() == WsConnState::Open; };
     size_t n = (pairing_slot_ && is_open(pairing_slot_->conn.ws)) ? 1 : 0;
     for (const auto &[id, slot] : device_slots_) {
-        if (is_open(slot.primary.ws)) ++n;
-        if (slot.overlap && is_open(slot.overlap->ws)) ++n;
+        n += (is_open(slot.primary.ws) ? 1 : 0) + ((slot.overlap && is_open(slot.overlap->ws)) ? 1 : 0);
     }
     return n;
 }

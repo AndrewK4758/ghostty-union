@@ -165,16 +165,24 @@ SessionActionResult DaemonSessionStore::handlePaneInput(
     }
     const proto::InputDedupKey key{
         std::string(caller_device_id), req.client_instance_id, req.pane_id};
-    const proto::InputDedupDecision dec =
-        dedup_ledger_.checkAndRecord(key, req.client_input_seq);
-    if (dec == proto::InputDedupDecision::InvalidSeq) {
+    if (req.client_input_seq == 0) {
         return errorReply(proto::ErrorCode::InvalidArgument, "invalid_input_seq");
     }
-    if (dec == proto::InputDedupDecision::Accept && !req.data.empty()) {
-        if (auto wr = pane->writeToPty(req.data); !wr) {
-            return errorReply(wr.code(), wr.error().message);
+    const uint64_t last_seq = dedup_ledger_.lastAppliedSeq(key);
+    if (req.client_input_seq <= last_seq) {
+        SessionActionResult out;
+        out.direct_replies.push_back(proto::InputAckFrame{
+            req.pane_id, req.client_instance_id, last_seq});
+        return out;
+    }
+    if (!req.data.empty()) {
+        auto wr = pane->writeToPty(req.data);
+        if (!wr) return errorReply(wr.code(), wr.error().message);
+        if (wr.value() != req.data.size()) {
+            return errorReply(proto::ErrorCode::InternalError, "pty_write_incomplete");
         }
     }
+    (void)dedup_ledger_.checkAndRecord(key, req.client_input_seq);
     SessionActionResult out;
     out.direct_replies.push_back(proto::InputAckFrame{
         req.pane_id, req.client_instance_id, dedup_ledger_.lastAppliedSeq(key)});
@@ -272,8 +280,8 @@ proto::WorkspaceStateFrame DaemonSessionStore::reorderFromLocalWorkspaceState(
     return buildWorkspaceState();
 }
 
-std::vector<proto::FrameVariant> DaemonSessionStore::revokeDevice(std::string_view device_id) {
-    dedup_ledger_.removeDevice(device_id);
+std::vector<proto::FrameVariant> DaemonSessionStore::releaseMobileLeases(
+    std::string_view device_id) {
     std::vector<proto::FrameVariant> updates;
     bool any_released = false;
     for (const auto &id : pane_order_) {
@@ -281,7 +289,7 @@ std::vector<proto::FrameVariant> DaemonSessionStore::revokeDevice(std::string_vi
         if (it == panes_.end()) continue;
         DaemonPane *p = it->second.get();
         if (p->leaseHolder() == proto::LeaseHolder::Mobile &&
-            p->holderDeviceId() == device_id) {
+            (device_id.empty() || p->holderDeviceId() == device_id)) {
             p->setLease(proto::LeaseHolder::None, {}, p->leaseEpoch() + 1);
             updates.push_back(p->buildLeaseState());
             any_released = true;
@@ -289,6 +297,11 @@ std::vector<proto::FrameVariant> DaemonSessionStore::revokeDevice(std::string_vi
     }
     if (any_released) updates.push_back(buildWorkspaceState());
     return updates;
+}
+
+std::vector<proto::FrameVariant> DaemonSessionStore::revokeDevice(std::string_view device_id) {
+    dedup_ledger_.removeDevice(device_id);
+    return releaseMobileLeases(device_id);
 }
 
 proto::WorkspaceStateFrame DaemonSessionStore::buildWorkspaceState() const {
@@ -342,14 +355,22 @@ const DaemonPane *DaemonSessionStore::findPane(std::string_view pane_id) const n
     return it == panes_.end() ? nullptr : it->second.get();
 }
 
-std::vector<int> DaemonSessionStore::activePtyPollFds() const {
-    std::vector<int> fds;
+void DaemonSessionStore::flushAllPtyWrites() {
+    for (const auto &id : pane_order_) {
+        if (auto it = panes_.find(id); it != panes_.end()) it->second->flushPtyWrites();
+    }
+}
+
+std::vector<DaemonSessionStore::PtyPollEntry> DaemonSessionStore::activePtyPollEntries() const {
+    std::vector<PtyPollEntry> entries;
     for (const auto &id : pane_order_) {
         if (auto it = panes_.find(id); it != panes_.end()) {
-            if (const int fd = it->second->pollFd(); fd >= 0) fds.push_back(fd);
+            if (const int fd = it->second->pollFd(); fd >= 0) {
+                entries.push_back({fd, it->second->wantPtyWrite()});
+            }
         }
     }
-    return fds;
+    return entries;
 }
 
 proto::PaneDeltaFrame DaemonSessionStore::makeDeltaFrame(

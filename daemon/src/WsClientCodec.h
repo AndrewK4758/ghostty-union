@@ -72,12 +72,19 @@ public:
     void append(std::span<const uint8_t> bytes);
     Decoded drainNext();
     void reset() noexcept;
+    [[nodiscard]] size_t bufferedCapacityForTest() const noexcept { return in_buf_.capacity(); }
+    [[nodiscard]] size_t bufferedSizeForTest() const noexcept { return in_buf_.size(); }
 
 private:
+    void compactInputIfNeeded();
+
     std::vector<uint8_t> in_buf_;
     size_t in_off_{0};
     bool in_fragment_{false};
+    bool rx_overflowed_{false};
     std::vector<uint8_t> frag_buf_;
 };
+
+bool isValidWsCloseCode(uint16_t code) noexcept;
 
 } // namespace ghostty_union::daemon::ws_detail

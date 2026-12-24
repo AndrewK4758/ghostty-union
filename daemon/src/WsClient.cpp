@@ -5,6 +5,7 @@
 #include <deque>
 
 #include <openssl/ssl.h>
+#include <openssl/x509.h>
 
 #include "ghostty_union_proto/Constants.h"
 #include "ghostty_union_proto/CryptoUtil.h"
@@ -102,11 +103,17 @@ public:
         if (phase_ == Phase::TlsHandshake) {
             const int rc = SSL_connect(ssl_);
             if (rc == 1) {
-                if (SSL_get_verify_result(ssl_) != X509_V_OK) {
+                X509 *peer_cert = SSL_get1_peer_certificate(ssl_);
+                const bool cert_ok = (peer_cert != nullptr) &&
+                                     (SSL_get_verify_result(ssl_) == X509_V_OK);
+                if (peer_cert) X509_free(peer_cert);
+                if (!cert_ok) {
                     failClosed(0, 0, false, "tls_cert_verify_failed");
                     return;
                 }
                 phase_ = Phase::HttpSend;
+                want_read_ = false;
+                want_write_ = true;
             } else {
                 const int ssl_err = SSL_get_error(ssl_, rc);
                 if (ssl_err == SSL_ERROR_WANT_READ) { want_read_ = true; want_write_ = false; return; }
@@ -126,6 +133,8 @@ public:
             }
             wipeUpgradeTx();
             phase_ = Phase::HttpRecv;
+            want_write_ = false;
+            want_read_ = true;
         }
         if (phase_ == Phase::HttpRecv) {
             uint8_t buf[4096];
@@ -172,7 +181,9 @@ public:
     int pollFd() const noexcept override { return fd_; }
     bool wantRead() const noexcept override { return fd_ >= 0 && want_read_; }
     bool wantWrite() const noexcept override {
-        return fd_ >= 0 && (want_write_ || !tx_queue_.empty() || upgrade_tx_off_ < upgrade_tx_.size());
+        return fd_ >= 0 &&
+               (want_write_ || !tx_queue_.empty() ||
+                (phase_ == Phase::HttpSend && upgrade_tx_off_ < upgrade_tx_.size()));
     }
 
 private:
@@ -211,7 +222,11 @@ private:
             const int r = SSL_read(ssl_, buf, static_cast<int>(len));
             if (r > 0) return r;
             const int err = SSL_get_error(ssl_, r);
-            if (err == SSL_ERROR_WANT_READ) { want_read_ = true; return kIoWantRead; }
+            if (err == SSL_ERROR_WANT_READ) {
+                want_read_ = true;
+                if (tx_queue_.empty()) want_write_ = false;
+                return kIoWantRead;
+            }
             if (err == SSL_ERROR_WANT_WRITE) { want_write_ = true; return kIoWantWrite; }
             return -1;
         }
@@ -219,7 +234,11 @@ private:
         if (r > 0) return r;
         if (r == 0) return -1;
         if (errno == EINTR) return kIoWantRead;
-        if (errno == EAGAIN || errno == EWOULDBLOCK) { want_read_ = true; return kIoWantRead; }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            want_read_ = true;
+            if (tx_queue_.empty()) want_write_ = false;
+            return kIoWantRead;
+        }
         return -1;
     }
 

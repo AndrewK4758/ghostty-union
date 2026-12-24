@@ -1,4 +1,6 @@
 #include "DaemonTestUtil.h"
+#include "DaemonRegressionsNet.h"
+#include "DaemonRegressionsState.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -230,7 +232,8 @@ void testPairedDevicesAndRelayEnvReadOnlyGuards() {
         "RELAY_ADMISSION_KEY=" + hex64 + "\n",
         0600));
     auto env_fb = loadRelayEnvReadOnly(env_path);
-    DAEMON_CHECK(env_fb.ok() && env_fb.value().relay_url == "wss://fallback.example.com/v1/relay");
+    DAEMON_CHECK(env_fb.ok() && env_fb.value().has_value() &&
+                 env_fb.value()->relay_url == "wss://fallback.example.com/v1/relay");
 
     ::chmod(env_path.c_str(), 0644);
     DAEMON_CHECK_EQ(loadRelayEnvReadOnly(env_path).code(), proto::ErrorCode::AuthRejected);
@@ -357,6 +360,10 @@ int main() {
     testAuthoritativeVtCallbacksOsc133AndWorkspaceOrder();
     testPairedDevicesAndRelayEnvReadOnlyGuards();
     testLocalIpcPermsUidAuthAndHistoryLifecycle();
+    testWsDecoderAndLocalIpcPipelinedBuffers();
+    testNoiseIkMsg1ReplayDoesNotDispatch();
+    testOverlapRolloverAndHandoffLeaseLifecycle();
+    testPtyFailureDedupRelayEnvAuditAndJsonUnicode();
     if (g_failures > 0) {
         std::cerr << "daemon_test: " << g_failures << " failure(s)\n";
         return 1;

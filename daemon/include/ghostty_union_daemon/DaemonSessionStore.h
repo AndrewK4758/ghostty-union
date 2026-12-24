@@ -78,6 +78,8 @@ public:
     [[nodiscard]] const std::string &paneId() const noexcept { return pane_id_; }
     [[nodiscard]] const std::string &historyPath() const noexcept { return history_path_; }
     [[nodiscard]] int pollFd() const noexcept { return pty_ ? pty_->pollFd() : -1; }
+    [[nodiscard]] bool wantPtyWrite() const noexcept { return pty_ && pty_->wantWrite(); }
+    void flushPtyWrites() { if (pty_) pty_->flushPendingWrites(); }
     [[nodiscard]] bool isAlive() const noexcept { return !exited_ && pty_ && pty_->isAlive(); }
     [[nodiscard]] bool hasExited() const noexcept { return exited_; }
     [[nodiscard]] int32_t exitCode() const noexcept { return exit_code_; }
@@ -167,15 +169,22 @@ public:
     SessionActionResult terminatePane(const proto::LocalTerminatePaneFrame &req);
     proto::WorkspaceStateFrame reorderFromLocalWorkspaceState(
         const proto::WorkspaceStateFrame &local_tree);
+    std::vector<proto::FrameVariant> releaseMobileLeases(std::string_view device_id = {});
     std::vector<proto::FrameVariant> revokeDevice(std::string_view device_id);
 
     proto::WorkspaceStateFrame buildWorkspaceState() const;
     std::vector<PaneOutputEvent> pollAllPtys();
+    void flushAllPtyWrites();
     std::vector<proto::LocalPaneMetaFrame> pollExitedAndMeta(bool force_all = false);
+
+    struct PtyPollEntry {
+        int fd{-1};
+        bool want_write{false};
+    };
 
     [[nodiscard]] DaemonPane *findPane(std::string_view pane_id) noexcept;
     [[nodiscard]] const DaemonPane *findPane(std::string_view pane_id) const noexcept;
-    [[nodiscard]] std::vector<int> activePtyPollFds() const;
+    [[nodiscard]] std::vector<PtyPollEntry> activePtyPollEntries() const;
     [[nodiscard]] size_t paneCount() const noexcept { return panes_.size(); }
 
     static proto::PaneDeltaFrame makeDeltaFrame(std::string_view pane_id,

@@ -162,19 +162,25 @@ void RelayBridge::processPairingEvents() {
             rec.room_derivation_secret = done.room_secret;
             rec.relay_url = done.relay_url;
 
-            done.conn.noise->setAllowedRemoteStatics({peer_pub});
-            DeviceSlot promoted;
-            promoted.device = std::move(rec);
-            promoted.pending_commit = true;
-            promoted.primary = std::move(done.conn);
-            const std::string dev_id = promoted.device.device_id;
-            device_slots_.insert_or_assign(dev_id, std::move(promoted));
-            handoff_active_ = true;
-            last_activity_utc_s_ = nowUtcSeconds();
+            const std::string dev_id = done.device_id;
+            const bool can_promote =
+                device_slots_.contains(dev_id) || device_slots_.size() < kMaxConcurrentPairedRooms;
+            if (can_promote) {
+                done.conn.noise->setAllowedRemoteStatics({peer_pub});
+                DeviceSlot promoted;
+                promoted.device = std::move(rec);
+                promoted.pending_commit = true;
+                promoted.primary = std::move(done.conn);
+                device_slots_.insert_or_assign(dev_id, std::move(promoted));
+                handoff_active_ = true;
+                last_activity_utc_s_ = nowUtcSeconds();
+            } else if (done.conn.ws) {
+                done.conn.ws->close();
+            }
 
             if (commit_cb_) commit_cb_(commit);
             proto::secureZero(commit.room_secret_b64url.data(), commit.room_secret_b64url.size());
-            if (hr.value().inner_frame_bytes.has_value()) {
+            if (can_promote && hr.value().inner_frame_bytes.has_value()) {
                 auto it = device_slots_.find(dev_id);
                 if (it != device_slots_.end()) {
                     dispatchDecryptedInner(dev_id, it->second.primary,
@@ -186,21 +192,27 @@ void RelayBridge::processPairingEvents() {
     }
 }
 
-void RelayBridge::processRoomEvents(DeviceSlot &slot, RoomConn &rc, bool is_overlap) {
-    if (!rc.ws || !rc.noise) return;
-    rc.ws->step();
-    const auto events = rc.ws->drainEvents();
-    bool promote_after = false;
+void RelayBridge::processRoomEvents(DeviceSlot &slot, bool is_overlap) {
+    RoomConn *initial = is_overlap ? (slot.overlap ? &(*slot.overlap) : nullptr) : &slot.primary;
+    if (!initial || !initial->ws || !initial->noise) return;
+    initial->ws->step();
+    const auto events = initial->ws->drainEvents();
+    bool promoted_here = false;
+
     for (const auto &ev : events) {
+        const bool on_overlap = is_overlap && !promoted_here;
+        RoomConn *rc = on_overlap ? (slot.overlap ? &(*slot.overlap) : nullptr) : &slot.primary;
+        if (!rc || !rc->ws || !rc->noise) return;
+
         if (ev.kind == WsEvent::Kind::Opened) {
-            if (!is_overlap) {
+            if (!on_overlap) {
                 slot.backoff_s = kMinReconnectBackoffSeconds;
                 slot.next_retry_utc_s = 0;
             }
             continue;
         }
         if (ev.kind == WsEvent::Kind::Closed) {
-            if (is_overlap) {
+            if (on_overlap) {
                 if (ev.codec_limit_exceeded && logger_) {
                     logger_->emitCodecLimit("overlap_ws_frame_too_large");
                 }
@@ -212,19 +224,20 @@ void RelayBridge::processRoomEvents(DeviceSlot &slot, RoomConn &rc, bool is_over
                 slot.rotate_sent = false;
                 return;
             }
-            rc.ws.reset();
-            rc.noise.reset();
+            rc->ws.reset();
+            rc->noise.reset();
             handleDisconnectPolicy(slot, ev);
             return;
         }
         if (ev.kind != WsEvent::Kind::BinaryMessage) continue;
-        auto hr = rc.noise->handleOuterMessage(ev.payload);
+        const uint8_t outer_tag = ev.payload.empty() ? 0 : ev.payload[0];
+        auto hr = rc->noise->handleOuterMessage(ev.payload);
         if (!hr) {
             if (hr.code() == proto::ErrorCode::FrameTooLarge) {
                 if (logger_) logger_->emitCodecLimit("wan_transport_frame_too_large");
-                if (rc.noise->hasActiveTransport()) {
+                if (rc->noise->hasActiveTransport()) {
                     (void)sendEncryptedFrame(
-                        *rc.noise, *rc.ws,
+                        *rc->noise, *rc->ws,
                         proto::ErrorFrame{proto::ErrorCode::FrameTooLarge,
                                           "transport_frame_exceeds_ceiling"});
                 }
@@ -232,17 +245,22 @@ void RelayBridge::processRoomEvents(DeviceSlot &slot, RoomConn &rc, bool is_over
             continue;
         }
         if (hr.value().outbound_outer_frame.has_value()) {
-            (void)rc.ws->sendBinary(*hr.value().outbound_outer_frame);
+            (void)rc->ws->sendBinary(*hr.value().outbound_outer_frame);
         }
         if (hr.value().handshake_completed || hr.value().promoted_pending_transport) {
             last_activity_utc_s_ = nowUtcSeconds();
-            if (is_overlap) promote_after = true;
+            if (on_overlap) {
+                promoteOverlap(slot);
+                promoted_here = true;
+            }
         }
-        if (hr.value().inner_frame_bytes.has_value()) {
-            dispatchDecryptedInner(slot.device.device_id, rc, *hr.value().inner_frame_bytes);
+        // Only dispatch inner frames from confirmed NOISE_TRANSPORT (never unconfirmed Noise_IK Msg 1).
+        if (outer_tag == static_cast<uint8_t>(proto::OuterMessageType::NoiseTransport) &&
+            hr.value().inner_frame_bytes.has_value()) {
+            RoomConn &target_rc = promoted_here ? slot.primary : *rc;
+            dispatchDecryptedInner(slot.device.device_id, target_rc, *hr.value().inner_frame_bytes);
         }
     }
-    if (promote_after) promoteOverlap(slot);
 }
 
 void RelayBridge::tick() {
@@ -264,10 +282,10 @@ void RelayBridge::tick() {
         if (it == device_slots_.end()) continue;
         DeviceSlot &slot = it->second;
 
-        if (slot.primary.ws) processRoomEvents(slot, slot.primary, false);
+        if (slot.primary.ws) processRoomEvents(slot, false);
         if (!device_slots_.contains(id)) continue;
         if (slot.overlap.has_value() && slot.overlap->ws) {
-            processRoomEvents(slot, *slot.overlap, true);
+            processRoomEvents(slot, true);
         }
         if (!device_slots_.contains(id)) continue;
 

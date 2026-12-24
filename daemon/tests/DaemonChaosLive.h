@@ -176,11 +176,11 @@ inline void testLoopbackRelayAndLiveCloudRun() {
         return;
     }
     auto cfg = loadRelayEnvReadOnly(live_env, false);
-    if (!cfg) {
+    if (!cfg || !cfg.value().has_value()) {
         std::cout << "daemon_chaos_test: live Cloud Run check skipped (relay.env unreadable)\n";
         return;
     }
-    runRealWsRoundTripAgainstRelay(cfg.value().relay_url, cfg.value().admission_key,
+    runRealWsRoundTripAgainstRelay(cfg.value()->relay_url, cfg.value()->admission_key,
                                    false, "live-cloud-run-wss");
 }
 

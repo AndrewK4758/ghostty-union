@@ -221,6 +221,30 @@ public:
     }
 
     int pollFd() const noexcept override { return pty_eof_ ? -1 : master_fd_; }
+    bool wantWrite() const noexcept override {
+        return master_fd_ >= 0 && !pty_eof_ && tx_off_ < tx_buf_.size();
+    }
+
+    void flushPendingWrites() override {
+        if (master_fd_ < 0 || pty_eof_ || tx_off_ >= tx_buf_.size()) return;
+        while (tx_off_ < tx_buf_.size()) {
+            const ssize_t w = ::write(master_fd_, tx_buf_.data() + tx_off_,
+                                      tx_buf_.size() - tx_off_);
+            if (w > 0) { tx_off_ += static_cast<size_t>(w); continue; }
+            if (w < 0 && errno == EINTR) continue;
+            if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+            tx_buf_.clear(); tx_off_ = 0; pty_eof_ = true;
+            return;
+        }
+        if (tx_off_ >= tx_buf_.size()) {
+            tx_buf_.clear(); tx_off_ = 0;
+            if (tx_buf_.capacity() > 65536) std::vector<uint8_t>{}.swap(tx_buf_);
+        } else if (tx_off_ >= 65536) {
+            const size_t rem = tx_buf_.size() - tx_off_;
+            std::memmove(tx_buf_.data(), tx_buf_.data() + tx_off_, rem);
+            tx_buf_.resize(rem); tx_off_ = 0;
+        }
+    }
 
     PtyReadResult readNonBlocking(uint8_t *buf, size_t max_bytes) override {
         if (master_fd_ < 0 || pty_eof_ || !buf || max_bytes == 0) return {0, pty_eof_, !pty_eof_};
@@ -236,21 +260,30 @@ public:
     }
 
     proto::Result<size_t> writeBytes(std::span<const uint8_t> data) override {
-        if (master_fd_ < 0) return {proto::ErrorCode::InvalidState, "PTY closed"};
+        static constexpr size_t kMaxPtyTxQueueBytes = 1024u * 1024u;
+        if (master_fd_ < 0 || pty_eof_) return {proto::ErrorCode::InvalidState, "PTY closed"};
+        if (data.empty()) return size_t{0};
+        flushPendingWrites();
+        if (pty_eof_) return {proto::ErrorCode::InternalError, "PTY write failed"};
         size_t sent = 0;
-        int retries = 0;
-        while (sent < data.size()) {
-            const ssize_t w = ::write(master_fd_, data.data() + sent, data.size() - sent);
-            if (w > 0) { sent += static_cast<size_t>(w); retries = 0; }
-            else if (w < 0 && errno == EINTR) continue;
-            else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                if (++retries > 200) break;
-                ::usleep(1000);
-            } else {
+        if (tx_off_ == tx_buf_.size()) {
+            while (sent < data.size()) {
+                const ssize_t w = ::write(master_fd_, data.data() + sent, data.size() - sent);
+                if (w > 0) { sent += static_cast<size_t>(w); continue; }
+                if (w < 0 && errno == EINTR) continue;
+                if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+                pty_eof_ = true;
                 return {proto::ErrorCode::InternalError, "PTY write failed"};
             }
         }
-        return sent;
+        if (sent < data.size()) {
+            const size_t rem = data.size() - sent;
+            if ((tx_buf_.size() - tx_off_) + rem > kMaxPtyTxQueueBytes) {
+                return {proto::ErrorCode::FrameTooLarge, "PTY write queue full"};
+            }
+            tx_buf_.insert(tx_buf_.end(), data.begin() + static_cast<std::ptrdiff_t>(sent), data.end());
+        }
+        return data.size();
     }
 
     proto::Result<void> resize(uint16_t cols, uint16_t rows) override {
@@ -345,6 +378,8 @@ private:
     bool exited_{false};
     int32_t exit_code_{0};
     bool pty_eof_{false};
+    std::vector<uint8_t> tx_buf_;
+    size_t tx_off_{0};
 };
 
 } // namespace

@@ -130,14 +130,13 @@ proto::Result<std::optional<std::string>> readStrictPrivateFile(
 
 } // namespace detail
 
-proto::Result<RelayEnvConfig> loadRelayEnvReadOnly(std::string_view path,
-                                                   bool allow_loopback_ws) {
+proto::Result<std::optional<RelayEnvConfig>> loadRelayEnvReadOnly(std::string_view path,
+                                                                  bool allow_loopback_ws) {
     if (auto init = proto::ensureCryptoInit(); !init) return init.error();
     auto raw = detail::readStrictPrivateFile(path, kMaxRelayEnvFileBytes);
     if (!raw) return raw.error();
     if (!raw.value().has_value()) {
-        return proto::Result<RelayEnvConfig>(proto::ErrorCode::InvalidArgument,
-                                             "relay.env not found");
+        return std::optional<RelayEnvConfig>{std::nullopt};
     }
     std::string text = std::move(*raw.value());
     std::string pref_url, fb_url, pref_key, fb_key;
@@ -186,7 +185,7 @@ proto::Result<RelayEnvConfig> loadRelayEnvReadOnly(std::string_view path,
     if (!uok) return uok.error();
     if (!kok) return kok.error();
     cfg.admission_key = std::move(kok.value());
-    return cfg;
+    return std::optional<RelayEnvConfig>{std::move(cfg)};
 }
 
 proto::Result<proto::X25519Keypair> loadOrCreateHostIdentityKey(std::string_view path) {
