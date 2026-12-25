@@ -119,6 +119,7 @@ MobileHandoffController::MobileHandoffController(QString socketPathOverride,
                         Q_EMIT pairingFailed(sr.error);
                         return;
                     }
+                    m_handoffActive = true;
                     Q_EMIT pairedDevicesChanged();
                     Q_EMIT pairingCompleted(entry.deviceId, entry.deviceName);
                 }

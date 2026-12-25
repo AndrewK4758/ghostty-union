@@ -202,6 +202,7 @@ bool MobileHandoffController::revokeDevice(const QString &deviceId, QString *err
         if (errorOut) *errorOut = sr.error;
         return false;
     }
+    if (!hasPairedDevices()) m_handoffActive = false;
     Q_EMIT pairedDevicesChanged();
     return true;
 #endif

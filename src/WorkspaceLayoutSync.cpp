@@ -178,17 +178,22 @@ bool WorkspaceLayoutSync::syncNow(bool force) {
     if (!m_ipc || !m_ipc->isConnected() || !m_tabs) {
         return false;
     }
+    const bool effectiveForce = force || m_pendingResetDedup;
     ghostty_union::proto::LocalWorkspaceLayoutFrame frame =
         buildWorkspaceLayoutFrame(collectTabLayoutInputs(m_tabs.data()));
     if (frame.tabs.empty() && !m_lastSent.has_value()) {
         return false;
     }
-    if (!force && m_lastSent.has_value() && layoutFramesEqual(*m_lastSent, frame)) {
+    if (!effectiveForce && m_lastSent.has_value() && layoutFramesEqual(*m_lastSent, frame)) {
+        m_pendingResetDedup = false;
+        m_coalesceTimer.stop();
         return false;
     }
     if (!m_ipc->sendWorkspaceLayout(frame)) {
         return false;
     }
+    m_pendingResetDedup = false;
+    m_coalesceTimer.stop();
     m_lastSent = std::move(frame);
     return true;
 #endif

@@ -13,6 +13,7 @@
 
 #include <QAction>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -347,6 +348,32 @@ private Q_SLOTS:
             }
         }
         QVERIFY(sawStop);
+
+        // CommitPairedDevice promotes handoffActive=true; revoking last device clears it.
+        const QString hexKey = QStringLiteral("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        QFile envF(m_relayEnvPath);
+        QVERIFY(envF.open(QIODevice::WriteOnly | QIODevice::Truncate));
+#ifndef Q_OS_WIN
+        envF.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#endif
+        envF.write(QStringLiteral("RELAY_URL=wss://relay.example.com\nRELAY_ADMISSION_KEY=%1\n").arg(hexKey).toUtf8());
+        envF.close();
+        QVERIFY(ctrl.startPairing(QStringLiteral("Phone 2")).ok);
+        const auto sendToClient = [&](const FrameVariant &f) {
+            auto e = encodeFrame(f);
+            QVERIFY(e.ok());
+            serverConn->write(reinterpret_cast<const char *>(e.value().data()), static_cast<qint64>(e.value().size()));
+            serverConn->flush();
+        };
+        const std::string pub = randomB64Key().toStdString(), sec = randomB64Key().toStdString();
+        sendToClient(LocalPairControlFrame{PairControlOp::StartPair, "phone-2", "Phone 2", "wss://relay.example.com", pub, sec});
+        QTest::qWait(20);
+        sendToClient(LocalPairControlFrame{PairControlOp::CommitPairedDevice, "phone-2", "Phone 2", "wss://relay.example.com", pub, sec});
+        QTRY_VERIFY_WITH_TIMEOUT(ctrl.isHandoffActive(), 2000);
+        QVERIFY(ctrl.revokeDevice(QStringLiteral("phone-1")));
+        QVERIFY(ctrl.isHandoffActive());
+        QVERIFY(ctrl.revokeDevice(QStringLiteral("phone-2")));
+        QVERIFY(!ctrl.isHandoffActive());
 
         QLocalServer::removeServer(fakeSock);
     }
