@@ -1,7 +1,6 @@
 package com.ghosttyunion.android.ui
 
 import android.graphics.Paint
-import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -21,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import com.ghosttyunion.android.input.TerminalKeyEncoder
@@ -41,13 +41,15 @@ fun TerminalCanvas(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
+    val context = LocalContext.current
+    val typefaces = remember(context) { TerminalTypeface.load(context) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var scrollRemainderPx by remember { mutableFloatStateOf(0f) }
 
     val fontPx = with(density) { fontSizeSp * fontScale * this.density }
-    val basePaint = remember(fontPx) {
+    val basePaint = remember(fontPx, typefaces) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.MONOSPACE
+            typeface = typefaces.regular
             textSize = fontPx
         }
     }
@@ -89,9 +91,9 @@ fun TerminalCanvas(
         }
     }
 
-    val drawPaint = remember(fontPx) {
+    val drawPaint = remember(fontPx, typefaces) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.MONOSPACE
+            typeface = typefaces.regular
             textSize = fontPx
         }
     }
@@ -136,9 +138,10 @@ fun TerminalCanvas(
             }
 
             if (cell.text.isNotEmpty()) {
+                drawPaint.typeface = if (cell.isBold) typefaces.bold else typefaces.regular
                 drawPaint.color = cell.fgArgb
                 drawPaint.alpha = if (cell.isFaint) 160 else 255
-                drawPaint.isFakeBoldText = cell.isBold
+                drawPaint.isFakeBoldText = cell.isBold && !typefaces.hasNativeBold
                 drawPaint.textSkewX = if (cell.isItalic) -0.25f else 0f
                 drawPaint.isUnderlineText = cell.isUnderline
                 drawPaint.isStrikeThruText = cell.isStrikethrough
