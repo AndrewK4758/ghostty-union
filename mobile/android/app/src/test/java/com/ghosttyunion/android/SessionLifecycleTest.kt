@@ -121,20 +121,8 @@ class SessionLifecycleTest {
         return bb.array()
     }
 
-    private fun encodeWorkspaceState(panes: List<PaneSummary>): ByteArray {
-        val out = ByteArrayOutputStream()
-        fun u16(v: Int) { out.write((v ushr 8) and 0xFF); out.write(v and 0xFF) }
-        fun str(s: String) { val b = s.toByteArray(); u16(b.size); out.write(b) }
-        fun u64(v: Long) { for (sh in 56 downTo 0 step 8) out.write(((v ushr sh) and 0xFFL).toInt()) }
-        u16(panes.size)
-        for (p in panes) {
-            str(p.paneId); str(p.title); str(p.cwd)
-            u16(p.cols); u16(p.rows)
-            out.write(p.promptState.wireCode); out.write(p.leaseHolder.wireCode)
-            u64(p.leaseEpoch); out.write(if (p.alive) 1 else 0)
-        }
-        return buildInboundFrame(WireFrameCodec.TYPE_WORKSPACE_STATE, out.toByteArray())
-    }
+    private fun encodeWorkspaceState(panes: List<PaneSummary>): ByteArray =
+        WireFrameCodec.encodeWorkspaceState(panes).getOrThrow()
 
     private fun encodeRotatePrepare(nextEpoch: Long, roomId: String, roomToken: String): ByteArray {
         val out = ByteArrayOutputStream()
@@ -247,15 +235,17 @@ class SessionLifecycleTest {
             wrapTransport(
                 encodeWorkspaceState(
                     listOf(
-                        PaneSummary(pane1, "zsh", "/home", 80, 24, PromptState.RUNNING, LeaseHolder.DESKTOP, 1L, true),
-                        PaneSummary(pane2, "agy", "/proj", 80, 24, PromptState.WAITING_FOR_INPUT, LeaseHolder.DESKTOP, 1L, true),
-                        PaneSummary(pane3, "logs", "/var", 80, 24, PromptState.UNKNOWN, LeaseHolder.DESKTOP, 1L, true)
+                        PaneSummary(pane1, "zsh", "/home", 80, 24, PromptState.RUNNING, LeaseHolder.DESKTOP, 1L, true, "tab-1", "Main", 0u, "zsh"),
+                        PaneSummary(pane2, "agy", "/proj", 80, 24, PromptState.WAITING_FOR_INPUT, LeaseHolder.DESKTOP, 1L, true, "tab-1", "Main", 0u, "agy"),
+                        PaneSummary(pane3, "logs", "/var", 80, 24, PromptState.UNKNOWN, LeaseHolder.DESKTOP, 1L, true, "tab-2", "Logs", 1u, "tail")
                     )
                 )
             )
         )
         assertEquals(pane1, sm.snapshot().activePaneId)
         assertEquals(PromptState.WAITING_FOR_INPUT, sm.snapshot().panes[1].promptState)
+        assertEquals("agy", sm.snapshot().panes[1].foregroundProcess)
+        assertEquals("tab-2", sm.snapshot().panes[2].tabId)
         val attachCount = s1.sent.count {
             it[0] == 0x03.toByte() && WireFrameCodec.decode(it.copyOfRange(1, it.size)).getOrNull() is RemoteWireFrame.PaneAttach
         }
@@ -267,10 +257,12 @@ class SessionLifecycleTest {
         val lastSent = WireFrameCodec.decode(s1.sent.last().copyOfRange(1, s1.sent.last().size)).getOrThrow()
         assertTrue(lastSent is RemoteWireFrame.LeaseAcquire)
 
-        // Receiving LEASE_STATE(MOBILE) flushes buffered PANE_INPUT immediately!
+        // Receiving LEASE_STATE(MOBILE) flushes buffered PANE_INPUT immediately and preserves tab metadata!
         s1.simulateInbound(wrapTransport(encodeLeaseState(pane1, 2L, LeaseHolder.MOBILE)))
         val flushed = WireFrameCodec.decode(s1.sent.last().copyOfRange(1, s1.sent.last().size)).getOrThrow()
         assertTrue(flushed is RemoteWireFrame.PaneInput)
+        assertEquals("Main", sm.snapshot().panes[0].tabTitle)
+        assertEquals("zsh", sm.snapshot().panes[0].foregroundProcess)
 
         // NetworkCallback Wi-Fi->5G roam immediately reconnects without waiting for timeout.
         sm.onNetworkChanged(1001L)

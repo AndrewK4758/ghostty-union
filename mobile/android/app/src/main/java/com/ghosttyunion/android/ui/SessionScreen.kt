@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -36,7 +34,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ghosttyunion.android.input.AccessoryKey
@@ -46,7 +43,7 @@ import com.ghosttyunion.android.input.StickyCtrlState
 import com.ghosttyunion.android.model.ConnectionStatus
 import com.ghosttyunion.android.model.LeaseHolder
 import com.ghosttyunion.android.model.PaneSummary
-import com.ghosttyunion.android.model.PromptState
+import com.ghosttyunion.android.model.groupPanesByTab
 import com.ghosttyunion.android.network.SessionUiSnapshot
 
 @Composable
@@ -218,17 +215,16 @@ private fun TopStatusAndTabsBar(
             }
         }
 
-        if (snapshot.panes.isNotEmpty()) {
+        val tabs = remember(snapshot.panes, snapshot.activePaneId) {
+            groupPanesByTab(snapshot.panes, snapshot.activePaneId)
+        }
+        if (tabs.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(snapshot.panes, key = { it.paneId }) { pane ->
-                    PaneTabChip(
-                        pane = pane,
-                        selected = pane.paneId == snapshot.activePaneId,
-                        onClick = { onSelectPane(pane.paneId) }
-                    )
-                }
-            }
+            TabStripBar(
+                tabs = tabs,
+                activePaneId = snapshot.activePaneId,
+                onSelectPane = onSelectPane
+            )
         }
     }
 }
@@ -253,36 +249,6 @@ private fun StatusPill(status: ConnectionStatus, detail: String) {
             Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
             Spacer(Modifier.width(5.dp))
             Text(text = label, color = Color(0xFFE6E9EF), fontSize = 11.sp, maxLines = 1)
-        }
-    }
-}
-
-@Composable
-private fun PaneTabChip(pane: PaneSummary, selected: Boolean, onClick: () -> Unit) {
-    val dotColor = when (pane.promptState) {
-        PromptState.WAITING_FOR_INPUT -> Color(0xFF4ADE80)
-        PromptState.RUNNING -> Color(0xFFFBBF24)
-        PromptState.UNKNOWN -> Color(0xFF6B7280)
-    }
-    val bg = if (selected) Color(0xFF2D3648) else Color(0xFF1F2430)
-    Surface(
-        color = bg,
-        shape = RoundedCornerShape(8.dp),
-        modifier = Modifier.clickable(onClick = onClick)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-        ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = pane.title.ifBlank { pane.paneId.take(8) },
-                color = if (selected) Color.White else Color(0xFFB4BCC8),
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
