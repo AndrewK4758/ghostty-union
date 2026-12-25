@@ -169,6 +169,19 @@ public:
         return {};
     }
 
+    Result<void> writeUtf8String16(std::string_view s, size_t max_bytes = 65535u) {
+        const size_t limit = max_bytes < 65535u ? max_bytes : 65535u;
+        if (s.size() > limit) {
+            return Result<void>(ErrorCode::FrameTooLarge, "string exceeds field limit");
+        }
+        if (!isValidUtf8(s)) {
+            return Result<void>(ErrorCode::InvalidArgument, "string is not valid UTF-8");
+        }
+        writeU16BE(static_cast<uint16_t>(s.size()));
+        buf_.insert(buf_.end(), s.begin(), s.end());
+        return {};
+    }
+
     Result<void> writeBytes32(std::span<const uint8_t> data,
                               size_t max_bytes = kMaxInnerPayloadBytes) {
         if (data.size() > max_bytes) {
@@ -262,6 +275,16 @@ public:
         if (!slice) return slice.error();
         return std::string(reinterpret_cast<const char *>(slice.value().data()),
                            slice.value().size());
+    }
+
+    Result<std::string> readUtf8String16(size_t max_bytes = 65535u) {
+        auto s = readString16(max_bytes);
+        if (!s) return s.error();
+        if (!isValidUtf8(s.value())) {
+            return Result<std::string>(ErrorCode::MalformedFrame,
+                                       "string is not valid UTF-8");
+        }
+        return s;
     }
 
     Result<std::vector<uint8_t>> readBytes32(size_t max_bytes = kMaxInnerPayloadBytes) {

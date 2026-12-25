@@ -206,6 +206,7 @@ public:
     }
 
     std::string foregroundCwd() const override { return cwd_; }
+    std::string foregroundProcessName() const override { return {}; }
     bool isEchoOffCanonical() const override { return true; }
 
     void terminate(int /*signal_num*/) override {

@@ -1,7 +1,6 @@
 #include "ghostty_union_daemon/DaemonSessionStore.h"
 
 #include <algorithm>
-#include <unordered_set>
 
 #include "ghostty_union_daemon/DaemonPaths.h"
 #include "ghostty_union_daemon/PairedDevicesStore.h"
@@ -13,13 +12,6 @@ namespace ghostty_union::daemon {
 namespace {
 
 inline constexpr size_t kSnapshotChunkSliceBytes = 256u * 1024u;
-
-bool metaEqual(const proto::LocalPaneMetaFrame &a, const proto::LocalPaneMetaFrame &b) {
-    return a.pane_id == b.pane_id && a.foreground_cwd == b.foreground_cwd &&
-           a.echo_off_canonical == b.echo_off_canonical &&
-           a.prompt_state == b.prompt_state &&
-           a.exit_code == b.exit_code && a.exited == b.exited;
-}
 
 SessionActionResult errorReply(proto::ErrorCode code, std::string msg) {
     SessionActionResult out;
@@ -66,25 +58,30 @@ proto::Result<SessionActionResult> DaemonSessionStore::spawnPane(
 
     SessionActionResult out;
     const auto lease = pane->buildLeaseState();
-    const auto meta = pane->buildMetaFrame();
-    last_meta_[req.pane_id] = meta;
+    const auto snap = pane->snapshotMeta();
+    last_meta_[req.pane_id] = snap.meta;
+    last_ws_track_[req.pane_id] = PaneWsTrack{snap.title, snap.meta.foreground_process, snap.alive};
     panes_.emplace(req.pane_id, std::move(pane));
     pane_order_.push_back(req.pane_id);
 
     out.broadcast_frames.push_back(buildWorkspaceState());
     out.broadcast_frames.push_back(lease);
-    out.direct_replies.push_back(meta);
+    out.direct_replies.push_back(snap.meta);
     return out;
 }
 
 SessionActionResult DaemonSessionStore::handlePaneAttach(
     const proto::PaneAttachFrame &req,
-    std::string_view caller_device_id) {
+    std::string_view caller_device_id,
+    bool is_local_ipc) {
     auto *pane = findPane(req.pane_id);
     if (!pane) return errorReply(proto::ErrorCode::InvalidArgument, "unknown_pane");
 
     SessionActionResult out;
     out.direct_replies.push_back(pane->buildLeaseState());
+    if (is_local_ipc) {
+        out.direct_replies.push_back(pane->buildMetaFrame());
+    }
     const proto::InputDedupKey dkey{
         std::string(caller_device_id), req.client_instance_id, req.pane_id};
     out.direct_replies.push_back(proto::InputAckFrame{
@@ -255,29 +252,14 @@ SessionActionResult DaemonSessionStore::terminatePane(
     panes_.erase(it);
     pane_order_.erase(std::remove(pane_order_.begin(), pane_order_.end(), req.pane_id),
                       pane_order_.end());
+    pane_tabs_.erase(req.pane_id);
     last_meta_.erase(req.pane_id);
+    last_ws_track_.erase(req.pane_id);
     dedup_ledger_.removePane(req.pane_id);
     if (!hist.empty()) (void)unlinkSafeHistoryFiles(hist, req.pane_id);
     SessionActionResult out;
     out.broadcast_frames.push_back(buildWorkspaceState());
     return out;
-}
-
-proto::WorkspaceStateFrame DaemonSessionStore::reorderFromLocalWorkspaceState(
-    const proto::WorkspaceStateFrame &local_tree) {
-    std::vector<std::string> next_order;
-    next_order.reserve(pane_order_.size());
-    std::unordered_set<std::string> seen;
-    for (const auto &p : local_tree.panes) {
-        if (panes_.contains(p.pane_id) && seen.insert(p.pane_id).second) {
-            next_order.push_back(p.pane_id);
-        }
-    }
-    for (const auto &id : pane_order_) {
-        if (seen.insert(id).second) next_order.push_back(id);
-    }
-    pane_order_ = std::move(next_order);
-    return buildWorkspaceState();
 }
 
 std::vector<proto::FrameVariant> DaemonSessionStore::releaseMobileLeases(
@@ -304,47 +286,6 @@ std::vector<proto::FrameVariant> DaemonSessionStore::revokeDevice(std::string_vi
     return releaseMobileLeases(device_id);
 }
 
-proto::WorkspaceStateFrame DaemonSessionStore::buildWorkspaceState() const {
-    proto::WorkspaceStateFrame ws;
-    ws.panes.reserve(pane_order_.size());
-    for (const auto &id : pane_order_) {
-        if (auto it = panes_.find(id); it != panes_.end()) {
-            ws.panes.push_back(it->second->buildSummary());
-        }
-    }
-    return ws;
-}
-
-std::vector<PaneOutputEvent> DaemonSessionStore::pollAllPtys() {
-    std::vector<PaneOutputEvent> events;
-    for (const auto &id : pane_order_) {
-        auto it = panes_.find(id);
-        if (it == panes_.end()) continue;
-        for (int turn = 0; turn < 8; ++turn) {
-            auto ev = it->second->pollPtyRead();
-            if (!ev.has_value()) break;
-            events.push_back(std::move(*ev));
-        }
-    }
-    return events;
-}
-
-std::vector<proto::LocalPaneMetaFrame> DaemonSessionStore::pollExitedAndMeta(bool force_all) {
-    std::vector<proto::LocalPaneMetaFrame> changed;
-    for (const auto &id : pane_order_) {
-        auto it = panes_.find(id);
-        if (it == panes_.end()) continue;
-        (void)it->second->pollProcessExit();
-        const auto cur = it->second->buildMetaFrame();
-        auto prev = last_meta_.find(id);
-        if (force_all || prev == last_meta_.end() || !metaEqual(prev->second, cur)) {
-            last_meta_[id] = cur;
-            changed.push_back(cur);
-        }
-    }
-    return changed;
-}
-
 DaemonPane *DaemonSessionStore::findPane(std::string_view pane_id) noexcept {
     auto it = panes_.find(std::string(pane_id));
     return it == panes_.end() ? nullptr : it->second.get();
@@ -353,42 +294,6 @@ DaemonPane *DaemonSessionStore::findPane(std::string_view pane_id) noexcept {
 const DaemonPane *DaemonSessionStore::findPane(std::string_view pane_id) const noexcept {
     auto it = panes_.find(std::string(pane_id));
     return it == panes_.end() ? nullptr : it->second.get();
-}
-
-void DaemonSessionStore::flushAllPtyWrites() {
-    for (const auto &id : pane_order_) {
-        if (auto it = panes_.find(id); it != panes_.end()) it->second->flushPtyWrites();
-    }
-}
-
-std::vector<DaemonSessionStore::PtyPollEntry> DaemonSessionStore::activePtyPollEntries() const {
-    std::vector<PtyPollEntry> entries;
-    for (const auto &id : pane_order_) {
-        if (auto it = panes_.find(id); it != panes_.end()) {
-            if (const int fd = it->second->pollFd(); fd >= 0) {
-                entries.push_back({fd, it->second->wantPtyWrite()});
-            }
-        }
-    }
-    return entries;
-}
-
-proto::PaneDeltaFrame DaemonSessionStore::makeDeltaFrame(
-    std::string_view pane_id,
-    uint64_t seq,
-    std::span<const uint8_t> raw_bytes,
-    bool allow_zlib) {
-    proto::PaneDeltaFrame f{std::string(pane_id), seq, proto::CompressionCodec::Raw, {}};
-    if (allow_zlib && raw_bytes.size() >= 128) {
-        auto z = proto::compressBytes(raw_bytes, proto::CompressionCodec::Zlib);
-        if (z && z.value().size() < raw_bytes.size()) {
-            f.codec = proto::CompressionCodec::Zlib;
-            f.data = std::move(z.value());
-            return f;
-        }
-    }
-    f.data.assign(raw_bytes.begin(), raw_bytes.end());
-    return f;
 }
 
 } // namespace ghostty_union::daemon

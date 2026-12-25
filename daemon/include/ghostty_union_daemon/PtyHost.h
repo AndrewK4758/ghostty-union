@@ -49,6 +49,7 @@ public:
     virtual proto::Result<void> resize(uint16_t cols, uint16_t rows) = 0;
     virtual PtyExitStatus pollExit() = 0;
     [[nodiscard]] virtual std::string foregroundCwd() const = 0;
+    [[nodiscard]] virtual std::string foregroundProcessName() const { return {}; }
     [[nodiscard]] virtual bool isEchoOffCanonical() const = 0;
     virtual void terminate(int signal_num) = 0;
     [[nodiscard]] virtual bool isAlive() const noexcept = 0;

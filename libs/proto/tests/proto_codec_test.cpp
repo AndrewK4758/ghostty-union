@@ -1,3 +1,4 @@
+#include "ProtoLayoutTests.h"
 #include "TestUtil.h"
 
 #include <cstdint>
@@ -61,6 +62,9 @@ void testAllWireAndLocalFramesRoundTrip() {
         LocalPairControlFrame{PairControlOp::StopHandoff, "", "", "", "", ""},
         LocalDetachPaneFrame{kUuidA},
         LocalTerminatePaneFrame{kUuidA, 9},
+        LocalWorkspaceLayoutFrame{{
+            TabLayoutEntry{"tab-1", "Main", 0, {kUuidA, kUuidB}},
+        }},
     };
 
     for (const auto &f : frames) {
@@ -379,6 +383,7 @@ void testPairingUriAdmitBridgeAndRoomRollover() {
 int main() {
     testAllWireAndLocalFramesRoundTrip();
     testMalformedFramesAndControlSanitization();
+    testPaneSummaryLayoutAndMetaExtensions();
     testZlibCodecAndZipBombDefense();
     testPairingUriAdmitBridgeAndRoomRollover();
     if (g_failures > 0) {

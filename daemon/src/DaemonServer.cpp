@@ -197,7 +197,7 @@ void DaemonServer::handleLocalFrame(uint64_t client_id, const proto::FrameVarian
         const bool allow_zlib = (att->supported_codecs & proto::kCodecBitZlib) != 0;
         ipc_.subscribeClientToPane(client_id, att->pane_id, allow_zlib);
         applyActionResult(client_id, {},
-                          sessions_.handlePaneAttach(*att, kReservedDesktopDeviceId));
+                          sessions_.handlePaneAttach(*att, kReservedDesktopDeviceId, true));
         return;
     }
     if (const auto *in = std::get_if<proto::PaneInputFrame>(&frame)) {
@@ -234,6 +234,13 @@ void DaemonServer::handleLocalFrame(uint64_t client_id, const proto::FrameVarian
         if (relay_) relay_->broadcastFrame(canonical);
         return;
     }
+    if (const auto *layout = std::get_if<proto::LocalWorkspaceLayoutFrame>(&frame)) {
+        if (auto canonical = sessions_.applyLocalWorkspaceLayout(*layout)) {
+            ipc_.broadcastFrame(*canonical);
+            if (relay_) relay_->broadcastFrame(*canonical);
+        }
+        return;
+    }
     if (const auto *cfg = std::get_if<proto::LocalConfigUpdateFrame>(&frame)) {
         if (relay_) {
             if (auto r = relay_->updateConfig(cfg->relay_url, cfg->idle_timeout_minutes); !r) {
@@ -257,7 +264,7 @@ void DaemonServer::handleRemoteFrame(const std::string &device_id,
     if (const auto *att = std::get_if<proto::PaneAttachFrame>(&frame)) {
         const bool allow_zlib = (att->supported_codecs & proto::kCodecBitZlib) != 0;
         if (relay_) relay_->subscribeDeviceToPane(device_id, att->pane_id, allow_zlib);
-        applyActionResult(0, device_id, sessions_.handlePaneAttach(*att, device_id));
+        applyActionResult(0, device_id, sessions_.handlePaneAttach(*att, device_id, false));
         return;
     }
     if (const auto *in = std::get_if<proto::PaneInputFrame>(&frame)) {
@@ -301,14 +308,14 @@ void DaemonServer::fanOutPtyOutputs() {
             }
         }
     }
-    const auto meta_updates = sessions_.pollExitedAndMeta();
-    for (const auto &m : meta_updates) {
+    const auto poll_res = sessions_.pollMetaAndWorkspaceChanges();
+    for (const auto &m : poll_res.meta_updates) {
         ipc_.broadcastFrame(m);
-        if (m.exited) {
-            const auto ws = sessions_.buildWorkspaceState();
-            ipc_.broadcastFrame(ws);
-            if (relay_) relay_->broadcastFrame(ws);
-        }
+    }
+    if (poll_res.workspace_state_changed) {
+        const auto ws = sessions_.buildWorkspaceState();
+        ipc_.broadcastFrame(ws);
+        if (relay_) relay_->broadcastFrame(ws);
     }
 }
 

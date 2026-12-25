@@ -28,6 +28,10 @@ struct PaneSummary {
     LeaseHolder lease_holder{LeaseHolder::None};
     uint64_t lease_epoch{0};
     bool alive{true};
+    std::string tab_id{};
+    std::string tab_title{};
+    uint32_t tab_index{0};
+    std::string foreground_process{};
 };
 
 struct WorkspaceStateFrame {
@@ -145,6 +149,7 @@ struct LocalPaneMetaFrame {
     PromptState prompt_state{PromptState::Unknown};
     int32_t exit_code{0};
     bool exited{false};
+    std::string foreground_process{};
 };
 
 struct LocalConfigUpdateFrame {
@@ -171,6 +176,17 @@ struct LocalTerminatePaneFrame {
     int32_t signal{15};
 };
 
+struct TabLayoutEntry {
+    std::string tab_id;
+    std::string tab_title;
+    uint32_t tab_index{0};
+    std::vector<std::string> pane_ids;
+};
+
+struct LocalWorkspaceLayoutFrame {
+    std::vector<TabLayoutEntry> tabs;
+};
+
 using FrameVariant = std::variant<
     WorkspaceStateFrame,
     PaneAttachFrame,
@@ -192,7 +208,8 @@ using FrameVariant = std::variant<
     LocalConfigUpdateFrame,
     LocalPairControlFrame,
     LocalDetachPaneFrame,
-    LocalTerminatePaneFrame>;
+    LocalTerminatePaneFrame,
+    LocalWorkspaceLayoutFrame>;
 
 Result<std::vector<uint8_t>> encodeOuterEnvelope(OuterMessageType type,
                                                  std::span<const uint8_t> body);
