@@ -1,6 +1,6 @@
 # Maintainer: Andrew Klapper <ak475826@gmail.com>
 pkgname=ghostty-union
-pkgver=1.7.2
+pkgver=1.7.3
 pkgrel=1
 pkgdesc='Native Qt6 terminal emulator powered by libghostty-vt with telemetry bar and split panes'
 arch=('x86_64')
