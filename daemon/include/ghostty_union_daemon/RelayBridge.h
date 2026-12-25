@@ -34,6 +34,7 @@ using RemoteFrameCallback =
 using CommitPairedCallback =
     std::function<void(const proto::LocalPairControlFrame &commit_frame)>;
 using HandoffStoppedCallback = std::function<void(std::string_view device_id)>;
+using PeerReadyCallback = std::function<void(const std::string &device_id)>;
 
 struct RelayPollEntry {
     int fd{-1};
@@ -63,6 +64,7 @@ public:
     void setRemoteFrameCallback(RemoteFrameCallback cb);
     void setCommitPairedCallback(CommitPairedCallback cb);
     void setHandoffStoppedCallback(HandoffStoppedCallback cb);
+    void setPeerReadyCallback(PeerReadyCallback cb);
 
     proto::Result<void> updateConfig(std::string_view relay_url,
                                      uint32_t idle_timeout_minutes);
@@ -161,7 +163,7 @@ private:
                                      uint64_t epoch,
                                      std::vector<proto::Key32> allowed_statics,
                                      bool allow_xx_pairing);
-    void processRoomEvents(DeviceSlot &slot, bool is_overlap);
+    void processRoomEvents(const std::string &device_id, bool is_overlap);
     void processPairingEvents();
     void dispatchDecryptedInner(const std::string &device_id,
                                 RoomConn &rc,
@@ -182,6 +184,7 @@ private:
     RemoteFrameCallback remote_cb_;
     CommitPairedCallback commit_cb_;
     HandoffStoppedCallback handoff_stopped_cb_;
+    PeerReadyCallback peer_ready_cb_;
 
     PairedDevicesSnapshot paired_devices_;
     std::unordered_map<std::string, DeviceSlot> device_slots_;

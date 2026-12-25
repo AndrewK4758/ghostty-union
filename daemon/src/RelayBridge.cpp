@@ -74,6 +74,7 @@ RelayBridge::~RelayBridge() {
 void RelayBridge::setRemoteFrameCallback(RemoteFrameCallback cb) { remote_cb_ = std::move(cb); }
 void RelayBridge::setCommitPairedCallback(CommitPairedCallback cb) { commit_cb_ = std::move(cb); }
 void RelayBridge::setHandoffStoppedCallback(HandoffStoppedCallback cb) { handoff_stopped_cb_ = std::move(cb); }
+void RelayBridge::setPeerReadyCallback(PeerReadyCallback cb) { peer_ready_cb_ = std::move(cb); }
 int64_t RelayBridge::nowUtcSeconds() const noexcept { return clock_fn_ ? clock_fn_() : static_cast<int64_t>(std::time(nullptr)); }
 
 std::string RelayBridge::resolveEffectiveRelayUrl(std::string_view override_url) const {
