@@ -33,6 +33,7 @@ namespace GhosttyUnionHandoff {
 class LeasedCloseModal;
 class MobileHandoffController;
 class MobilePairDialog;
+class WorkspaceLayoutSync;
 }
 namespace GhosttyUnionWorkspace {
 struct WorkspacePreset;
@@ -84,6 +85,9 @@ public:
     [[nodiscard]] GhosttyUnionHandoff::MobileHandoffController *handoffController() const;
     [[nodiscard]] GhosttyUnionHandoff::MobilePairDialog *mobilePairDialog() const { return m_mobilePairModal; }
     [[nodiscard]] GhosttyUnionHandoff::LeasedCloseModal *leasedCloseModal() const { return m_leasedCloseModal; }
+    [[nodiscard]] bool hasAnyMobileLeasedPane() const;
+    void pullBackAllFromMobile();
+    void sendWorkspaceToMobile();
     bool launchWorkspacePreset(const QString &presetId, bool openInNewWindow = false);
     [[nodiscard]] bool isAnyModalVisible() const;
     [[nodiscard]] bool shouldYieldShortcutDispatch() const;
@@ -157,6 +161,9 @@ private:
     void requestCloseTabAt(int index);
     void presentLeasedClosePrompt(TerminalTabPane *targetPane, TerminalWidget *singleTerm);
     void detachAllDaemonPanes();
+    void initWorkspaceLayoutSync();
+    void syncWorkspaceLayout(bool force = false);
+    void scheduleWorkspaceLayoutSync(bool resetDedup = false);
     void dismissTabCloseModal(bool restoreFocus);
     void confirmPendingTabClose();
     void dismissSessionSaveModal(bool restoreFocus);
@@ -198,6 +205,7 @@ private:
     GhosttyUnionHandoff::MobilePairDialog *m_mobilePairModal = nullptr;
     GhosttyUnionHandoff::LeasedCloseModal *m_leasedCloseModal = nullptr;
     QPointer<GhosttyUnionHandoff::MobileHandoffController> m_handoffController;
+    QPointer<GhosttyUnionHandoff::WorkspaceLayoutSync> m_layoutSync;
     QPointer<GhosttyUnionWorkspace::WorkspaceRegistry> m_workspaceRegistry;
     GhosttyUnionUpdate::UpdateCheckClient *m_updateChecker = nullptr;
     QPointer<TerminalTabPane> m_pendingClosePane;

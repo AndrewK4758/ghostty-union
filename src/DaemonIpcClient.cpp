@@ -190,8 +190,16 @@ bool DaemonIpcClient::sendFrame(const ghostty_union::proto::FrameVariant &frame)
     return true;
 }
 
-bool DaemonIpcClient::sendSpawnPane(const ghostty_union::proto::LocalSpawnPaneFrame &f) { return sendFrame(f); }
-bool DaemonIpcClient::sendAttachPane(const ghostty_union::proto::PaneAttachFrame &f) { return sendFrame(f); }
+bool DaemonIpcClient::sendSpawnPane(const ghostty_union::proto::LocalSpawnPaneFrame &f) {
+    if (!sendFrame(f)) return false;
+    Q_EMIT paneSpawnSent(QString::fromStdString(f.pane_id));
+    return true;
+}
+bool DaemonIpcClient::sendAttachPane(const ghostty_union::proto::PaneAttachFrame &f) {
+    if (!sendFrame(f)) return false;
+    Q_EMIT paneAttachSent(QString::fromStdString(f.pane_id));
+    return true;
+}
 bool DaemonIpcClient::sendPaneInput(const ghostty_union::proto::PaneInputFrame &f) { return sendFrame(f); }
 bool DaemonIpcClient::sendLeaseAcquire(const ghostty_union::proto::LeaseAcquireFrame &f) { return sendFrame(f); }
 bool DaemonIpcClient::sendLeaseRelease(const ghostty_union::proto::LeaseReleaseFrame &f) { return sendFrame(f); }
@@ -207,6 +215,7 @@ bool DaemonIpcClient::sendConfigUpdate(const QString &relayUrl, uint32_t idleTim
 }
 bool DaemonIpcClient::sendPairControl(const ghostty_union::proto::LocalPairControlFrame &f) { return sendFrame(f); }
 bool DaemonIpcClient::sendWorkspaceState(const ghostty_union::proto::WorkspaceStateFrame &f) { return sendFrame(f); }
+bool DaemonIpcClient::sendWorkspaceLayout(const ghostty_union::proto::LocalWorkspaceLayoutFrame &f) { return sendFrame(f); }
 
 void DaemonIpcClient::compactRxBuffer() {
     if (m_rxOff == 0) return;
@@ -352,7 +361,8 @@ void DaemonIpcClient::dispatchDecodedFrame(const ghostty_union::proto::FrameVari
         Q_EMIT paneMetaReceived(QString::fromStdString(m->pane_id),
                                 QString::fromStdString(m->foreground_cwd),
                                 m->echo_off_canonical, static_cast<uint8_t>(m->prompt_state),
-                                m->exit_code, m->exited);
+                                m->exit_code, m->exited,
+                                QString::fromStdString(m->foreground_process));
     } else if (const auto *a = std::get_if<InputAckFrame>(&frame)) {
         Q_EMIT inputAckReceived(QString::fromStdString(a->pane_id),
                                 QString::fromStdString(a->client_instance_id),

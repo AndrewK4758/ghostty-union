@@ -17,6 +17,7 @@
 #include <QSplitter>
 #include <QTextStream>
 #include <QTimer>
+#include <QUuid>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
 
@@ -190,6 +191,7 @@ TerminalTabPane::TerminalTabPane(const QString &workingDirectory,
                                  GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry,
                                  GhosttyUnionHandoff::MobileHandoffController *handoffController)
     : QWidget(parent),
+      m_tabId(QUuid::createUuid().toString(QUuid::WithoutBraces).toLower()),
       m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()),
       m_workspaceRegistry(workspaceRegistry),
       m_handoffController(handoffController) {
@@ -203,6 +205,7 @@ TerminalTabPane::TerminalTabPane(TerminalWidget *adoptedTerminal,
                                  GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry,
                                  GhosttyUnionHandoff::MobileHandoffController *handoffController)
     : QWidget(parent),
+      m_tabId(QUuid::createUuid().toString(QUuid::WithoutBraces).toLower()),
       m_config(config ? config
                       : (adoptedTerminal && adoptedTerminal->activeConfig()
                              ? adoptedTerminal->activeConfig()
@@ -233,6 +236,7 @@ TerminalTabPane::TerminalTabPane(const GhosttyUnionSession::SessionTabState &ses
                                  QStringList *fallbackDiagnosticsOut,
                                  GhosttyUnionHandoff::MobileHandoffController *handoffController)
     : QWidget(parent),
+      m_tabId(QUuid::createUuid().toString(QUuid::WithoutBraces).toLower()),
       m_customTitle(sessionState.customTitle.trimmed()),
       m_themeId(themeId),
       m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()),
@@ -988,6 +992,7 @@ void TerminalTabPane::splitActive(
     m_suppressFocusTracking = false;
 
     activateTerminal(child);
+    Q_EMIT paneLayoutChanged();
 }
 
 bool TerminalTabPane::closeActive() {
@@ -1103,6 +1108,7 @@ void TerminalTabPane::removeTerminalWidget(TerminalWidget *term, bool deleteIt) 
         nextActive = remaining.first();
     }
     activateTerminal(nextActive);
+    Q_EMIT paneLayoutChanged();
 }
 
 void TerminalTabPane::collapseSingleChildSplitter(QSplitter *splitter) const {

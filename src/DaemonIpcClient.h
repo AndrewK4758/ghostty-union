@@ -52,10 +52,13 @@ public:
     bool sendConfigUpdate(const QString &relayUrl, uint32_t idleTimeoutMinutes, bool daemonEnabled);
     bool sendPairControl(const ghostty_union::proto::LocalPairControlFrame &frame);
     bool sendWorkspaceState(const ghostty_union::proto::WorkspaceStateFrame &frame);
+    bool sendWorkspaceLayout(const ghostty_union::proto::LocalWorkspaceLayoutFrame &frame);
 
 Q_SIGNALS:
     void connectedChanged(bool connected);
     void disconnectedUnexpectedly();
+    void paneSpawnSent(const QString &paneId);
+    void paneAttachSent(const QString &paneId);
     void paneDeltaReceived(const QString &paneId, uint64_t seq, const QByteArray &bytes);
     void paneSnapshotReady(const QString &paneId, uint64_t snapshotSeq, uint8_t format, const QByteArray &bytes);
     void paneLeaseStateReceived(const QString &paneId,
@@ -69,7 +72,8 @@ Q_SIGNALS:
                           bool echoOffCanonical,
                           uint8_t promptState,
                           int32_t exitCode,
-                          bool exited);
+                          bool exited,
+                          const QString &foregroundProcess);
     void inputAckReceived(const QString &paneId, const QString &clientInstanceId, uint64_t lastAppliedSeq);
     void workspaceStateReceived(const ghostty_union::proto::WorkspaceStateFrame &frame);
     void pairControlReceived(const ghostty_union::proto::LocalPairControlFrame &frame);
