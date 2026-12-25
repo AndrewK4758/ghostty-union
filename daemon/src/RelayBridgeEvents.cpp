@@ -180,6 +180,13 @@ void RelayBridge::processPairingEvents() {
 
             if (commit_cb_) commit_cb_(commit);
             proto::secureZero(commit.room_secret_b64url.data(), commit.room_secret_b64url.size());
+            if (can_promote && peer_ready_cb_) {
+                auto it = device_slots_.find(dev_id);
+                if (it != device_slots_.end() && it->second.primary.noise &&
+                    it->second.primary.noise->hasActiveTransport()) {
+                    peer_ready_cb_(dev_id);
+                }
+            }
             if (can_promote && hr.value().inner_frame_bytes.has_value()) {
                 auto it = device_slots_.find(dev_id);
                 if (it != device_slots_.end()) {
@@ -192,22 +199,31 @@ void RelayBridge::processPairingEvents() {
     }
 }
 
-void RelayBridge::processRoomEvents(DeviceSlot &slot, bool is_overlap) {
-    RoomConn *initial = is_overlap ? (slot.overlap ? &(*slot.overlap) : nullptr) : &slot.primary;
+void RelayBridge::processRoomEvents(const std::string &device_id, bool is_overlap) {
+    const std::string dev_id = device_id;
+    auto find_slot = [&]() -> DeviceSlot * {
+        auto it = device_slots_.find(dev_id);
+        return it == device_slots_.end() ? nullptr : &it->second;
+    };
+    DeviceSlot *slot = find_slot();
+    if (!slot) return;
+    RoomConn *initial = is_overlap ? (slot->overlap ? &(*slot->overlap) : nullptr) : &slot->primary;
     if (!initial || !initial->ws || !initial->noise) return;
     initial->ws->step();
     const auto events = initial->ws->drainEvents();
     bool promoted_here = false;
 
     for (const auto &ev : events) {
+        slot = find_slot();
+        if (!slot) return;
         const bool on_overlap = is_overlap && !promoted_here;
-        RoomConn *rc = on_overlap ? (slot.overlap ? &(*slot.overlap) : nullptr) : &slot.primary;
+        RoomConn *rc = on_overlap ? (slot->overlap ? &(*slot->overlap) : nullptr) : &slot->primary;
         if (!rc || !rc->ws || !rc->noise) return;
 
         if (ev.kind == WsEvent::Kind::Opened) {
             if (!on_overlap) {
-                slot.backoff_s = kMinReconnectBackoffSeconds;
-                slot.next_retry_utc_s = 0;
+                slot->backoff_s = kMinReconnectBackoffSeconds;
+                slot->next_retry_utc_s = 0;
             }
             continue;
         }
@@ -218,15 +234,15 @@ void RelayBridge::processRoomEvents(DeviceSlot &slot, bool is_overlap) {
                 }
                 if (ev.http_status == 401 || ev.http_status == 403) {
                     if (logger_) logger_->emitAuthRejected("overlap_relay_http_auth");
-                    slot.retry_blocked = true;
+                    slot->retry_blocked = true;
                 }
-                slot.overlap.reset();
-                slot.rotate_sent = false;
+                slot->overlap.reset();
+                slot->rotate_sent = false;
                 return;
             }
             rc->ws.reset();
             rc->noise.reset();
-            handleDisconnectPolicy(slot, ev);
+            handleDisconnectPolicy(*slot, ev);
             return;
         }
         if (ev.kind != WsEvent::Kind::BinaryMessage) continue;
@@ -250,15 +266,21 @@ void RelayBridge::processRoomEvents(DeviceSlot &slot, bool is_overlap) {
         if (hr.value().handshake_completed || hr.value().promoted_pending_transport) {
             last_activity_utc_s_ = nowUtcSeconds();
             if (on_overlap) {
-                promoteOverlap(slot);
+                promoteOverlap(*slot);
                 promoted_here = true;
+            } else if (rc->noise->hasActiveTransport() && peer_ready_cb_) {
+                peer_ready_cb_(dev_id);
+                slot = find_slot();
+                if (!slot) return;
+                rc = &slot->primary;
+                if (!rc->ws || !rc->noise) return;
             }
         }
         // Only dispatch inner frames from confirmed NOISE_TRANSPORT (never unconfirmed Noise_IK Msg 1).
         if (outer_tag == static_cast<uint8_t>(proto::OuterMessageType::NoiseTransport) &&
             hr.value().inner_frame_bytes.has_value()) {
-            RoomConn &target_rc = promoted_here ? slot.primary : *rc;
-            dispatchDecryptedInner(slot.device.device_id, target_rc, *hr.value().inner_frame_bytes);
+            RoomConn &target_rc = promoted_here ? slot->primary : *rc;
+            dispatchDecryptedInner(dev_id, target_rc, *hr.value().inner_frame_bytes);
         }
     }
 }
@@ -280,14 +302,15 @@ void RelayBridge::tick() {
     for (const auto &id : ids) {
         auto it = device_slots_.find(id);
         if (it == device_slots_.end()) continue;
-        DeviceSlot &slot = it->second;
-
-        if (slot.primary.ws) processRoomEvents(slot, false);
-        if (!device_slots_.contains(id)) continue;
-        if (slot.overlap.has_value() && slot.overlap->ws) {
-            processRoomEvents(slot, true);
+        if (it->second.primary.ws) processRoomEvents(id, false);
+        it = device_slots_.find(id);
+        if (it == device_slots_.end()) continue;
+        if (it->second.overlap.has_value() && it->second.overlap->ws) {
+            processRoomEvents(id, true);
         }
-        if (!device_slots_.contains(id)) continue;
+        it = device_slots_.find(id);
+        if (it == device_slots_.end()) continue;
+        DeviceSlot &slot = it->second;
 
         // Reconnect primary on transient drops / WS 1000 / 1001 / 4002 while handoff active.
         if (handoff_active_ && !slot.retry_blocked && !slot.primary.ws &&

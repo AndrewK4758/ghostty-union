@@ -60,6 +60,12 @@ proto::Result<void> DaemonServer::start() {
             if (relay_) relay_->broadcastFrame(u);
         }
     });
+    relay_->setPeerReadyCallback([this](const std::string &device_id) {
+        if (relay_ && !relay_->sendFrameToDevice(device_id, sessions_.buildWorkspaceState())) {
+            logger_.emitSeam("DELTA_AUDIT_GAP", "handoff.workspace_state.push_failed",
+                             "high", "initial_workspace_state_send_failed");
+        }
+    });
 
     reloadRelayEnvFromDisk();
     reloadPairedDevicesFromDisk();
