@@ -19,10 +19,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,14 +32,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ghosttyunion.android.input.AccessoryKey
+import com.ghosttyunion.android.input.DirectInputAction
+import com.ghosttyunion.android.input.DirectInputProcessor
 import com.ghosttyunion.android.input.StickyCtrlState
 import com.ghosttyunion.android.model.ConnectionStatus
 import com.ghosttyunion.android.model.LeaseHolder
@@ -71,7 +69,9 @@ fun SessionScreen(
     var fontSizeSp by remember { mutableFloatStateOf(14f) }
     var showComposer by remember { mutableStateOf(false) }
     var composerText by remember { mutableStateOf("") }
-    var directInputText by remember { mutableStateOf("") }
+    var directInputValue by remember { mutableStateOf(DirectInputProcessor.initialValue()) }
+    val inputFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(composerDraft) {
         if (composerDraft != null) {
@@ -109,13 +109,28 @@ fun SessionScreen(
                 activePaneId = snapshot.activePaneId,
                 onFontSizeChange = { fontSizeSp = it },
                 onScrollDelta = onScrollDelta,
-                onDebouncedGridResize = onDebouncedResize
+                onDebouncedGridResize = onDebouncedResize,
+                onTapCanvas = {
+                    runCatching { inputFocusRequester.requestFocus() }
+                        .onSuccess { keyboardController?.show() }
+                }
             )
+            if (snapshot.status == ConnectionStatus.CONNECTED && snapshot.panes.isEmpty()) {
+                Text(
+                    text = "Connected — waiting for panes from desktop...",
+                    color = Color(0xFF9AA4B2),
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 24.dp)
+                )
+            }
         }
 
         if (showComposer) {
             MultilinePromptComposer(
                 text = composerText,
+                focusRequester = inputFocusRequester,
                 onTextChange = { composerText = it },
                 onSend = {
                     onSubmitComposer(composerText)
@@ -124,14 +139,25 @@ fun SessionScreen(
                 onClear = { composerText = "" }
             )
         } else {
+            val directInputPlaceholder = if (activePane?.leaseHolder == LeaseHolder.DESKTOP) {
+                "Read-only — tap Take Control or start typing"
+            } else {
+                "Type command or tap Compose for multiline IME..."
+            }
             DirectInputStrip(
-                value = directInputText,
+                value = directInputValue,
+                placeholder = directInputPlaceholder,
+                focusRequester = inputFocusRequester,
                 onValueChange = { next ->
-                    if (next.isNotEmpty()) {
-                        onQuickText(next)
-                        directInputText = ""
+                    val result = DirectInputProcessor.process(next)
+                    directInputValue = result.value
+                    when (result.action) {
+                        DirectInputAction.Backspace -> onAccessoryKey(AccessoryKey.BACKSPACE)
+                        is DirectInputAction.Text -> onQuickText(result.action.text)
+                        DirectInputAction.None -> Unit
                     }
-                }
+                },
+                onAccessoryKey = onAccessoryKey
             )
         }
 
@@ -258,118 +284,5 @@ private fun PaneTabChip(pane: PaneSummary, selected: Boolean, onClick: () -> Uni
                 overflow = TextOverflow.Ellipsis
             )
         }
-    }
-}
-
-@Composable
-private fun DirectInputStrip(value: String, onValueChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = true,
-        placeholder = { Text("Type command or tap Compose for multiline IME...", fontSize = 12.sp) },
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF161A22))
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    )
-}
-
-@Composable
-private fun MultilinePromptComposer(
-    text: String,
-    onTextChange: (String) -> Unit,
-    onSend: () -> Unit,
-    onClear: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF1A1F2B))
-            .padding(8.dp)
-    ) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = onTextChange,
-            minLines = 2,
-            maxLines = 5,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.Sentences,
-                autoCorrectEnabled = true
-            ),
-            placeholder = { Text("Multiline prompt (IME, autocorrect & voice-to-text)...") },
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
-        ) {
-            TextButton(onClick = onClear) { Text("Clear") }
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = onSend) { Text("Send Prompt") }
-        }
-    }
-}
-
-@Composable
-private fun ThumbAccessoryBar(
-    ctrlState: StickyCtrlState,
-    composerOpen: Boolean,
-    onTapCtrl: () -> Unit,
-    onAccessoryKey: (AccessoryKey) -> Unit,
-    onPasteClipboard: () -> Unit,
-    onToggleComposer: () -> Unit
-) {
-    val ctrlColor = when (ctrlState) {
-        StickyCtrlState.OFF -> Color(0xFF242A36)
-        StickyCtrlState.ARMED_ONCE -> Color(0xFFB45309)
-        StickyCtrlState.LOCKED -> Color(0xFFDC2626)
-    }
-    LazyRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF141820))
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        item { AccKeyButton("Esc") { onAccessoryKey(AccessoryKey.ESC) } }
-        item { AccKeyButton("Tab") { onAccessoryKey(AccessoryKey.TAB) } }
-        item {
-            AccKeyButton(
-                label = if (ctrlState == StickyCtrlState.LOCKED) "CTRL*" else "Ctrl",
-                bgColor = ctrlColor,
-                onClick = onTapCtrl
-            )
-        }
-        item { AccKeyButton("←") { onAccessoryKey(AccessoryKey.ARROW_LEFT) } }
-        item { AccKeyButton("↓") { onAccessoryKey(AccessoryKey.ARROW_DOWN) } }
-        item { AccKeyButton("↑") { onAccessoryKey(AccessoryKey.ARROW_UP) } }
-        item { AccKeyButton("→") { onAccessoryKey(AccessoryKey.ARROW_RIGHT) } }
-        item { AccKeyButton("Paste", onClick = onPasteClipboard) }
-        item {
-            AccKeyButton(
-                label = if (composerOpen) "Keys" else "Compose",
-                bgColor = if (composerOpen) Color(0xFF2563EB) else Color(0xFF242A36),
-                onClick = onToggleComposer
-            )
-        }
-    }
-}
-
-@Composable
-private fun AccKeyButton(
-    label: String,
-    bgColor: Color = Color(0xFF242A36),
-    onClick: () -> Unit
-) {
-    Button(
-        onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = bgColor, contentColor = Color.White),
-        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
-        modifier = Modifier.height(38.dp)
-    ) {
-        Text(text = label, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
     }
 }

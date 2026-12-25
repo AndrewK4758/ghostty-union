@@ -3,6 +3,7 @@ package com.ghosttyunion.android.ui
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -36,6 +37,7 @@ fun TerminalCanvas(
     onFontSizeChange: (Float) -> Unit,
     onScrollDelta: (Int) -> Unit,
     onDebouncedGridResize: (cols: Int, rows: Int) -> Unit,
+    onTapCanvas: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -98,6 +100,9 @@ fun TerminalCanvas(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { canvasSize = it }
+            .pointerInput(onTapCanvas) {
+                detectTapGestures(onTap = { onTapCanvas() })
+            }
             .pointerInput(cellHeightPx, fontSizeSp) {
                 detectTransformGestures { _, pan, zoom, _ ->
                     if (zoom != 1f) {
