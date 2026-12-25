@@ -30,6 +30,33 @@ struct PaneOutputEvent {
     bool meta_changed{false};
 };
 
+struct PaneMetaSnapshot {
+    proto::LocalPaneMetaFrame meta;
+    std::string title;
+    bool alive{true};
+};
+
+struct PaneTabMetadata {
+    std::string tab_id{std::string(proto::kDefaultTabId)};
+    std::string tab_title{std::string(proto::kDefaultTabTitle)};
+    uint32_t tab_index{0};
+
+    bool operator==(const PaneTabMetadata &) const = default;
+};
+
+struct PaneWsTrack {
+    std::string title;
+    std::string foreground_process;
+    bool alive{true};
+
+    bool operator==(const PaneWsTrack &) const = default;
+};
+
+struct MetaPollResult {
+    std::vector<proto::LocalPaneMetaFrame> meta_updates;
+    bool workspace_state_changed{false};
+};
+
 class DaemonPane {
 public:
     DaemonPane(std::string pane_id,
@@ -50,6 +77,7 @@ public:
     // Feeds raw PTY output through authoritative GhosttyTerminal + SeqRingBuffer.
     PaneOutputEvent onPtyBytes(std::span<const uint8_t> bytes);
     std::optional<PaneOutputEvent> pollPtyRead();
+    PaneMetaSnapshot snapshotMeta() const;
     proto::LocalPaneMetaFrame buildMetaFrame() const;
     proto::PaneSummary buildSummary() const;
     proto::LeaseStateFrame buildLeaseState() const;
@@ -116,6 +144,7 @@ private:
 
     proto::PromptState effectivePromptStateLocked() const noexcept;
     std::string effectiveCwdLocked() const;
+    std::string effectiveForegroundProcessLocked() const;
 
     std::string pane_id_;
     std::string initial_cwd_;
@@ -155,7 +184,8 @@ public:
 
     proto::Result<SessionActionResult> spawnPane(const proto::LocalSpawnPaneFrame &req);
     SessionActionResult handlePaneAttach(const proto::PaneAttachFrame &req,
-                                         std::string_view caller_device_id);
+                                         std::string_view caller_device_id,
+                                         bool is_local_ipc = false);
     SessionActionResult handlePaneInput(const proto::PaneInputFrame &req,
                                         proto::LeaseHolder caller_holder,
                                         std::string_view caller_device_id);
@@ -167,6 +197,8 @@ public:
                                            std::string_view caller_device_id);
     SessionActionResult detachLocalPane(std::string_view pane_id);
     SessionActionResult terminatePane(const proto::LocalTerminatePaneFrame &req);
+    std::optional<proto::WorkspaceStateFrame> applyLocalWorkspaceLayout(
+        const proto::LocalWorkspaceLayoutFrame &layout);
     proto::WorkspaceStateFrame reorderFromLocalWorkspaceState(
         const proto::WorkspaceStateFrame &local_tree);
     std::vector<proto::FrameVariant> releaseMobileLeases(std::string_view device_id = {});
@@ -175,6 +207,7 @@ public:
     proto::WorkspaceStateFrame buildWorkspaceState() const;
     std::vector<PaneOutputEvent> pollAllPtys();
     void flushAllPtyWrites();
+    MetaPollResult pollMetaAndWorkspaceChanges(bool force_all = false);
     std::vector<proto::LocalPaneMetaFrame> pollExitedAndMeta(bool force_all = false);
 
     struct PtyPollEntry {
@@ -193,12 +226,16 @@ public:
                                                 bool allow_zlib);
 
 private:
+    [[nodiscard]] PaneTabMetadata effectiveTabMeta(const std::string &pane_id) const;
+
     const DaemonLogger *logger_;
     PtyHostFactory pty_factory_;
     size_t ring_capacity_bytes_;
     std::unordered_map<std::string, std::unique_ptr<DaemonPane>> panes_;
     std::vector<std::string> pane_order_;
+    std::unordered_map<std::string, PaneTabMetadata> pane_tabs_;
     std::unordered_map<std::string, proto::LocalPaneMetaFrame> last_meta_;
+    std::unordered_map<std::string, PaneWsTrack> last_ws_track_;
     proto::InputDedupLedger dedup_ledger_;
 };
 

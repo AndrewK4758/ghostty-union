@@ -35,6 +35,7 @@ enum class FrameType : uint8_t {
     LocalPairControl = 0x83,
     LocalDetachPane = 0x84,
     LocalTerminatePane = 0x85,
+    LocalWorkspaceLayout = 0x86,
 };
 
 enum class CompressionCodec : uint8_t {
@@ -99,6 +100,9 @@ inline constexpr size_t kContinuationMaxBytes = 1048576;       // 1 MiB
 inline constexpr uint64_t kMobileKittyImageStorageLimitBytes = 16777216; // 16 MiB
 inline constexpr size_t kMaxErrorReasonBytes = 512;
 inline constexpr size_t kMaxTitleBytes = 512;
+inline constexpr size_t kMaxTabIdBytes = 64;
+inline constexpr size_t kMaxTabTitleBytes = 512;
+inline constexpr size_t kMaxForegroundProcessBytes = 128;
 inline constexpr size_t kMaxPathBytes = 4096;
 inline constexpr size_t kMaxVtVersionBytes = 64;
 inline constexpr size_t kMaxDeviceIdBytes = 128;
@@ -109,11 +113,15 @@ inline constexpr size_t kMaxEnvKeyBytes = 1024;
 inline constexpr size_t kMaxEnvValBytes = 16384;
 inline constexpr size_t kMaxKeyB64Bytes = 128;
 inline constexpr size_t kMaxPaneCount = 1024;
+inline constexpr size_t kMaxTabCount = 1024;
 inline constexpr size_t kMaxArgvCount = 512;
 inline constexpr size_t kMaxEnvCount = 1024;
 inline constexpr size_t kMaxHostNameBytes = 64;
 inline constexpr size_t kMaxDedupLedgerEntries = 1024;
 inline constexpr size_t kUuidCanonicalLength = 36;
+
+inline constexpr std::string_view kDefaultTabId = "default";
+inline constexpr std::string_view kDefaultTabTitle = "Terminal";
 
 inline constexpr uint64_t kPairingUriTtlSeconds = 300;
 inline constexpr uint64_t kRoomEpochSeconds = 3300;
@@ -139,7 +147,7 @@ inline constexpr bool isRemoteWireFrameType(uint8_t raw) noexcept {
 }
 
 inline constexpr bool isLocalIpcFrameType(uint8_t raw) noexcept {
-    return raw >= 0x80 && raw <= 0x85;
+    return raw >= 0x80 && raw <= 0x86;
 }
 
 inline constexpr bool isKnownFrameType(uint8_t raw) noexcept {

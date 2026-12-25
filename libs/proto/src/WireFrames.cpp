@@ -122,6 +122,15 @@ Result<std::vector<uint8_t>> encodeFrame(const FrameVariant &frame) {
             w.writeU8(static_cast<uint8_t>(p.lease_holder));
             w.writeU64BE(p.lease_epoch);
             w.writeU8(p.alive ? 1 : 0);
+            if (auto r = w.writeUtf8String16(p.tab_id, kMaxTabIdBytes); !r) return r.error();
+            if (auto r = w.writeUtf8String16(p.tab_title, kMaxTabTitleBytes); !r) {
+                return r.error();
+            }
+            w.writeU32BE(p.tab_index);
+            if (auto r = w.writeUtf8String16(p.foreground_process,
+                                             kMaxForegroundProcessBytes); !r) {
+                return r.error();
+            }
         }
     } else if (const auto *f = std::get_if<PaneAttachFrame>(&frame)) {
         type = FrameType::PaneAttach;

@@ -142,6 +142,8 @@ void testPreSplitMutatingAndLocalIpcRejection() {
          ErrorCode::AuthRejected},
         {LocalPairControlFrame{PairControlOp::ReloadDevices, "", "", "", "", ""},
          ErrorCode::AuthRejected},
+        {LocalWorkspaceLayoutFrame{{TabLayoutEntry{"tab-0", "Main", 0, {uuid}}}},
+         ErrorCode::AuthRejected},
     };
 
     for (const auto &[frame, expected_err] : blocked_frames) {
@@ -233,33 +235,44 @@ void testPairingPinDefaultDenyAndRemoteIpcRejection() {
                    ErrorCode::AuthRejected);
     PROTO_CHECK(host.hasActiveTransport());
 
-    // Local IPC frames (0x80, 0x83) rejected over NOISE_TRANSPORT (send & receive).
+    // All Local IPC frames (0x80..0x86, incl. LocalWorkspaceLayout 0x86) are rejected on WAN.
+    for (uint8_t t = 0x80; t <= 0x86; ++t) {
+        PROTO_CHECK(!isRemoteWireFrameType(t));
+        PROTO_CHECK(isLocalIpcFrameType(t));
+        PROTO_CHECK(isKnownFrameType(t));
+    }
     const std::string uuid = "123e4567-e89b-12d3-a456-426614174000";
     auto local_spawn = encodeFrame(LocalSpawnPaneFrame{
         uuid, "/bin/sh", {}, {}, "/", "", 80, 24});
-    PROTO_CHECK(local_spawn.ok());
+    auto local_layout = encodeFrame(LocalWorkspaceLayoutFrame{{
+        TabLayoutEntry{"tab-0", "Main", 0, {uuid}}}});
+    PROTO_CHECK(local_spawn.ok() && local_layout.ok());
     PROTO_CHECK_EQ(client_a.encryptTransport(local_spawn.value()).code(),
                    ErrorCode::AuthRejected);
-
-    // Simulate hostile peer encrypting 0x80 directly with raw TransportPair keys.
-    NoiseHandshake i_hs(NoisePattern::IK, NoiseRole::Initiator);
-    NoisePeerSession r_sess(NoiseRole::Responder, host_kp.value(),
-                            {dev_a.value().public_key});
-    PROTO_CHECK(i_hs.initialize(dev_a.value(), host_kp.value().public_key).ok());
-    auto ik1 = encodeOuterEnvelope(OuterMessageType::NoiseIK,
-                                   i_hs.writeMessage({}).value());
-    auto r_ik2 = r_sess.handleOuterMessage(ik1.value());
-    PROTO_CHECK(r_ik2.ok() && r_ik2.value().outbound_outer_frame.has_value());
-    auto p2 = parseOuterEnvelope(*r_ik2.value().outbound_outer_frame);
-    PROTO_CHECK(i_hs.readMessage(p2.value().body).ok());
-    auto raw_pair = i_hs.split();
-    PROTO_CHECK(raw_pair.ok());
-    auto bad_ct = encodeOuterEnvelope(
-        OuterMessageType::NoiseTransport,
-        raw_pair.value().send.encryptWithAd({}, local_spawn.value()).value());
-    PROTO_CHECK_EQ(r_sess.handleOuterMessage(bad_ct.value()).code(),
+    PROTO_CHECK_EQ(client_a.encryptTransport(local_layout.value()).code(),
                    ErrorCode::AuthRejected);
-    PROTO_CHECK(!r_sess.hasActiveTransport());
+
+    // Simulate hostile peer encrypting 0x80 and 0x86 directly with raw TransportPair keys.
+    for (const auto &blocked_inner : {local_spawn.value(), local_layout.value()}) {
+        NoiseHandshake i_hs(NoisePattern::IK, NoiseRole::Initiator);
+        NoisePeerSession r_sess(NoiseRole::Responder, host_kp.value(),
+                                {dev_a.value().public_key});
+        PROTO_CHECK(i_hs.initialize(dev_a.value(), host_kp.value().public_key).ok());
+        auto ik1 = encodeOuterEnvelope(OuterMessageType::NoiseIK,
+                                       i_hs.writeMessage({}).value());
+        auto r_ik2 = r_sess.handleOuterMessage(ik1.value());
+        PROTO_CHECK(r_ik2.ok() && r_ik2.value().outbound_outer_frame.has_value());
+        auto p2 = parseOuterEnvelope(*r_ik2.value().outbound_outer_frame);
+        PROTO_CHECK(i_hs.readMessage(p2.value().body).ok());
+        auto raw_pair = i_hs.split();
+        PROTO_CHECK(raw_pair.ok());
+        auto bad_ct = encodeOuterEnvelope(
+            OuterMessageType::NoiseTransport,
+            raw_pair.value().send.encryptWithAd({}, blocked_inner).value());
+        PROTO_CHECK_EQ(r_sess.handleOuterMessage(bad_ct.value()).code(),
+                       ErrorCode::AuthRejected);
+        PROTO_CHECK(!r_sess.hasActiveTransport());
+    }
 }
 
 void testPendingTransportReplayAndCeilingBounds() {

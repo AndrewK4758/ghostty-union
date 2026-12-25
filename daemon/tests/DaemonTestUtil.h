@@ -150,6 +150,7 @@ public:
     }
     PtyExitStatus pollExit() override { return {exited, exit_code}; }
     std::string foregroundCwd() const override { return fg_cwd; }
+    std::string foregroundProcessName() const override { return fg_process; }
     bool isEchoOffCanonical() const override { return echo_off; }
     void terminate(int signal_num) override {
         signal_history.push_back(signal_num);
@@ -170,6 +171,7 @@ public:
     std::vector<std::pair<uint16_t, uint16_t>> resize_history;
     std::vector<int> signal_history;
     std::string fg_cwd{"/tmp"};
+    std::string fg_process;
     bool echo_off{false};
     bool alive{false};
     bool exited{false};

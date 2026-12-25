@@ -70,6 +70,10 @@ Result<std::vector<uint8_t>> encodeLocalPayload(const FrameVariant &frame,
         w.writeU8(static_cast<uint8_t>(f->prompt_state));
         w.writeI32BE(f->exit_code);
         w.writeU8(f->exited ? 1 : 0);
+        if (auto r = w.writeUtf8String16(f->foreground_process,
+                                         kMaxForegroundProcessBytes); !r) {
+            return r.error();
+        }
         return w.take();
     }
     if (const auto *f = std::get_if<LocalConfigUpdateFrame>(&frame)) {
@@ -106,6 +110,33 @@ Result<std::vector<uint8_t>> encodeLocalPayload(const FrameVariant &frame,
         out_type = FrameType::LocalTerminatePane;
         if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
         w.writeI32BE(f->signal);
+        return w.take();
+    }
+    if (const auto *f = std::get_if<LocalWorkspaceLayoutFrame>(&frame)) {
+        out_type = FrameType::LocalWorkspaceLayout;
+        if (f->tabs.size() > kMaxTabCount) {
+            return Result<std::vector<uint8_t>>(ErrorCode::FrameTooLarge,
+                                                "too many layout tabs");
+        }
+        w.writeU16BE(static_cast<uint16_t>(f->tabs.size()));
+        size_t total_panes = 0;
+        for (const auto &tab : f->tabs) {
+            if (auto r = w.writeUtf8String16(tab.tab_id, kMaxTabIdBytes); !r) return r.error();
+            if (auto r = w.writeUtf8String16(tab.tab_title, kMaxTabTitleBytes); !r) {
+                return r.error();
+            }
+            w.writeU32BE(tab.tab_index);
+            if (tab.pane_ids.size() > kMaxPaneCount ||
+                total_panes + tab.pane_ids.size() > kMaxPaneCount) {
+                return Result<std::vector<uint8_t>>(ErrorCode::FrameTooLarge,
+                                                    "too many layout panes");
+            }
+            total_panes += tab.pane_ids.size();
+            w.writeU16BE(static_cast<uint16_t>(tab.pane_ids.size()));
+            for (const auto &pid : tab.pane_ids) {
+                if (auto r = writeUuid(w, pid); !r) return r.error();
+            }
+        }
         return w.take();
     }
     return Result<std::vector<uint8_t>>(ErrorCode::UnknownFrameType,
@@ -164,6 +195,8 @@ Result<FrameVariant> decodeLocalPayload(FrameType type,
             }
             auto code = r.readI32BE(); if (!code) return code.error();
             auto exited = readBoolByte(r); if (!exited) return exited.error();
+            auto fg_proc = r.readUtf8String16(kMaxForegroundProcessBytes);
+            if (!fg_proc) return fg_proc.error();
             if (auto eof = r.expectEof(); !eof) return eof.error();
             f.pane_id = std::move(id.value());
             f.foreground_cwd = std::move(cwd.value());
@@ -171,6 +204,7 @@ Result<FrameVariant> decodeLocalPayload(FrameType type,
             f.prompt_state = static_cast<PromptState>(ps_u8.value());
             f.exit_code = code.value();
             f.exited = exited.value();
+            f.foreground_process = std::move(fg_proc.value());
             return FrameVariant{std::move(f)};
         }
         case FrameType::LocalConfigUpdate: {
@@ -216,6 +250,40 @@ Result<FrameVariant> decodeLocalPayload(FrameType type,
             if (auto eof = r.expectEof(); !eof) return eof.error();
             return FrameVariant{LocalTerminatePaneFrame{std::move(id.value()),
                                                         sig.value()}};
+        }
+        case FrameType::LocalWorkspaceLayout: {
+            auto tab_count = r.readU16BE(); if (!tab_count) return tab_count.error();
+            if (tab_count.value() > kMaxTabCount) {
+                return Result<FrameVariant>(ErrorCode::FrameTooLarge, "too many layout tabs");
+            }
+            LocalWorkspaceLayoutFrame f;
+            f.tabs.reserve(tab_count.value());
+            size_t total_panes = 0;
+            for (uint16_t i = 0; i < tab_count.value(); ++i) {
+                TabLayoutEntry entry;
+                auto tid = r.readUtf8String16(kMaxTabIdBytes); if (!tid) return tid.error();
+                auto ttitle = r.readUtf8String16(kMaxTabTitleBytes);
+                if (!ttitle) return ttitle.error();
+                auto tidx = r.readU32BE(); if (!tidx) return tidx.error();
+                auto pcount = r.readU16BE(); if (!pcount) return pcount.error();
+                if (pcount.value() > kMaxPaneCount ||
+                    total_panes + pcount.value() > kMaxPaneCount) {
+                    return Result<FrameVariant>(ErrorCode::FrameTooLarge,
+                                                "too many layout panes");
+                }
+                total_panes += pcount.value();
+                entry.tab_id = std::move(tid.value());
+                entry.tab_title = std::move(ttitle.value());
+                entry.tab_index = tidx.value();
+                entry.pane_ids.reserve(pcount.value());
+                for (uint16_t j = 0; j < pcount.value(); ++j) {
+                    auto pid = readUuid(r); if (!pid) return pid.error();
+                    entry.pane_ids.push_back(std::move(pid.value()));
+                }
+                f.tabs.push_back(std::move(entry));
+            }
+            if (auto eof = r.expectEof(); !eof) return eof.error();
+            return FrameVariant{std::move(f)};
         }
         default:
             return Result<FrameVariant>(ErrorCode::UnknownFrameType,

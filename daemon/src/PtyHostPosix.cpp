@@ -1,22 +1,20 @@
 #include "ghostty_union_daemon/PtyHost.h"
 
+#include "PtyProcessInfoPosix.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 
 #include <fcntl.h>
 #include <sys/ioctl.h>
-#include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 
 #if defined(__APPLE__)
-#include <libproc.h>
 #include <util.h>
 #else
 #include <pty.h>
@@ -28,60 +26,12 @@ namespace ghostty_union::daemon {
 
 namespace {
 
-bool hasNul(std::string_view sv) noexcept { return sv.find('\0') != std::string_view::npos; }
-
-bool isExecutableRegularFile(const std::string &path) {
-    struct stat st {};
-    return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(path.c_str(), X_OK) == 0;
-}
-
-proto::Result<std::string> resolveExecutable(std::string_view program) {
-    if (program.empty() || hasNul(program)) {
-        return {proto::ErrorCode::InvalidArgument, "invalid executable path"};
-    }
-    const std::string prog(program);
-    if (prog.find('/') != std::string::npos) {
-        if (!isExecutableRegularFile(prog)) {
-            return {proto::ErrorCode::InvalidArgument, "executable not found or not executable"};
-        }
-        return prog;
-    }
-    const char *path_env = std::getenv("PATH");
-    if (!path_env || path_env[0] == '\0') path_env = "/usr/bin:/bin";
-    std::string_view paths(path_env);
-    for (size_t pos = 0; pos <= paths.size();) {
-        const size_t colon = paths.find(':', pos);
-        const auto dir = (colon == std::string_view::npos) ? paths.substr(pos)
-                                                           : paths.substr(pos, colon - pos);
-        std::string cand = dir.empty() ? prog : (std::string(dir) + "/" + prog);
-        if (isExecutableRegularFile(cand)) return cand;
-        if (colon == std::string_view::npos) break;
-        pos = colon + 1;
-    }
-    return {proto::ErrorCode::InvalidArgument, "executable not found on PATH"};
-}
-
-int sanitizeSignal(int sig) noexcept {
-    return (sig == SIGTERM || sig == SIGHUP || sig == SIGINT || sig == SIGKILL) ? sig : SIGTERM;
-}
-
-std::string readPidCwd(pid_t pid) {
-    if (pid <= 0) return {};
-#if defined(__APPLE__)
-    proc_vnodepathinfo vpi{};
-    if (::proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &vpi, sizeof(vpi)) ==
-        static_cast<int>(sizeof(vpi))) {
-        return std::string(vpi.pvi_cdir.vip_path);
-    }
-    return {};
-#else
-    char link_path[64];
-    std::snprintf(link_path, sizeof(link_path), "/proc/%ld/cwd", static_cast<long>(pid));
-    char target[4096];
-    const ssize_t n = ::readlink(link_path, target, sizeof(target) - 1);
-    return (n > 0) ? std::string(target, static_cast<size_t>(n)) : std::string{};
-#endif
-}
+using posix_pty::extractProgramBasename;
+using posix_pty::hasNul;
+using posix_pty::readPidCwd;
+using posix_pty::readPidProcessName;
+using posix_pty::resolveExecutable;
+using posix_pty::sanitizeSignal;
 
 class PosixPtyHost final : public IPtyHost {
 public:
@@ -214,6 +164,7 @@ public:
         if (flags >= 0) ::fcntl(master_fd, F_SETFL, flags | O_NONBLOCK);
         master_fd_ = master_fd;
         child_pid_ = pid;
+        program_basename_ = extractProgramBasename(resolved.value());
         exited_ = false;
         exit_code_ = 0;
         pty_eof_ = false;
@@ -336,6 +287,19 @@ public:
         return child_pid_ > 0 ? readPidCwd(child_pid_) : std::string{};
     }
 
+    std::string foregroundProcessName() const override {
+        if (exited_) return {};
+        if (master_fd_ >= 0) {
+            if (const pid_t fg = ::tcgetpgrp(master_fd_); fg > 0) {
+                if (auto name = readPidProcessName(fg); !name.empty()) return name;
+            }
+        }
+        if (child_pid_ > 0) {
+            if (auto name = readPidProcessName(child_pid_); !name.empty()) return name;
+        }
+        return child_pid_ > 0 ? program_basename_ : std::string{};
+    }
+
     bool isEchoOffCanonical() const override {
         if (master_fd_ < 0) return true;
         struct termios tio {};
@@ -375,6 +339,7 @@ private:
 
     int master_fd_{-1};
     pid_t child_pid_{-1};
+    std::string program_basename_;
     bool exited_{false};
     int32_t exit_code_{0};
     bool pty_eof_{false};

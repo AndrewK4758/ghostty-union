@@ -1,6 +1,7 @@
 #include "DaemonTestUtil.h"
 #include "DaemonRegressionsNet.h"
 #include "DaemonRegressionsState.h"
+#include "DaemonRegressionsTabs.h"
 #include "DaemonRegressionsWorkspace.h"
 
 #include <chrono>
@@ -366,6 +367,7 @@ int main() {
     testOverlapRolloverAndHandoffLeaseLifecycle();
     testPtyFailureDedupRelayEnvAuditAndJsonUnicode();
     testInitialWorkspaceStatePushRegressions();
+    testTabLayoutFgProcessAndAttachMeta();
     if (g_failures > 0) {
         std::cerr << "daemon_test: " << g_failures << " failure(s)\n";
         return 1;

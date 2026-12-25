@@ -93,6 +93,12 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
                 auto lh = parseLeaseHolder(lh_u8.value()); if (!lh) return lh.error();
                 auto ep = r.readU64BE(); if (!ep) return ep.error();
                 auto alive = readBoolByte(r); if (!alive) return alive.error();
+                auto tab_id = r.readUtf8String16(kMaxTabIdBytes); if (!tab_id) return tab_id.error();
+                auto tab_title = r.readUtf8String16(kMaxTabTitleBytes);
+                if (!tab_title) return tab_title.error();
+                auto tab_index = r.readU32BE(); if (!tab_index) return tab_index.error();
+                auto fg_proc = r.readUtf8String16(kMaxForegroundProcessBytes);
+                if (!fg_proc) return fg_proc.error();
                 p.pane_id = std::move(id.value());
                 p.title = std::move(title.value());
                 p.cwd = std::move(cwd.value());
@@ -102,6 +108,10 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
                 p.lease_holder = lh.value();
                 p.lease_epoch = ep.value();
                 p.alive = alive.value();
+                p.tab_id = std::move(tab_id.value());
+                p.tab_title = std::move(tab_title.value());
+                p.tab_index = tab_index.value();
+                p.foreground_process = std::move(fg_proc.value());
                 f.panes.push_back(std::move(p));
             }
             if (auto eof = r.expectEof(); !eof) return eof.error();

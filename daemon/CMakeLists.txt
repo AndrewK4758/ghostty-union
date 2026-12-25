@@ -26,7 +26,9 @@ set(DAEMON_SOURCES
     src/PairedDevicesJson.cpp
     src/PairedDevicesStore.cpp
     src/DaemonPane.cpp
+    src/DaemonPaneCallbacks.cpp
     src/DaemonSessionStore.cpp
+    src/DaemonSessionWorkspace.cpp
     src/WsClientCodec.cpp
     src/WsClientFrame.cpp
     src/WsClientTls.cpp
@@ -40,6 +42,7 @@ set(DAEMON_SOURCES
 if(UNIX)
     list(APPEND DAEMON_SOURCES
         src/PtyHostPosix.cpp
+        src/PtyProcessInfoPosix.cpp
         src/LocalIpcServerPosix.cpp
     )
 endif()
