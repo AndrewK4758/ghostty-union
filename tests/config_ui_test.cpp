@@ -80,7 +80,7 @@ private Q_SLOTS:
 
         CliConfigOverrides cli;
         cli.configPath = cfgPath;
-        const ConfigLoadResult loaded = loadAppConfig(cli, nullptr, TargetOs::Linux, {}, {});
+        const ConfigLoadResult loaded = loadAppConfig(cli, nullptr, GhosttyUnionShell::currentTargetOs(), {}, {});
         QVERIFY(!loaded.fatalError);
 
         MainWindow win(m_tempDir.path(), nullptr, std::nullopt, makeTestProfile(),
@@ -156,7 +156,7 @@ private Q_SLOTS:
 
         CliConfigOverrides cli;
         cli.configPath = cfgPath;
-        const ConfigLoadResult loaded = loadAppConfig(cli, nullptr, TargetOs::Linux, {}, {});
+        const ConfigLoadResult loaded = loadAppConfig(cli, nullptr, GhosttyUnionShell::currentTargetOs(), {}, {});
         QVERIFY(!loaded.fatalError);
 
         MainWindow win1(m_tempDir.path(), nullptr, std::nullopt, makeTestProfile(), loaded.config, cli);

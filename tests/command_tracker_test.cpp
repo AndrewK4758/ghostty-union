@@ -380,10 +380,10 @@ void CommandTrackerTest::testShellIntegrationOptOutScriptsAndRestoredCwdDiagnost
     QVERIFY(nonePlan.envUnset.contains(QStringLiteral("GHOSTTY_ZSH_ZDOTDIR")));
 
     const auto emptyRes = GhosttyUnionShell::resolveRestoredCwdWithDiagnostic(
-        zshProf, QString(), GhosttyUnionShell::TargetOs::Linux, dir.path());
+        zshProf, QString(), GhosttyUnionShell::currentTargetOs(), dir.path());
     QVERIFY(!emptyRes.usedFallback && emptyRes.path == dir.path());
     const auto missingRes = GhosttyUnionShell::resolveRestoredCwdWithDiagnostic(
-        zshProf, dir.filePath(QStringLiteral("deleted-subdir")), GhosttyUnionShell::TargetOs::Linux, dir.path());
+        zshProf, dir.filePath(QStringLiteral("deleted-subdir")), GhosttyUnionShell::currentTargetOs(), dir.path());
     QVERIFY(missingRes.usedFallback && missingRes.path == dir.path() && !missingRes.diagnostic.isEmpty());
 }
 

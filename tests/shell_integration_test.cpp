@@ -108,11 +108,12 @@ void ShellIntegrationTest::testLiveZshPromptOneHandoffSecretFilterAndOptOut() {
         "_ghostty_deferred_init() { preexec_functions+=(_ghostty_preexec); precmd_functions=(${precmd_functions:#_ghostty_deferred_init}); builtin unfunction _ghostty_deferred_init; }; "
         "precmd_functions=(_ghostty_union_osc133_precmd _ghostty_deferred_init); "
         "snap=(\"${precmd_functions[@]}\"); for fn in \"${snap[@]}\"; do \"$fn\"; done; "
-        "for fn in \"${preexec_functions[@]}\"; do \"$fn\" \"git commit -m 'a;b=c 100% café'\"; done; "
+        "for fn in \"${preexec_functions[@]}\"; do \"$fn\" $'git commit -m \\'a;b=c 100% caf\\xc3\\xa9\\''; done; "
         "print -r -- \"|STATE=$_ghostty_state|PS1=$PS1|HASOLD=${preexec_functions[(Ie)_ghostty_preexec]}|\""
     ));
     QVERIFY(!coordOut.contains("OLD_PREEXEC") && coordOut.count("\x1b]133;C") == 1);
-    QVERIFY(coordOut.contains("\x1b]133;C;cmdline_url=git%20commit%20-m%20%27a%3Bb%3Dc%20100%25%20caf%C3%A9%27\x07"));
+    QVERIFY2(coordOut.contains("\x1b]133;C;cmdline_url=git%20commit%20-m%20%27a%3Bb%3Dc%20100%25%20caf%C3%A9%27\x07"),
+             QByteArray("coordOut=" + coordOut + " hex=" + coordOut.toHex()).constData());
     QVERIFY(coordOut.contains("\x1b]2;git commit -m 'a;b=c 100% caf") && coordOut.contains("\x1b[0 q") && coordOut.contains("|STATE=1|PS1=$ |HASOLD=0|"));
 
     // Standalone Zsh (no Ghostty): PS1 receives leading 133;P;k=i and trailing 133;B, preexec emits cmdline_url.
@@ -159,14 +160,16 @@ void ShellIntegrationTest::testLiveZshPromptOneHandoffSecretFilterAndOptOut() {
         bproc.setProcessEnvironment(benv);
         bproc.start(bashExe, {qs("--norc"), qs("--noprofile"), qs("-c"),
                               qs("unset _ghostty_executing; source \"$1\"; "
-                                 "if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then echo SKIP; exit 0; fi; "
+                                 "if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then printf SKIP; exit 0; fi; "
                                  "PS1=\"user@host:/$(printf 'p%.0s' {1..78})\\$ \"; "
                                  "_ghostty_union_bash_osc133_prompt >/dev/null; _ghostty_union_bash_osc133_prompt >/dev/null; "
                                  "p=\"${PS1@P}\"; printf '%s' \"${p//[$'\\001\\002']/}\""),
                               qs("--"), bashRcPath});
         QVERIFY(bproc.waitForFinished(5000));
+        QVERIFY2(bproc.exitStatus() == QProcess::NormalExit && bproc.exitCode() == 0,
+                 bproc.readAllStandardError().constData());
         const QByteArray bashWrapPs1 = bproc.readAllStandardOutput();
-        if (bashWrapPs1 != "SKIP") {
+        if (bashWrapPs1.trimmed() != "SKIP") {
             QCOMPARE(bashWrapPs1.count("\x1b]133;P;k=i\x07"), 1);
             QCOMPARE(bashWrapPs1.count("\x1b]133;B\x07"), 1);
             term.commandTracker()->resetSessionTracking();

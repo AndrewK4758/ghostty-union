@@ -305,7 +305,9 @@ private Q_SLOTS:
                                const QKeyEvent &qev,
                                GhosttyKeyAction action = GHOSTTY_KEY_ACTION_PRESS) -> QByteArray {
             constexpr bool altEsc = true;
+            constexpr GhosttyOptionAsAlt optAsAlt = GHOSTTY_OPTION_AS_ALT_TRUE;
             ghostty_key_encoder_set(enc, GHOSTTY_KEY_ENCODER_OPT_ALT_ESC_PREFIX, &altEsc);
+            ghostty_key_encoder_set(enc, GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT, &optAsAlt);
             ghostty_key_encoder_set(enc, GHOSTTY_KEY_ENCODER_OPT_KITTY_FLAGS, &kittyFlags);
 
             QByteArray utf8Storage;
@@ -1463,7 +1465,8 @@ private Q_SLOTS:
             f2.write("int widget() { return 0; }\n");
         }
 
-        TerminalWidget term(tmpDir.path(), nullptr, /*startShell=*/false);
+        const QString canonicalRoot = QFileInfo(tmpDir.path()).canonicalFilePath();
+        TerminalWidget term(canonicalRoot, nullptr, /*startShell=*/false);
         term.resize(760, 360);
         term.show();
         QVERIFY(QTest::qWaitForWindowExposed(&term));
@@ -1493,7 +1496,7 @@ private Q_SLOTS:
             return p.startsWith(QLatin1Char('/')) ? p : (QLatin1Char('/') + p);
         };
         QByteArray vt;
-        vt.append(QStringLiteral("\x1b]7;file://%1%2\x1b\\").arg(host, toFileUriPath(tmpDir.path())).toUtf8());
+        vt.append(QStringLiteral("\x1b]7;file://%1%2\x1b\\").arg(host, toFileUriPath(canonicalRoot)).toUtf8());
         vt.append(QStringLiteral("\x1b]8;;file://%1%2#L42\x1b\\Widget\x1b]8;;\x1b\\\r\n")
                       .arg(host, toFileUriPath(canonicalWidget)).toUtf8());
         vt.append(longUrl.toUtf8());
@@ -3417,7 +3420,14 @@ private Q_SLOTS:
                 QTRY_VERIFY_WITH_TIMEOUT(
                     termA->plainTextSnapshot().contains(QStringLiteral("__ISO_A_%1__").arg(tag)),
                     kLiveShellTimeoutMs);
-                QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(termA->historyFilePath()).size() > 0, kLiveShellTimeoutMs);
+                QTRY_VERIFY2_WITH_TIMEOUT(
+                    QFileInfo(termA->historyFilePath()).size() > 0,
+                    qPrintable(QStringLiteral("shell=%1 histPath=%2 size=%3 snap=%4")
+                                   .arg(shellExe,
+                                        termA->historyFilePath(),
+                                        QString::number(QFileInfo(termA->historyFilePath()).size()),
+                                        termA->plainTextSnapshot())),
+                    kLiveShellTimeoutMs);
 
                 // Split into Pane B: Up-Arrow must NOT see Pane A or global history
                 pane1->splitActive(Qt::Horizontal);
