@@ -6,6 +6,8 @@ target_sources(ghostty-union-core PRIVATE
     src/HandoffBannerWidget.h
     src/LeasedCloseModal.cpp
     src/LeasedCloseModal.h
+    src/MainWindowHandoff.cpp
+    src/MobileHandoffActions.cpp
     src/MobileHandoffController.cpp
     src/MobileHandoffController.h
     src/MobilePairDialog.cpp
@@ -17,6 +19,8 @@ target_sources(ghostty-union-core PRIVATE
     src/TerminalBackend.cpp
     src/TerminalBackend.h
     src/TerminalWidgetHandoff.cpp
+    src/WorkspaceLayoutSync.cpp
+    src/WorkspaceLayoutSync.h
 )
 
 if(NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto)
@@ -39,6 +43,25 @@ endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_handoff_ui_test.cpp")
     ghostty_union_add_qt_test(ghostty-union-desktop-handoff-ui-tests tests/desktop_handoff_ui_test.cpp)
     ghostty_union_add_test(ghostty_union_desktop_handoff_ui_tests ghostty-union-desktop-handoff-ui-tests)
+endif()
+
+if(NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND TARGET ghostty-uniond AND
+   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_tabs_layout_test.cpp")
+    ghostty_union_add_qt_test(ghostty-union-desktop-tabs-layout-tests tests/desktop_tabs_layout_test.cpp)
+    target_link_libraries(ghostty-union-desktop-tabs-layout-tests PRIVATE ghostty-union-proto)
+    target_compile_definitions(ghostty-union-desktop-tabs-layout-tests PRIVATE
+        GHOSTTY_UNIOND_BINARY="$<TARGET_FILE:ghostty-uniond>")
+    string(MD5 _gu_tabs_sock_hash "${CMAKE_CURRENT_BINARY_DIR}/desktop-tabs-layout")
+    string(SUBSTRING "${_gu_tabs_sock_hash}" 0 10 _gu_tabs_sock_short)
+    set(_gu_tabs_short_xdg "/tmp/gu-tl-${_gu_tabs_sock_short}")
+    set(_gu_tabs_iso_root "${CMAKE_CURRENT_BINARY_DIR}/test-isolated/ghostty_union_desktop_tabs_layout_tests")
+    ghostty_union_add_test(ghostty_union_desktop_tabs_layout_tests ghostty-union-desktop-tabs-layout-tests
+        "XDG_RUNTIME_DIR=${_gu_tabs_short_xdg}"
+        "GHOSTTY_UNION_DAEMON_SOCKET=${_gu_tabs_short_xdg}/daemon.sock"
+        "GHOSTTY_UNION_PAIRED_DEVICES_PATH=${_gu_tabs_iso_root}/paired-devices.json"
+        "GHOSTTY_UNION_RELAY_ENV_PATH=${_gu_tabs_iso_root}/relay.env"
+        "GHOSTTY_UNION_DAEMON_KEY_PATH=${_gu_tabs_iso_root}/daemon-identity.key"
+        "GHOSTTY_UNION_RELAY_URL=")
 endif()
 
 if(NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND TARGET ghostty-uniond AND

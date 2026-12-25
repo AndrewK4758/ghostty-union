@@ -3095,6 +3095,10 @@ void MainWindow::initWindowChrome() {
         }
         updateWindowTitle();
     });
+    connect(m_tabs->tabBar(), &QTabBar::tabMoved, this, [this](int, int) {
+        scheduleWorkspaceLayoutSync();
+    });
+    initWorkspaceLayoutSync();
 
     m_helpDockContainer = new QWidget(m_workspaceSplitter);
     m_helpDockContainer->setObjectName(QStringLiteral("helpDockContainer"));
@@ -3183,6 +3187,7 @@ void MainWindow::restoreSessionWindowState(const GhosttyUnionSession::SessionWin
         active->focusActive();
     }
     updateWindowTitle();
+    scheduleWorkspaceLayoutSync();
 }
 
 GhosttyUnionSession::SessionWindowState MainWindow::captureSessionState() const {
@@ -3338,6 +3343,10 @@ void MainWindow::wirePaneSignals(TerminalTabPane *pane) {
         if (pane == currentPane()) {
             updateWindowTitle();
         }
+        scheduleWorkspaceLayoutSync();
+    });
+    connect(pane, &TerminalTabPane::paneLayoutChanged, this, [this]() {
+        scheduleWorkspaceLayoutSync();
     });
     connect(pane, &TerminalTabPane::emptied, this, [this](const TerminalTabPane *emptyPane) {
         if (const int tabIdx = m_tabs->indexOf(emptyPane); tabIdx >= 0) {
@@ -3875,6 +3884,7 @@ void MainWindow::addNewTab(const QString &cwd,
     recordTabVisit(pane);
     pane->focusActive();
     updateWindowTitle();
+    scheduleWorkspaceLayoutSync();
 }
 
 void MainWindow::adoptTerminalInNewTab(TerminalWidget *term) {
@@ -3892,6 +3902,7 @@ void MainWindow::adoptTerminalInNewTab(TerminalWidget *term) {
     recordTabVisit(pane);
     pane->focusActive();
     updateWindowTitle();
+    scheduleWorkspaceLayoutSync();
 }
 
 void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
@@ -4403,6 +4414,7 @@ void MainWindow::closeTabAt(int index) {
         }
     }
     updateWindowTitle();
+    scheduleWorkspaceLayoutSync();
 }
 
 void MainWindow::updateWindowTitle() {
@@ -4767,18 +4779,16 @@ void MainWindow::showWorkspaceSetupMenu() {
     QAction *pairMobileAct = menu->addAction(QStringLiteral("Pair Mobile…"));
     pairMobileAct->setObjectName(QStringLiteral("mobilePairAction"));
     connect(pairMobileAct, &QAction::triggered, this, &MainWindow::openMobilePairDialog);
-    if (auto *p = currentPane()) {
-        if (TerminalWidget *active = p->activeTerminal()) {
-            if (active->isMobileLeased()) {
-                QAction *pullAct = menu->addAction(QStringLiteral("Pull Back from Mobile"));
-                pullAct->setObjectName(QStringLiteral("mobilePullBackAction"));
-                connect(pullAct, &QAction::triggered, active, &TerminalWidget::requestPullBack);
-            } else {
-                QAction *sendAct = menu->addAction(QStringLiteral("Send to Mobile"));
-                sendAct->setObjectName(QStringLiteral("mobileSendAction"));
-                connect(sendAct, &QAction::triggered, active, &TerminalWidget::requestSendToMobile);
-            }
-        }
+    const bool handoffActive =
+        m_handoffController && m_handoffController->isHandoffActive();
+    if (hasAnyMobileLeasedPane() || handoffActive) {
+        QAction *pullAct = menu->addAction(QStringLiteral("Pull Back All from Mobile"));
+        pullAct->setObjectName(QStringLiteral("mobilePullBackAction"));
+        connect(pullAct, &QAction::triggered, this, &MainWindow::pullBackAllFromMobile);
+    } else {
+        QAction *sendAct = menu->addAction(QStringLiteral("Send Workspace to Mobile"));
+        sendAct->setObjectName(QStringLiteral("mobileSendAction"));
+        connect(sendAct, &QAction::triggered, this, &MainWindow::sendWorkspaceToMobile);
     }
 
     const QPoint pos = m_setupButton->mapToGlobal(QPoint(0, m_setupButton->height() + 2));
@@ -4889,6 +4899,7 @@ bool MainWindow::appendWorkspacePresetTabs(const GhosttyUnionWorkspace::Workspac
         }
     }
     updateWindowTitle();
+    scheduleWorkspaceLayoutSync();
 
     if (!fallbacks.isEmpty()) {
         QTextStream(stderr) << "ghostty-union: seam_type=BOUNDARY_FAULT"

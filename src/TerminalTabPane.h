@@ -95,6 +95,7 @@ public:
     void detachActiveDaemonTerminal();
     void terminateActiveDaemonTerminal();
     [[nodiscard]] QString title() const;
+    [[nodiscard]] QString tabId() const { return m_tabId; }
     [[nodiscard]] QString customTitle() const { return m_customTitle; }
     [[nodiscard]] bool hasCustomTitle() const { return !m_customTitle.isEmpty(); }
     void setCustomTitle(const QString &name);
@@ -122,6 +123,7 @@ public:
 
 Q_SIGNALS:
     void titleChanged(const QString &title);
+    void paneLayoutChanged();
     void emptied(TerminalTabPane *self);
     void detachToNewTabRequested(TerminalWidget *term);
     void renameTabRequested(TerminalTabPane *self);
@@ -188,6 +190,7 @@ private:
     bool m_suppressFocusTracking = false;
     bool m_zoomed = false;
     QList<PreZoomSplitterEntry> m_preZoomRatios;
+    QString m_tabId;
     QString m_customTitle;
     GhosttyUnionTheme::TerminalThemeId m_themeId = GhosttyUnionTheme::TerminalThemeId::SolarForge;
     std::shared_ptr<const GhosttyUnionConfig::AppConfig> m_config;

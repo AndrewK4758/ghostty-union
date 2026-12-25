@@ -38,6 +38,7 @@ public:
     void resize(uint16_t cols, uint16_t rows, uint32_t xpixel, uint32_t ypixel) override;
 
     [[nodiscard]] QString foregroundCwd() const override { return m_foregroundCwd; }
+    [[nodiscard]] QString foregroundProcess() const { return m_foregroundProcess; }
     [[nodiscard]] bool isEchoOffCanonical() const override;
 
     [[nodiscard]] bool isMobileLeased() const noexcept override { return m_mobileLeased; }
@@ -62,6 +63,7 @@ private:
     QString m_paneId;
     QString m_clientInstanceId;
     QString m_foregroundCwd;
+    QString m_foregroundProcess;
     bool m_echoOffCanonical = true; // fail-closed until daemon reports live termios
     bool m_started = false;
     bool m_exited = false;

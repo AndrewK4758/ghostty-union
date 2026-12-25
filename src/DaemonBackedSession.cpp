@@ -65,10 +65,12 @@ void DaemonBackedSession::wireIpcSignals() {
             });
     connect(m_ipc, &DaemonIpcClient::paneMetaReceived, this,
             [this](const QString &pid, const QString &cwd, bool echoOff,
-                   uint8_t promptState, int32_t exitCode, bool isExited) {
+                   uint8_t promptState, int32_t exitCode, bool isExited,
+                   const QString &fgProcess) {
                 if (pid != m_paneId) return;
                 if (!cwd.isEmpty()) m_foregroundCwd = cwd;
                 m_echoOffCanonical = echoOff;
+                m_foregroundProcess = fgProcess;
                 Q_EMIT metadataUpdated(m_foregroundCwd, m_echoOffCanonical, promptState);
                 if (isExited && !m_exited) {
                     m_exited = true;
@@ -96,6 +98,7 @@ void DaemonBackedSession::wireIpcSignals() {
 
 void DaemonBackedSession::handleDisconnect() {
     m_echoOffCanonical = true; // fail closed when IPC is stale or down
+    m_foregroundProcess.clear();
     if (!m_disconnected) {
         m_disconnected = true;
         Q_EMIT daemonDisconnected();

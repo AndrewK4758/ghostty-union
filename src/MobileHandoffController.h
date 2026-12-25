@@ -49,6 +49,7 @@ public:
     [[nodiscard]] static bool isCompiledWithHandoff() noexcept;
     [[nodiscard]] bool isDaemonEnabled() const noexcept;
     [[nodiscard]] bool isDaemonConnected() const;
+    [[nodiscard]] bool isHandoffActive() const noexcept { return m_handoffActive; }
     [[nodiscard]] QString activeRelayUrl() const;
     [[nodiscard]] QString localHostDisplayName() const;
 
@@ -90,6 +91,7 @@ private:
     QString m_pendingPairDeviceId;
     bool m_awaitingStartPairReply = false;
     bool m_pairingActive = false;
+    bool m_handoffActive = false;
     QStringList m_cachedDaemonPaneIds;
 
     DaemonIpcClient *m_ipc = nullptr;
