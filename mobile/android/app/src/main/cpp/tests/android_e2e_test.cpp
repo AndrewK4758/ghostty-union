@@ -104,6 +104,9 @@ void runThreeTierLoopbackE2E() {
     const std::string client_inst = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     E2E_CHECK(daemon_srv.sessionStore().spawnPane(proto::LocalSpawnPaneFrame{
         pane_id, "/bin/sh", {}, {}, "/tmp", {}, 80, 24}).ok());
+    (void)daemon_srv.sessionStore().applyLocalWorkspaceLayout(proto::LocalWorkspaceLayoutFrame{
+        {proto::TabLayoutEntry{"tab-dev", "Backend", 1u, {pane_id}}}
+    });
     (void)daemon_srv.sessionStore().pollAllPtys();
 
     // 3. Stage 1: QR Pairing (pinned Noise_XX).
@@ -176,7 +179,7 @@ void runThreeTierLoopbackE2E() {
     E2E_CHECK(terminal.initialize(80, 24).ok());
     MobileSnapshotAssembler snap_asm;
 
-    bool sent_ik = false, got_pong = false, sent_attach = false;
+    bool sent_ik = false, got_pong = false, got_workspace_state = false, sent_attach = false;
     bool got_lease = false, sent_input = false, got_input_ack = false, got_e2e_output = false;
     proto::RotatePrepareFrame received_rotate{};
     bool got_rotate = false;
@@ -199,7 +202,15 @@ void runThreeTierLoopbackE2E() {
             }
             if (!st.inner_frame) continue;
             auto f = decodeRemoteFrameBridge(*st.inner_frame).value();
-            if (const auto *pong = std::get_if<proto::PongFrame>(&f)) {
+            if (const auto *ws = std::get_if<proto::WorkspaceStateFrame>(&f)) {
+                if (!ws->panes.empty() && ws->panes[0].pane_id == pane_id &&
+                    ws->panes[0].tab_id == "tab-dev" &&
+                    ws->panes[0].tab_title == "Backend" &&
+                    ws->panes[0].tab_index == 1u &&
+                    ws->panes[0].foreground_process == "agy") {
+                    got_workspace_state = true;
+                }
+            } else if (const auto *pong = std::get_if<proto::PongFrame>(&f)) {
                 if (pong->nonce == 777 && !sent_attach) {
                     got_pong = true;
                     sent_attach = true;
@@ -245,7 +256,7 @@ void runThreeTierLoopbackE2E() {
             }
         }
     }
-    E2E_CHECK(got_pong && got_lease && got_input_ack && got_e2e_output && got_rotate);
+    E2E_CHECK(got_pong && got_workspace_state && got_lease && got_input_ack && got_e2e_output && got_rotate);
     E2E_CHECK(verifyRotatePrepareBridge(parsed_uri.value().room_secret_b64url, start_epoch,
                                         received_rotate.next_epoch, received_rotate.next_room_id,
                                         received_rotate.next_room_token).ok());

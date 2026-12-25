@@ -117,6 +117,9 @@ object WireFrameCodec {
 
     fun isRemoteWireFrameType(rawType: Int): Boolean = rawType in 0x01..0x0F
 
+    fun encodeWorkspaceState(panes: List<PaneSummary>): Result<ByteArray> =
+        WireUtf8.encodeWorkspaceStateFrame(panes)
+
     fun encode(frame: RemoteWireFrame): Result<ByteArray> {
         val body = ByteArrayOutputStream()
         val type = when (frame) {
@@ -184,26 +187,7 @@ object WireFrameCodec {
         }
         return try {
             val frame: RemoteWireFrame = when (rawType) {
-                TYPE_WORKSPACE_STATE -> {
-                    val count = readU16(bb)
-                    val panes = ArrayList<PaneSummary>(minOf(count, 1024))
-                    for (i in 0 until count) {
-                        panes.add(
-                            PaneSummary(
-                                paneId = readString16(bb),
-                                title = readString16(bb),
-                                cwd = readString16(bb),
-                                cols = readU16(bb),
-                                rows = readU16(bb),
-                                promptState = PromptState.fromWire(bb.get().toInt() and 0xFF),
-                                leaseHolder = LeaseHolder.fromWire(bb.get().toInt() and 0xFF),
-                                leaseEpoch = bb.long,
-                                alive = (bb.get().toInt() and 0xFF) != 0
-                            )
-                        )
-                    }
-                    RemoteWireFrame.WorkspaceState(panes)
-                }
+                TYPE_WORKSPACE_STATE -> WireUtf8.decodeWorkspaceStatePayload(bb)
                 TYPE_PANE_ATTACH -> RemoteWireFrame.PaneAttach(
                     paneId = readString16(bb),
                     lastSeenSeq = bb.long,

@@ -82,6 +82,7 @@ public:
     bool isAlive() const noexcept override { return alive_; }
     bool isPtyEof() const noexcept override { return !alive_; }
     std::string foregroundCwd() const override { return "/tmp"; }
+    std::string foregroundProcessName() const override { return "agy"; }
     bool isEchoOffCanonical() const override { return false; }
 
     uint16_t cols_{80};

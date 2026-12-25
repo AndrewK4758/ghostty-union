@@ -109,20 +109,8 @@ class SessionRolloverAndSafetyTest {
         return bb.array()
     }
 
-    private fun encodeWorkspaceState(panes: List<PaneSummary>): ByteArray {
-        val out = ByteArrayOutputStream()
-        fun u16(v: Int) { out.write((v ushr 8) and 0xFF); out.write(v and 0xFF) }
-        fun str(s: String) { val b = s.toByteArray(); u16(b.size); out.write(b) }
-        fun u64(v: Long) { for (sh in 56 downTo 0 step 8) out.write(((v ushr sh) and 0xFFL).toInt()) }
-        u16(panes.size)
-        for (p in panes) {
-            str(p.paneId); str(p.title); str(p.cwd)
-            u16(p.cols); u16(p.rows)
-            out.write(p.promptState.wireCode); out.write(p.leaseHolder.wireCode)
-            u64(p.leaseEpoch); out.write(if (p.alive) 1 else 0)
-        }
-        return buildInboundFrame(WireFrameCodec.TYPE_WORKSPACE_STATE, out.toByteArray())
-    }
+    private fun encodeWorkspaceState(panes: List<PaneSummary>): ByteArray =
+        WireFrameCodec.encodeWorkspaceState(panes).getOrThrow()
 
     private fun encodeRotatePrepare(nextEpoch: Long, roomId: String, roomToken: String): ByteArray {
         val out = ByteArrayOutputStream()
@@ -310,5 +298,62 @@ class SessionRolloverAndSafetyTest {
             }
         )
         assertFalse(events.any { it.seamType == ObservabilitySeamType.UNSOUND_CONDITION })
+    }
+
+    @Test
+    fun malformedWorkspaceStateAndWan0x86EmitObservabilitySeamsWithoutMutatingPanes() {
+        val sockets = ArrayList<FakeSocket>()
+        val events = ArrayList<ObservabilityEvent>()
+        val sm = SessionStateMachine(
+            transportFactory = object : RelayTransportFactory {
+                override fun connect(params: RelayConnectParams, listener: RelaySocketListener): RelaySocketHandle =
+                    FakeSocket(params, listener).also { sockets.add(it) }
+            },
+            noiseFactory = object : NoiseBridgeFactory {
+                override fun create(c: String, h: String) = FakeNoise()
+            },
+            terminalSink = RecordingTerminalSink(),
+            callbacks = object : SessionCallbacks {
+                override fun onUiChanged(snapshot: SessionUiSnapshot) {}
+                override fun onPaired(profile: PairedHostProfile) {}
+                override fun onObservabilityEvent(event: ObservabilityEvent) { events.add(event) }
+            },
+            clockUtcSec = { 33000L }
+        )
+
+        sm.connect(testProfile())
+        val s1 = sockets[0]
+        s1.simulateOpen()
+        s1.simulateInbound(byteArrayOf(0x02))
+        val goodPanes = listOf(
+            PaneSummary(pane1, "zsh", "/home", 80, 24, PromptState.RUNNING, LeaseHolder.MOBILE, 1L, true, "t1", "Work", 0u, "agy")
+        )
+        s1.simulateInbound(wrapTransport(encodeWorkspaceState(goodPanes)))
+        assertEquals(goodPanes, sm.snapshot().panes)
+
+        // Corrupt last byte of foreground_process to invalid UTF-8 (0xFF) -> BOUNDARY_FAULT, panes unchanged.
+        val badWs = encodeWorkspaceState(goodPanes).copyOf()
+        badWs[badWs.lastIndex] = 0xFF.toByte()
+        s1.simulateInbound(wrapTransport(badWs))
+        assertEquals(goodPanes, sm.snapshot().panes)
+        assertTrue(
+            events.any {
+                it.seamType == ObservabilitySeamType.BOUNDARY_FAULT &&
+                    it.eventName == "handoff.codec.limit_exceeded" &&
+                    it.detail == "inner_decode_failed"
+            }
+        )
+
+        // Deliver local-only 0x86 frame on WAN -> UNSOUND_CONDITION, panes unchanged.
+        val local0x86 = byteArrayOf(0x86.toByte(), 0, 0, 0, 2, 0, 0)
+        s1.simulateInbound(wrapTransport(local0x86))
+        assertEquals(goodPanes, sm.snapshot().panes)
+        assertTrue(
+            events.any {
+                it.seamType == ObservabilitySeamType.UNSOUND_CONDITION &&
+                    it.eventName == "handoff.auth.rejected" &&
+                    it.detail == "wan_local_ipc_rejected"
+            }
+        )
     }
 }

@@ -81,8 +81,17 @@ data class PaneSummary(
     val promptState: PromptState,
     val leaseHolder: LeaseHolder,
     val leaseEpoch: Long,
-    val alive: Boolean
-)
+    val alive: Boolean,
+    val tabId: String = DEFAULT_TAB_ID,
+    val tabTitle: String = DEFAULT_TAB_TITLE,
+    val tabIndex: UInt = 0u,
+    val foregroundProcess: String = ""
+) {
+    companion object {
+        const val DEFAULT_TAB_ID = "default"
+        const val DEFAULT_TAB_TITLE = "Terminal"
+    }
+}
 
 data class RenderCell(
     val row: Int,
