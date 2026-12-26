@@ -75,6 +75,7 @@ interface TerminalSessionSink {
     fun applyBinarySnapshot(snapshotBytes: ByteArray): Boolean
     fun applyFormatterSnapshot(vtBytes: ByteArray, cols: Int, rows: Int): Boolean
     fun resize(cols: Int, rows: Int): Boolean
+    fun scrollToBottom(): Boolean = true
     fun encodePaste(text: String, allowUnsafe: Boolean): ByteArray?
     fun currentRenderFrame(): TerminalRenderFrame
 }

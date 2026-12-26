@@ -87,6 +87,44 @@ fun paneLeaseBadgeLabel(pane: PaneSummary): String = when {
     else -> "Read-only"
 }
 
+/**
+ * Computes which tab sections start expanded in the workspace bottom sheet:
+ * - Opening from a specific tab chip expands that tab.
+ * - Opening from the active top-bar pill expands all tabs when total panes <= [autoExpandAllMaxPanes],
+ *   otherwise expands only the active tab (falling back to the first tab).
+ */
+fun initialExpandedTabIds(
+    tabs: List<TabGroup>,
+    focusedTabId: String?,
+    autoExpandAllMaxPanes: Int = 16
+): Set<String> {
+    if (tabs.isEmpty()) return emptySet()
+    if (focusedTabId != null && tabs.any { it.tabId == focusedTabId }) {
+        return setOf(focusedTabId)
+    }
+    val totalPanes = tabs.sumOf { it.paneCount }
+    if (totalPanes <= autoExpandAllMaxPanes) {
+        return tabs.map { it.tabId }.toSet()
+    }
+    val activeTabId = tabs.firstOrNull { it.hasActivePane }?.tabId
+    return setOf(activeTabId ?: tabs.first().tabId)
+}
+
+fun workspaceSheetSummary(tabs: List<TabGroup>): String {
+    val tabCount = tabs.size
+    val paneCount = tabs.sumOf { it.paneCount }
+    val tabWord = if (tabCount == 1) "tab" else "tabs"
+    val paneWord = if (paneCount == 1) "pane" else "panes"
+    return "$tabCount $tabWord · $paneCount $paneWord"
+}
+
+fun activeTopBarLabel(tabs: List<TabGroup>, activePane: PaneSummary?): String {
+    if (activePane == null) return ""
+    val tabTitle = tabs.firstOrNull { it.hasActivePane }?.tabTitle
+        ?: sanitizeDisplayText(activePane.tabTitle).ifEmpty { PaneSummary.DEFAULT_TAB_TITLE }
+    return "$tabTitle · ${paneDisplayLabel(activePane)}"
+}
+
 private class TabGroupAccumulator(
     val tabId: String,
     val firstSeenOrder: Int,

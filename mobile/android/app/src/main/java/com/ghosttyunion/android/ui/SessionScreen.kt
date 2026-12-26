@@ -1,8 +1,8 @@
 package com.ghosttyunion.android.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,6 +17,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,6 +39,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ghosttyunion.android.input.AccessoryKey
@@ -43,6 +49,8 @@ import com.ghosttyunion.android.input.StickyCtrlState
 import com.ghosttyunion.android.model.ConnectionStatus
 import com.ghosttyunion.android.model.LeaseHolder
 import com.ghosttyunion.android.model.PaneSummary
+import com.ghosttyunion.android.model.TabGroup
+import com.ghosttyunion.android.model.activeTopBarLabel
 import com.ghosttyunion.android.model.groupPanesByTab
 import com.ghosttyunion.android.network.SessionUiSnapshot
 
@@ -60,13 +68,17 @@ fun SessionScreen(
     onPasteClipboard: () -> Unit,
     onTakeControl: () -> Unit,
     onScrollDelta: (Int) -> Unit,
+    onScrollToBottom: () -> Unit = {},
     onDebouncedResize: (Int, Int) -> Unit,
+    onOpenSettings: () -> Unit = {},
     onDisconnect: () -> Unit
 ) {
     var fontSizeSp by remember { mutableFloatStateOf(14f) }
     var showComposer by remember { mutableStateOf(false) }
     var composerText by remember { mutableStateOf("") }
     var directInputValue by remember { mutableStateOf(DirectInputProcessor.initialValue()) }
+    var workspaceSheetOpen by remember { mutableStateOf(false) }
+    var sheetFocusedTabId by remember { mutableStateOf<String?>(null) }
     val inputFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -79,6 +91,9 @@ fun SessionScreen(
     }
 
     val activePane = snapshot.panes.find { it.paneId == snapshot.activePaneId }
+    val tabs = remember(snapshot.panes, snapshot.activePaneId) {
+        groupPanesByTab(snapshot.panes, snapshot.activePaneId)
+    }
 
     Column(
         modifier = Modifier
@@ -88,9 +103,18 @@ fun SessionScreen(
     ) {
         TopStatusAndTabsBar(
             snapshot = snapshot,
+            tabs = tabs,
             activePane = activePane,
-            onSelectPane = onSelectPane,
+            onOpenWorkspaceSheet = {
+                sheetFocusedTabId = null
+                workspaceSheetOpen = true
+            },
+            onOpenTabSheet = { tabId ->
+                sheetFocusedTabId = tabId
+                workspaceSheetOpen = true
+            },
             onTakeControl = onTakeControl,
+            onOpenSettings = onOpenSettings,
             onDisconnect = onDisconnect
         )
 
@@ -110,7 +134,8 @@ fun SessionScreen(
                 onTapCanvas = {
                     runCatching { inputFocusRequester.requestFocus() }
                         .onSuccess { keyboardController?.show() }
-                }
+                },
+                onScrollToBottom = onScrollToBottom
             )
             if (snapshot.status == ConnectionStatus.CONNECTED && snapshot.panes.isEmpty()) {
                 Text(
@@ -136,10 +161,11 @@ fun SessionScreen(
                 onClear = { composerText = "" }
             )
         } else {
-            val directInputPlaceholder = if (activePane?.leaseHolder == LeaseHolder.DESKTOP) {
-                "Read-only — tap Take Control or start typing"
-            } else {
-                "Type command or tap Compose for multiline IME..."
+            val directInputPlaceholder = when {
+                activePane != null && !activePane.alive -> "Pane exited (read-only)"
+                activePane?.leaseHolder == LeaseHolder.DESKTOP ->
+                    "Read-only — tap Take Control or start typing"
+                else -> "Type command or tap Compose for multiline IME..."
             }
             DirectInputStrip(
                 value = directInputValue,
@@ -167,14 +193,27 @@ fun SessionScreen(
             onToggleComposer = { showComposer = !showComposer }
         )
     }
+
+    if (workspaceSheetOpen && tabs.isNotEmpty()) {
+        WorkspaceBottomSheet(
+            tabs = tabs,
+            activePaneId = snapshot.activePaneId,
+            focusedTabId = sheetFocusedTabId,
+            onSelectPane = onSelectPane,
+            onDismiss = { workspaceSheetOpen = false }
+        )
+    }
 }
 
 @Composable
 private fun TopStatusAndTabsBar(
     snapshot: SessionUiSnapshot,
+    tabs: List<TabGroup>,
     activePane: PaneSummary?,
-    onSelectPane: (String) -> Unit,
+    onOpenWorkspaceSheet: () -> Unit,
+    onOpenTabSheet: (String) -> Unit,
     onTakeControl: () -> Unit,
+    onOpenSettings: () -> Unit,
     onDisconnect: () -> Unit
 ) {
     Column(
@@ -185,12 +224,48 @@ private fun TopStatusAndTabsBar(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 StatusPill(snapshot.status, snapshot.statusDetail)
-                if (activePane != null && activePane.leaseHolder == LeaseHolder.DESKTOP) {
+                val activeLabel = activeTopBarLabel(tabs, activePane)
+                if (activeLabel.isNotEmpty()) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        color = Color(0xFF242B3A),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color(0xFF343E52)),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clickable(onClick = onOpenWorkspaceSheet)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = activeLabel,
+                                color = Color(0xFFE6E9EF),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Open workspace tabs",
+                                tint = SolarAccent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+                if (activePane != null && activePane.alive && activePane.leaseHolder == LeaseHolder.DESKTOP) {
                     Spacer(Modifier.width(6.dp))
                     Surface(
                         color = Color(0xFF3A2D1E),
@@ -199,13 +274,26 @@ private fun TopStatusAndTabsBar(
                     ) {
                         Text(
                             text = "Take Control",
-                            color = Color(0xFFF5A97F),
+                            color = SolarAccent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }
+            }
+            Spacer(Modifier.width(4.dp))
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Settings",
+                    tint = Color(0xFF9AA4B2),
+                    modifier = Modifier.size(18.dp)
+                )
             }
             TextButton(
                 onClick = onDisconnect,
@@ -215,15 +303,11 @@ private fun TopStatusAndTabsBar(
             }
         }
 
-        val tabs = remember(snapshot.panes, snapshot.activePaneId) {
-            groupPanesByTab(snapshot.panes, snapshot.activePaneId)
-        }
         if (tabs.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
             TabStripBar(
                 tabs = tabs,
-                activePaneId = snapshot.activePaneId,
-                onSelectPane = onSelectPane
+                onOpenTabSheet = onOpenTabSheet
             )
         }
     }

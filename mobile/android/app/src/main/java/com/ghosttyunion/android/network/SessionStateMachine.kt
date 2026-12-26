@@ -15,7 +15,7 @@ class SessionStateMachine(
     private val transportFactory: RelayTransportFactory,
     private val noiseFactory: NoiseBridgeFactory,
     internal val terminalSink: TerminalSessionSink,
-    private val callbacks: SessionCallbacks,
+    internal val callbacks: SessionCallbacks,
     private val clockUtcSec: () -> Long = { System.currentTimeMillis() / 1000L },
     val inputQueue: InputDedupQueue = InputDedupQueue()
 ) {
@@ -124,14 +124,36 @@ class SessionStateMachine(
 
     @Synchronized
     fun selectPane(paneId: String) {
-        if (activePaneId == paneId) return
-        activePaneId = paneId
-        formatterRetriedPanes.remove(paneId)
+        val pane = panes.find { it.paneId == paneId }
         val slot = primary
-        if (slot != null && status == ConnectionStatus.CONNECTED) {
-            sendPaneAttach(slot, paneId, forceFormatter = false)
+        if (activePaneId != paneId) {
+            activePaneId = paneId
+            formatterRetriedPanes.remove(paneId)
+            lastSeenSeqByPane.remove(paneId)
+            terminalSink.applyFormatterSnapshot(
+                ByteArray(0),
+                desiredCols.coerceAtLeast(8),
+                desiredRows.coerceAtLeast(3)
+            )
+            if (slot != null && status == ConnectionStatus.CONNECTED) {
+                sendPaneAttach(slot, paneId, forceFormatter = false)
+                if (pane != null && pane.alive && pane.leaseHolder != LeaseHolder.MOBILE) {
+                    requestLease(slot, pane, desiredCols, desiredRows, force = true)
+                }
+            }
+            publishUi()
+        } else if (slot != null && status == ConnectionStatus.CONNECTED &&
+            pane != null && pane.alive && pane.leaseHolder != LeaseHolder.MOBILE
+        ) {
+            requestLease(slot, pane, desiredCols, desiredRows, force = true)
         }
-        publishUi()
+    }
+
+    @Synchronized
+    fun scrollToBottom(): Boolean {
+        val changed = terminalSink.scrollToBottom()
+        if (changed) publishUi()
+        return changed
     }
 
     @Synchronized
@@ -139,6 +161,9 @@ class SessionStateMachine(
         val paneId = activePaneId ?: return false
         if (bytes.isEmpty()) return false
         val item = inputQueue.enqueue(paneId, bytes) ?: return false
+        if (terminalSink.scrollToBottom()) {
+            publishUi()
+        }
         val slot = primary ?: return true
         if (status != ConnectionStatus.CONNECTED) return true
 
@@ -177,7 +202,7 @@ class SessionStateMachine(
         val slot = primary ?: return
         val paneId = activePaneId ?: return
         val pane = panes.find { it.paneId == paneId } ?: return
-        if (status == ConnectionStatus.CONNECTED) {
+        if (status == ConnectionStatus.CONNECTED && pane.alive) {
             requestLease(slot, pane, cols, rows, force = false)
         }
     }
@@ -239,11 +264,11 @@ class SessionStateMachine(
         val listener = object : RelaySocketListener {
             override fun onOpen(socket: RelaySocketHandle) {
                 deferredSocket.attach(socket)
-                handleOpen(slot)
+                synchronized(this@SessionStateMachine) { handler.handleOpen(slot) }
             }
             override fun onBinaryMessage(socket: RelaySocketHandle, bytes: ByteArray) {
                 deferredSocket.attach(socket)
-                handleBinary(slot, bytes)
+                synchronized(this@SessionStateMachine) { handler.handleBinary(slot, bytes) }
             }
             override fun onClosed(socket: RelaySocketHandle, code: Int, reason: String) {
                 deferredSocket.attach(socket)
@@ -269,72 +294,7 @@ class SessionStateMachine(
         publishUi()
     }
 
-    @Synchronized
-    private fun handleOpen(slot: SessionSlot) {
-        if (slot !== primary && slot !== overlap) return
-        val msg1 = if (slot.isPairing) slot.noise.startXX() else slot.noise.startIK()
-        if (msg1 == null) {
-            emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "handshake_start_failed")
-            closeSlot(slot)
-            return
-        }
-        slot.socket.sendBinary(msg1)
-    }
-
-    @Synchronized
-    private fun handleBinary(slot: SessionSlot, outerBytes: ByteArray) {
-        if (slot !== primary && slot !== overlap) return
-        if (outerBytes.isNotEmpty() && (outerBytes[0].toInt() and 0xFF) == 0x03 &&
-            outerBytes.size > MAX_VALID_TRANSPORT_OUTER_BYTES
-        ) {
-            emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "outer_transport_frame_too_large")
-            lastErrorReason = "Oversized transport frame rejected"
-            publishUi()
-            return
-        }
-        val step = slot.noise.handleOuterMessage(outerBytes)
-        if (step == null) {
-            emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "noise_verify_failed")
-            if (slot.isPairing) {
-                status = ConnectionStatus.AUTH_ERROR
-                lastErrorReason = "Host key verification failed"
-                closeAllSockets()
-                publishUi()
-            } else if (slot === overlap) {
-                closeSlot(slot)
-                overlap = null
-            }
-            return
-        }
-        step.outboundOuter?.let { slot.socket.sendBinary(it) }
-
-        if (step.handshakeCompleted) {
-            if (slot.isPairing) {
-                activeProfile?.let { callbacks.onPaired(it) }
-                status = ConnectionStatus.CONNECTED
-                statusDetail = "Connected"
-                sendConfirmingPing(slot)
-                publishUi()
-            } else if (slot.isOverlap) {
-                sendConfirmingPing(slot)
-            } else {
-                status = ConnectionStatus.CONNECTED
-                statusDetail = "Connected"
-                skewEpochsRemaining.clear()
-                val active = activePaneId
-                if (active != null) {
-                    pendingReconnectFlushPane = active
-                    sendPaneAttach(slot, active, forceFormatter = false)
-                } else {
-                    sendConfirmingPing(slot)
-                }
-                publishUi()
-            }
-        }
-        step.innerFrame?.let { handler.dispatchInnerFrame(slot, it) }
-    }
-
-    private fun sendConfirmingPing(slot: SessionSlot) {
+    internal fun sendConfirmingPing(slot: SessionSlot) {
         val nonce = nextPingNonce++
         slot.pingNonce = nonce
         sendEncrypted(slot, RemoteWireFrame.Ping(nonce))
@@ -371,7 +331,7 @@ class SessionStateMachine(
         try { slot.noise.close() } catch (_: Exception) {}
     }
 
-    private fun closeAllSockets() {
+    internal fun closeAllSockets() {
         overlap?.let { closeSlot(it) }
         overlap = null
         primary?.let { closeSlot(it) }

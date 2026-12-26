@@ -8,6 +8,73 @@ import com.ghosttyunion.android.model.ObservabilitySeamType
 
 internal class SessionFrameHandler(private val sm: SessionStateMachine) {
 
+    fun handleOpen(slot: SessionSlot) {
+        if (slot !== sm.primary && slot !== sm.overlap) return
+        val msg1 = if (slot.isPairing) slot.noise.startXX() else slot.noise.startIK()
+        if (msg1 == null) {
+            sm.emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "handshake_start_failed")
+            sm.closeSlot(slot)
+            return
+        }
+        slot.socket.sendBinary(msg1)
+    }
+
+    fun handleBinary(slot: SessionSlot, outerBytes: ByteArray) {
+        if (slot !== sm.primary && slot !== sm.overlap) return
+        if (outerBytes.isNotEmpty() && (outerBytes[0].toInt() and 0xFF) == 0x03 &&
+            outerBytes.size > SessionStateMachine.MAX_VALID_TRANSPORT_OUTER_BYTES
+        ) {
+            sm.emitEvent(
+                ObservabilitySeamType.BOUNDARY_FAULT,
+                "handoff.codec.limit_exceeded",
+                "outer_transport_frame_too_large"
+            )
+            sm.lastErrorReason = "Oversized transport frame rejected"
+            sm.publishUi()
+            return
+        }
+        val step = slot.noise.handleOuterMessage(outerBytes)
+        if (step == null) {
+            sm.emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "noise_verify_failed")
+            if (slot.isPairing) {
+                sm.status = ConnectionStatus.AUTH_ERROR
+                sm.lastErrorReason = "Host key verification failed"
+                sm.closeAllSockets()
+                sm.publishUi()
+            } else if (slot === sm.overlap) {
+                sm.closeSlot(slot)
+                sm.overlap = null
+            }
+            return
+        }
+        step.outboundOuter?.let { slot.socket.sendBinary(it) }
+
+        if (step.handshakeCompleted) {
+            if (slot.isPairing) {
+                sm.activeProfile?.let { sm.callbacks.onPaired(it) }
+                sm.status = ConnectionStatus.CONNECTED
+                sm.statusDetail = "Connected"
+                sm.sendConfirmingPing(slot)
+                sm.publishUi()
+            } else if (slot.isOverlap) {
+                sm.sendConfirmingPing(slot)
+            } else {
+                sm.status = ConnectionStatus.CONNECTED
+                sm.statusDetail = "Connected"
+                sm.skewEpochsRemaining.clear()
+                val active = sm.activePaneId
+                if (active != null) {
+                    sm.pendingReconnectFlushPane = active
+                    sm.sendPaneAttach(slot, active, forceFormatter = false)
+                } else {
+                    sm.sendConfirmingPing(slot)
+                }
+                sm.publishUi()
+            }
+        }
+        step.innerFrame?.let { dispatchInnerFrame(slot, it) }
+    }
+
     fun dispatchInnerFrame(slot: SessionSlot, rawInner: ByteArray) {
         if (rawInner.isEmpty() || !WireFrameCodec.isRemoteWireFrameType(rawInner[0].toInt() and 0xFF)) {
             sm.emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "wan_local_ipc_rejected")

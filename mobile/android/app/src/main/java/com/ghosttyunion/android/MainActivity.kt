@@ -3,13 +3,15 @@ package com.ghosttyunion.android
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.ghosttyunion.android.crypto.PairingUriValidator
 import com.ghosttyunion.android.input.AccessoryKey
 import com.ghosttyunion.android.input.StickyCtrlState
@@ -31,6 +33,8 @@ import com.ghosttyunion.android.network.SessionUiSnapshot
 import com.ghosttyunion.android.network.TerminalSessionSink
 import com.ghosttyunion.android.storage.AndroidKeystoreCryptoEngine
 import com.ghosttyunion.android.storage.DeviceKeystoreStore
+import com.ghosttyunion.android.storage.MobileUiPreferences
+import com.ghosttyunion.android.ui.MobileSettingsSheet
 import com.ghosttyunion.android.ui.PairingScreen
 import com.ghosttyunion.android.ui.SessionScreen
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +42,7 @@ import java.io.File
 
 class MainActivity : ComponentActivity() {
     private lateinit var store: DeviceKeystoreStore
+    private lateinit var uiPrefs: MobileUiPreferences
     private lateinit var terminalBridge: NativeTerminalBridge
     private lateinit var snapshotAssembler: NativeSnapshotAssemblerBridge
     private lateinit var sessionMachine: SessionStateMachine
@@ -49,11 +54,16 @@ class MainActivity : ComponentActivity() {
     private val ctrlState = MutableStateFlow(StickyCtrlState.OFF)
     private val pairingError = MutableStateFlow<String?>(null)
     private val composerDraft = MutableStateFlow<String?>(null)
+    private val allowScreenshots = MutableStateFlow(MobileUiPreferences.DEFAULT_ALLOW_SCREENSHOTS)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Prevent live terminal output and pairing URIs from leaking into Android Recents screenshots.
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // Default fail-closed FLAG_SECURE protects live terminal output and pairing URIs
+        // unless the operator explicitly enables "Allow screenshots" in Settings.
+        uiPrefs = MobileUiPreferences(applicationContext)
+        val initialAllowScreenshots = uiPrefs.allowScreenshots()
+        allowScreenshots.value = initialAllowScreenshots
+        MobileUiPreferences.applyScreenshotPolicy(window, initialAllowScreenshots)
 
         NativeBridge.ensureLoaded()
         terminalBridge = requireNotNull(NativeBridge.openTerminal(80, 24)) {
@@ -104,6 +114,8 @@ class MainActivity : ComponentActivity() {
                 terminalBridge.applyFormatterSnapshot(vtBytes, cols, rows)
 
             override fun resize(cols: Int, rows: Int): Boolean = terminalBridge.resize(cols, rows)
+
+            override fun scrollToBottom(): Boolean = terminalBridge.scrollToBottom()
 
             override fun encodePaste(text: String, allowUnsafe: Boolean): ByteArray? =
                 terminalBridge.encodePaste(text, allowUnsafe)
@@ -156,6 +168,8 @@ class MainActivity : ComponentActivity() {
                 val ctrl by ctrlState.collectAsState()
                 val err by pairingError.collectAsState()
                 val draft by composerDraft.collectAsState()
+                val allowShots by allowScreenshots.collectAsState()
+                var showSettings by remember { mutableStateOf(false) }
 
                 if (snap.status == ConnectionStatus.DISCONNECTED || snap.status == ConnectionStatus.AUTH_ERROR) {
                     PairingScreen(
@@ -169,7 +183,8 @@ class MainActivity : ComponentActivity() {
                         onForgetHost = { hostId ->
                             store.removeProfile(hostId)
                             savedHosts.value = store.loadProfiles().getOrElse { emptyList() }
-                        }
+                        },
+                        onOpenSettings = { showSettings = true }
                     )
                 } else {
                     SessionScreen(
@@ -191,12 +206,28 @@ class MainActivity : ComponentActivity() {
                                 uiState.value = sessionMachine.snapshot()
                             }
                         },
+                        onScrollToBottom = { sessionMachine.scrollToBottom() },
                         onDebouncedResize = { c, r -> sessionMachine.onDebouncedResize(c, r) },
+                        onOpenSettings = { showSettings = true },
                         onDisconnect = { sessionMachine.disconnect() }
+                    )
+                }
+
+                if (showSettings) {
+                    MobileSettingsSheet(
+                        allowScreenshots = allowShots,
+                        onAllowScreenshotsChange = ::handleAllowScreenshotsChanged,
+                        onDismiss = { showSettings = false }
                     )
                 }
             }
         }
+    }
+
+    private fun handleAllowScreenshotsChanged(allow: Boolean) {
+        uiPrefs.setAllowScreenshots(allow)
+        allowScreenshots.value = allow
+        MobileUiPreferences.applyScreenshotPolicy(window, allow)
     }
 
     private fun handlePairUri(rawUri: String) {
