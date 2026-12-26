@@ -23,6 +23,8 @@ import kotlin.math.hypot
 internal class TerminalGestureState(
     val scope: CoroutineScope,
     val frame: () -> TerminalRenderFrame,
+    val isConnected: () -> Boolean,
+    val activePaneId: () -> String?,
     val displaySettings: () -> TerminalDisplaySettings,
     val zoomFactor: () -> Float,
     val cellWidthPx: () -> Float,
@@ -58,6 +60,7 @@ internal class TerminalGestureState(
     }
 
     fun dispatchScroll(lines: Int, col: Int, row: Int) {
+        if (!isConnected()) return
         when (val action = TerminalTouchController.routeVerticalScroll(frame(), lines, col, row)) {
             is TouchScrollAction.MouseWheel -> {
                 repeat(action.steps) {
@@ -214,7 +217,12 @@ internal fun Modifier.terminalTouchInput(state: TerminalGestureState): Modifier 
             } else if (!hadMultiTouch && axisLock == DragAxisLock.VERTICAL) {
                 val velocityY = velocityTracker.calculateVelocity().y
                 val cellH = state.cellHeightPx()
-                if (abs(velocityY) > cellH * 2.5f) {
+                val initialGuard = FlingGuardSnapshot.capture(
+                    isConnected = state.isConnected(),
+                    activePaneId = state.activePaneId(),
+                    frame = state.frame()
+                )
+                if (initialGuard.isConnected && abs(velocityY) > cellH * 2.5f) {
                     val (col, row) = state.mapCell(lastPos.x, lastPos.y)
                     state.setFlingJob(
                         state.scope.launch {
@@ -223,6 +231,19 @@ internal fun Modifier.terminalTouchInput(state: TerminalGestureState): Modifier 
                             AnimationState(0f, velocityY).animateDecay(
                                 exponentialDecay(frictionMultiplier = 1.6f)
                             ) {
+                                val currentGuard = FlingGuardSnapshot.capture(
+                                    isConnected = state.isConnected(),
+                                    activePaneId = state.activePaneId(),
+                                    frame = state.frame()
+                                )
+                                if (!TerminalTouchController.shouldContinueVerticalFling(
+                                        initialGuard,
+                                        currentGuard
+                                    )
+                                ) {
+                                    cancelAnimation()
+                                    return@animateDecay
+                                }
                                 remainder += (value - prevValue)
                                 prevValue = value
                                 val currentCellH = state.cellHeightPx()
@@ -237,13 +258,21 @@ internal fun Modifier.terminalTouchInput(state: TerminalGestureState): Modifier 
                 }
             } else if (!hadMultiTouch && axisLock == DragAxisLock.HORIZONTAL && state.maxPanXPx() > 0f) {
                 val velocityX = velocityTracker.calculateVelocity().x
-                if (abs(velocityX) > 150f) {
+                val initialPaneId = state.activePaneId()
+                if (state.isConnected() && abs(velocityX) > 150f) {
                     state.setFlingJob(
                         state.scope.launch {
                             var prevValue = 0f
                             AnimationState(0f, velocityX).animateDecay(
                                 exponentialDecay(frictionMultiplier = 1.8f)
                             ) {
+                                if (!state.isConnected() ||
+                                    state.activePaneId() != initialPaneId ||
+                                    state.maxPanXPx() <= 0f
+                                ) {
+                                    cancelAnimation()
+                                    return@animateDecay
+                                }
                                 val dx = value - prevValue
                                 prevValue = value
                                 state.setPanXPx(

@@ -2,6 +2,7 @@ package com.ghosttyunion.android
 
 import com.ghosttyunion.android.model.TerminalRenderFrame
 import com.ghosttyunion.android.ui.DragAxisLock
+import com.ghosttyunion.android.ui.FlingGuardSnapshot
 import com.ghosttyunion.android.ui.TerminalTouchController
 import com.ghosttyunion.android.ui.TouchScrollAction
 import com.ghosttyunion.android.ui.TouchTapAction
@@ -176,5 +177,54 @@ class TerminalTouchControllerTest {
         assertFalse(plain.isAppCursorKeys)
         assertFalse(plain.hasScrollback)
         assertFalse(plain.isViewportScrolledUp)
+    }
+
+    @Test
+    fun verticalFlingGuardCancelsOnDisconnectPaneSwitchAndModeExit() {
+        val tuiFrame = frameWithFlags(
+            TerminalRenderFrame.FLAG_ALT_SCREEN or TerminalRenderFrame.FLAG_MOUSE_TRACKING
+        )
+        val altOnlyFrame = frameWithFlags(TerminalRenderFrame.FLAG_ALT_SCREEN)
+        val primaryFrame = frameWithFlags(TerminalRenderFrame.FLAG_HAS_SCROLLBACK)
+
+        val initial = FlingGuardSnapshot.capture(isConnected = true, activePaneId = "pane-1", frame = tuiFrame)
+
+        // Same connected pane & mode continues smoothly.
+        assertTrue(
+            TerminalTouchController.shouldContinueVerticalFling(
+                initial,
+                FlingGuardSnapshot.capture(isConnected = true, activePaneId = "pane-1", frame = tuiFrame)
+            )
+        )
+        // Switching active pane cancels immediately so fling never leaks or steals leases on pane-2.
+        assertFalse(
+            TerminalTouchController.shouldContinueVerticalFling(
+                initial,
+                FlingGuardSnapshot.capture(isConnected = true, activePaneId = "pane-2", frame = tuiFrame)
+            )
+        )
+        // Disconnecting / roaming cancels immediately.
+        assertFalse(
+            TerminalTouchController.shouldContinueVerticalFling(
+                initial,
+                FlingGuardSnapshot.capture(isConnected = false, activePaneId = "pane-1", frame = tuiFrame)
+            )
+        )
+        // Exiting mouse tracking or alternate screen mid-fling cancels immediately.
+        assertFalse(
+            TerminalTouchController.shouldContinueVerticalFling(
+                initial,
+                FlingGuardSnapshot.capture(isConnected = true, activePaneId = "pane-1", frame = altOnlyFrame)
+            )
+        )
+        assertFalse(
+            TerminalTouchController.shouldContinueVerticalFling(
+                initial,
+                FlingGuardSnapshot.capture(isConnected = true, activePaneId = "pane-1", frame = primaryFrame)
+            )
+        )
+        // Fling initiated while disconnected is rejected immediately.
+        val disconnected = FlingGuardSnapshot.capture(isConnected = false, activePaneId = "pane-1", frame = primaryFrame)
+        assertFalse(TerminalTouchController.shouldContinueVerticalFling(disconnected, disconnected))
     }
 }

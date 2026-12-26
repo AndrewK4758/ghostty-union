@@ -32,6 +32,26 @@ sealed class TouchTapAction {
     data object FocusKeyboard : TouchTapAction()
 }
 
+data class FlingGuardSnapshot(
+    val isConnected: Boolean,
+    val activePaneId: String?,
+    val isMouseTracking: Boolean,
+    val isAlternateScreen: Boolean
+) {
+    companion object {
+        fun capture(
+            isConnected: Boolean,
+            activePaneId: String?,
+            frame: TerminalRenderFrame
+        ): FlingGuardSnapshot = FlingGuardSnapshot(
+            isConnected = isConnected,
+            activePaneId = activePaneId,
+            isMouseTracking = frame.isMouseTracking,
+            isAlternateScreen = frame.isAlternateScreen
+        )
+    }
+}
+
 /**
  * Pure-Kotlin touch coordinate, axis-lock, horizontal-pan, and mode-aware scroll/tap router.
  */
@@ -168,4 +188,18 @@ object TerminalTouchController {
         }
         return TouchTapAction.FocusKeyboard
     }
+
+    /**
+     * Returns true only while a vertical fling remains on the same connected session,
+     * active pane, and terminal scroll mode; any pane switch, disconnect, or TUI mode
+     * transition cancels residual fling ticks immediately.
+     */
+    fun shouldContinueVerticalFling(
+        initial: FlingGuardSnapshot,
+        current: FlingGuardSnapshot
+    ): Boolean = initial.isConnected &&
+        current.isConnected &&
+        current.activePaneId == initial.activePaneId &&
+        current.isMouseTracking == initial.isMouseTracking &&
+        current.isAlternateScreen == initial.isAlternateScreen
 }

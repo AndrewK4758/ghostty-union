@@ -201,10 +201,11 @@ fun MobileSettingsSheet(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                val formattedDp = if (displaySettings.fontSizeDp % 1f == 0f) {
-                    "${displaySettings.fontSizeDp.roundToInt()} dp"
+                val roundedTenth = (displaySettings.fontSizeDp * 10f).roundToInt() / 10f
+                val formattedDp = if (roundedTenth % 1f == 0f) {
+                    "${roundedTenth.roundToInt()} dp"
                 } else {
-                    "${displaySettings.fontSizeDp} dp"
+                    String.format(java.util.Locale.US, "%.1f dp", roundedTenth)
                 }
                 val isZoomed = abs(zoomFactor - 1f) >= 0.01f
                 Row(

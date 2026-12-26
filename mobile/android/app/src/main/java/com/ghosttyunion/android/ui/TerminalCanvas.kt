@@ -183,6 +183,8 @@ fun TerminalCanvas(
     var lastEmittedCols by remember { mutableIntStateOf(0) }
     var lastEmittedRows by remember { mutableIntStateOf(0) }
     LaunchedEffect(isConnected, activePaneId) {
+        flingJob?.cancel()
+        flingJob = null
         lastEmittedCols = 0
         lastEmittedRows = 0
     }
@@ -207,6 +209,7 @@ fun TerminalCanvas(
     val latestMaxPanXPx by rememberUpdatedState(maxPanXPx)
     val latestViewportOffsetY by rememberUpdatedState(viewportOffsetY)
     val latestIsConnected by rememberUpdatedState(isConnected)
+    val latestActivePaneId by rememberUpdatedState(activePaneId)
     val latestOnZoomFactorChange by rememberUpdatedState(onZoomFactorChange)
     val latestOnFontSizeDpChange by rememberUpdatedState(onFontSizeDpChange)
     val latestOnScrollDelta by rememberUpdatedState(onScrollDelta)
@@ -219,6 +222,8 @@ fun TerminalCanvas(
         TerminalGestureState(
             scope = coroutineScope,
             frame = { latestFrame },
+            isConnected = { latestIsConnected },
+            activePaneId = { latestActivePaneId },
             displaySettings = { latestDisplaySettings },
             zoomFactor = { latestZoomFactor },
             cellWidthPx = { latestCellWidthPx },
