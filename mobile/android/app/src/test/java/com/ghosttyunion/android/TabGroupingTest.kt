@@ -3,12 +3,15 @@ package com.ghosttyunion.android
 import com.ghosttyunion.android.model.LeaseHolder
 import com.ghosttyunion.android.model.PaneSummary
 import com.ghosttyunion.android.model.PromptState
+import com.ghosttyunion.android.model.activeTopBarLabel
 import com.ghosttyunion.android.model.cwdBasename
 import com.ghosttyunion.android.model.groupPanesByTab
+import com.ghosttyunion.android.model.initialExpandedTabIds
 import com.ghosttyunion.android.model.paneDisplayLabel
 import com.ghosttyunion.android.model.paneLeaseBadgeLabel
 import com.ghosttyunion.android.model.paneSecondaryContext
 import com.ghosttyunion.android.model.sanitizeDisplayText
+import com.ghosttyunion.android.model.workspaceSheetSummary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -224,5 +227,33 @@ class TabGroupingTest {
         )
         assertEquals("", paneSecondaryContext(exited))
         assertEquals("Exited", paneLeaseBadgeLabel(exited))
+    }
+
+    @Test
+    fun bottomSheetInitialExpansionAndHeaderSummaryFollowTabRules() {
+        val smallWorkspace = listOf(
+            pane("11111111-0000-4000-8000-000000000001", tabId = "t1", tabTitle = "C&J", tabIndex = 0u, foregroundProcess = "zsh"),
+            pane("11111111-0000-4000-8000-000000000002", tabId = "t2", tabTitle = "IDEUS", tabIndex = 1u, foregroundProcess = "agy")
+        )
+        val smallTabs = groupPanesByTab(smallWorkspace, activePaneId = smallWorkspace[1].paneId)
+        assertEquals("2 tabs · 2 panes", workspaceSheetSummary(smallTabs))
+        assertEquals("IDEUS · agy", activeTopBarLabel(smallTabs, smallWorkspace[1]))
+        assertEquals(setOf("t1"), initialExpandedTabIds(smallTabs, focusedTabId = "t1"))
+        assertEquals(setOf("t1", "t2"), initialExpandedTabIds(smallTabs, focusedTabId = null))
+
+        // Over 16 total panes opened from top-bar pill expands only the active tab.
+        val largePanes = (0 until 17).map { i ->
+            pane(
+                id = "11111111-0000-4000-8000-${i.toString().padStart(12, '0')}",
+                tabId = "tab-${i % 4}",
+                tabTitle = "Tab ${i % 4}",
+                tabIndex = (i % 4).toUInt()
+            )
+        }
+        val largeTabs = groupPanesByTab(largePanes, activePaneId = largePanes[2].paneId)
+        assertEquals(setOf("tab-2"), initialExpandedTabIds(largeTabs, focusedTabId = null))
+        assertEquals(setOf("tab-0"), initialExpandedTabIds(largeTabs, focusedTabId = "tab-0"))
+        assertEquals(emptySet<String>(), initialExpandedTabIds(emptyList(), focusedTabId = null))
+        assertEquals("1 tab · 1 pane", workspaceSheetSummary(smallTabs.take(1)))
     }
 }

@@ -12,8 +12,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -38,13 +40,18 @@ fun TerminalCanvas(
     onScrollDelta: (Int) -> Unit,
     onDebouncedGridResize: (cols: Int, rows: Int) -> Unit,
     onTapCanvas: () -> Unit = {},
+    onScrollToBottom: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
     val context = LocalContext.current
     val typefaces = remember(context) { TerminalTypeface.load(context) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var previousCanvasHeight by remember { mutableIntStateOf(0) }
     var scrollRemainderPx by remember { mutableFloatStateOf(0f) }
+    val latestOnTapCanvas by rememberUpdatedState(onTapCanvas)
+    val latestOnScrollToBottom by rememberUpdatedState(onScrollToBottom)
+    val latestIsConnected by rememberUpdatedState(isConnected)
 
     val fontPx = with(density) { fontSizeSp * fontScale * this.density }
     val basePaint = remember(fontPx, typefaces) {
@@ -74,16 +81,14 @@ fun TerminalCanvas(
     var lastEmittedCols by remember { mutableIntStateOf(0) }
     var lastEmittedRows by remember { mutableIntStateOf(0) }
     LaunchedEffect(isConnected, activePaneId) {
-        if (!isConnected) {
-            lastEmittedCols = 0
-            lastEmittedRows = 0
-        }
+        lastEmittedCols = 0
+        lastEmittedRows = 0
     }
     LaunchedEffect(targetCols, targetRows, isConnected, activePaneId) {
         if (!isConnected || activePaneId == null || canvasSize.width == 0 || canvasSize.height == 0) {
             return@LaunchedEffect
         }
-        delay(250L)
+        delay(120L)
         if (targetCols != lastEmittedCols || targetRows != lastEmittedRows) {
             lastEmittedCols = targetCols
             lastEmittedRows = targetRows
@@ -101,9 +106,24 @@ fun TerminalCanvas(
     Canvas(
         modifier = modifier
             .fillMaxSize()
-            .onSizeChanged { canvasSize = it }
-            .pointerInput(onTapCanvas) {
-                detectTapGestures(onTap = { onTapCanvas() })
+            .clipToBounds()
+            .onSizeChanged { nextSize ->
+                val prevHeight = previousCanvasHeight
+                if (nextSize.height > 0) {
+                    previousCanvasHeight = nextSize.height
+                }
+                canvasSize = nextSize
+                if (prevHeight > 0 && nextSize.height in 1 until prevHeight && latestIsConnected) {
+                    latestOnScrollToBottom()
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = {
+                        latestOnScrollToBottom()
+                        latestOnTapCanvas()
+                    }
+                )
             }
             .pointerInput(cellHeightPx, fontSizeSp) {
                 detectTransformGestures { _, pan, zoom, _ ->
@@ -122,12 +142,19 @@ fun TerminalCanvas(
                 }
             }
     ) {
+        val viewportOffsetY = computeCursorViewportOffsetPx(
+            canvasHeightPx = size.height,
+            cellHeightPx = cellHeightPx,
+            frameRows = frame.rows,
+            cursorRow = frame.cursorY,
+            cursorVisible = frame.cursorVisible
+        )
         drawRect(color = Color(frame.defaultBgArgb))
 
         for (cell in frame.cells) {
             val x = cell.col * cellWidthPx
-            val y = cell.row * cellHeightPx
-            if (y > size.height || x > size.width) continue
+            val y = cell.row * cellHeightPx - viewportOffsetY
+            if (y + cellHeightPx < 0f || y > size.height || x > size.width) continue
 
             if (cell.bgArgb != frame.defaultBgArgb) {
                 drawRect(
@@ -164,12 +191,14 @@ fun TerminalCanvas(
 
         if (frame.cursorVisible) {
             val cx = frame.cursorX * cellWidthPx
-            val cy = frame.cursorY * cellHeightPx
-            val cursorColor = Color(frame.cursorArgb).copy(alpha = 0.72f)
-            when (frame.cursorStyle) {
-                1 -> drawRect(cursorColor, Offset(cx, cy), Size(maxOf(2f, cellWidthPx * 0.18f), cellHeightPx))
-                2 -> drawRect(cursorColor, Offset(cx, cy + cellHeightPx - 3f), Size(cellWidthPx, 3f))
-                else -> drawRect(cursorColor, Offset(cx, cy), Size(cellWidthPx, cellHeightPx))
+            val cy = frame.cursorY * cellHeightPx - viewportOffsetY
+            if (cy + cellHeightPx >= 0f && cy <= size.height) {
+                val cursorColor = Color(frame.cursorArgb).copy(alpha = 0.72f)
+                when (frame.cursorStyle) {
+                    1 -> drawRect(cursorColor, Offset(cx, cy), Size(maxOf(2f, cellWidthPx * 0.18f), cellHeightPx))
+                    2 -> drawRect(cursorColor, Offset(cx, cy + cellHeightPx - 3f), Size(cellWidthPx, 3f))
+                    else -> drawRect(cursorColor, Offset(cx, cy), Size(cellWidthPx, cellHeightPx))
+                }
             }
         }
     }
