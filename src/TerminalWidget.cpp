@@ -1,8 +1,15 @@
 #include "TerminalWidget.h"
 #include "CommandFilter.h"
 #include "ContextMenuBuilder.h"
+#include "HandoffBannerWidget.h"
+#include "MobileHandoffController.h"
 #include "PaneCommandOverlay.h"
+#include "TerminalBackend.h"
 #include "TerminalVtConfig.h"
+#if GHOSTTY_UNION_HAS_HANDOFF
+#include "DaemonBackedSession.h"
+#include "ghostty_union_proto/SnapshotCodec.h"
+#endif
 #include "WorkspaceRegistry.h"
 #include "KeyMap.h"
 #include "PaneHistory.h"
@@ -1285,11 +1292,32 @@ TerminalWidget::TerminalWidget(const QString &workingDirectory,
     ensureGhosttySysImageDecoderInstalled();
     m_commandTracker = std::make_unique<GhosttyUnionWorkspace::CommandTracker>();
     m_commandOverlay = new PaneCommandOverlay(this, m_workspaceRegistry.data());
+    m_handoffBanner = new HandoffBannerWidget(this);
+    connect(m_handoffBanner, &HandoffBannerWidget::pullBackRequested, this, &TerminalWidget::requestPullBack);
     connect(this, &TerminalWidget::commandSuggestionRequested, this, [this](const QString &cmd) {
         if (m_commandOverlay) {
             m_commandOverlay->showSuggestion(cmd);
         }
     });
+    m_backend = new GhosttyUnionHandoff::LocalEmbeddedBackend(
+        {
+            [this]() { return hasActivePty(); },
+            [this](const uint8_t *d, size_t l) { flushPtyBytes(d, l); },
+            [this]() { return liveWorkingDirectory(); },
+            [this]() {
+#ifndef Q_OS_WIN
+                if (m_ptyMasterFd >= 0) {
+                    struct termios tio{};
+                    if (::tcgetattr(m_ptyMasterFd, &tio) != 0) return true;
+                    return GhosttyUnionWorkspace::isPosixTermiosEchoOffCanonical(
+                        static_cast<unsigned long>(tio.c_lflag));
+                }
+#endif
+                return false;
+            },
+            [this]() { stopPty(); },
+        },
+        this);
     updateFontMetrics();
     if (!initGhostty()) {
         return;
@@ -1379,11 +1407,17 @@ void TerminalWidget::stopPty() {
 }
 
 TerminalWidget::~TerminalWidget() {
-    stopPty();
+    if (isDaemonBacked()) {
+        if (m_backend) {
+            m_backend->stop(m_detachOnDestroy);
+        }
+    } else {
+        stopPty();
+    }
     if (m_commandTracker) {
         m_commandTracker->clearTrackedRows();
     }
-    if (m_historyFileCreated && !m_preserveHistoryOnDestroy && !m_paneId.isEmpty() &&
+    if (!isDaemonBacked() && m_historyFileCreated && !m_preserveHistoryOnDestroy && !m_paneId.isEmpty() &&
         !GhosttyUnionSession::savedSessionPaneIds().contains(m_paneId)) {
         GhosttyUnionHistory::removePaneHistory(m_paneId);
     }
@@ -1391,7 +1425,7 @@ TerminalWidget::~TerminalWidget() {
 }
 
 bool TerminalWidget::switchShellProfile(const GhosttyUnionShell::ShellProfile &profile) {
-    if (!profile.isValid() || !m_terminal) {
+    if (!profile.isValid() || !m_terminal || isMobileLeased()) {
         return false;
     }
 
@@ -1557,6 +1591,14 @@ bool TerminalWidget::initGhostty() {
         return false;
     }
 
+    bindTerminalCallbacksAndOptions();
+    return true;
+}
+
+void TerminalWidget::bindTerminalCallbacksAndOptions() {
+    if (!m_terminal) {
+        return;
+    }
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_USERDATA, this);
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void *>(&TerminalWidget::onWritePty));
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, reinterpret_cast<const void *>(&TerminalWidget::onTitleChanged));
@@ -1572,6 +1614,8 @@ bool TerminalWidget::initGhostty() {
 
     constexpr size_t maxKittyApcBytes = 128ULL * 1024ULL * 1024ULL;
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY, &maxKittyApcBytes);
+    constexpr size_t maxContinuationBytes = 1024ULL * 1024ULL;
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &maxContinuationBytes);
 
     GhosttyUnionVtConfig::applyVtOptions(
         m_terminal, m_config->terminal, nullptr, this,
@@ -1581,11 +1625,11 @@ bool TerminalWidget::initGhostty() {
         nullptr,
         &m_appliedVtLimits);
 
-    constexpr bool trackLastCell = true;
-    ghostty_mouse_encoder_set(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &trackLastCell);
-
+    if (m_mouseEncoder) {
+        constexpr bool trackLastCell = true;
+        ghostty_mouse_encoder_set(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &trackLastCell);
+    }
     applyTerminalPalette();
-    return true;
 }
 
 void TerminalWidget::applyTerminalPalette() const {
@@ -1696,6 +1740,9 @@ void TerminalWidget::destroyGhostty() {
 }
 
 bool TerminalWidget::hasActivePty() const {
+    if (isDaemonBacked()) {
+        return m_backend && m_backend->isActive();
+    }
 #ifdef Q_OS_WIN
     return m_conpty != nullptr && m_ptyInWrite != nullptr;
 #else
@@ -1781,6 +1828,17 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExi
         for (const QString &diagLine : diagLines) {
             QTextStream(stderr) << "ghostty-union: " << diagLine << "\n";
         }
+    }
+
+    if (isDaemonBacked() && m_backend) {
+        GhosttyUnionHandoff::ShellLaunchPlan dplan;
+        dplan.program = plan.program;
+        dplan.argv = plan.posixArgv;
+        for (auto it = plan.envSet.constBegin(); it != plan.envSet.constEnd(); ++it) {
+            dplan.env.append({it.key(), it.value()});
+        }
+        dplan.cwd = workingDirectory;
+        return m_backend->start(dplan, m_paneId, launchReq.paneHistoryPath, m_cols, m_rows);
     }
 
 #ifdef Q_OS_WIN
@@ -2226,6 +2284,12 @@ void TerminalWidget::flushPtyBytes(const uint8_t *data, size_t len) const {
     if (m_ptyOutputSpy) {
         m_ptyOutputSpy(QByteArray(reinterpret_cast<const char *>(data), static_cast<qsizetype>(len)));
     }
+    if (isDaemonBacked()) {
+        if (!m_suppressWritePty && !isMobileLeased() && m_backend) {
+            m_backend->writeBytes(data, len);
+        }
+        return;
+    }
 #ifdef Q_OS_WIN
     if (!m_ptyInWrite) {
         return;
@@ -2470,8 +2534,13 @@ void TerminalWidget::feedVtBytes(const QByteArray &bytes) {
     if (!m_terminal || bytes.isEmpty()) {
         return;
     }
+    const bool prevSuppress = m_suppressWritePty;
+    if (isDaemonBacked()) {
+        m_suppressWritePty = true;
+    }
     feedVtStream(reinterpret_cast<const uint8_t *>(bytes.constData()),
                  static_cast<size_t>(bytes.size()));
+    m_suppressWritePty = prevSuppress;
     if (!m_renderHeld) {
         updateRenderState(false);
     }
@@ -2482,6 +2551,9 @@ void TerminalWidget::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
     if (m_commandOverlay) {
         m_commandOverlay->syncGeometry();
+    }
+    if (m_handoffBanner) {
+        m_handoffBanner->syncGeometry();
     }
     if (hasActivePty()) {
         // Coalesce transient reparent/layout geometries so zsh ZLE doesn't receive a SIGWINCH storm.
@@ -2536,8 +2608,36 @@ void TerminalWidget::resizeTerminalToWidget() {
         m_appliedVtCellHeight = devCh;
     }
 
+    if (isMobileLeased()) {
+        const QSize mobileDims = leasedMobileDimensions();
+        if (mobileDims.width() > 0 && mobileDims.height() > 0) {
+            const auto mc = static_cast<uint16_t>(mobileDims.width());
+            const auto mr = static_cast<uint16_t>(mobileDims.height());
+            if (mc != m_cols || mr != m_rows) {
+                m_cols = mc;
+                m_rows = mr;
+                m_rowCache.clear();
+            }
+            const int devCw = deviceCellWidth();
+            const int devCh = deviceCellHeight();
+            if (mc != m_appliedVtCols || mr != m_appliedVtRows) {
+                ghostty_terminal_resize(m_terminal, mc, mr, static_cast<uint32_t>(devCw), static_cast<uint32_t>(devCh));
+                m_appliedVtCols = mc;
+                m_appliedVtRows = mr;
+                m_appliedVtCellWidth = devCw;
+                m_appliedVtCellHeight = devCh;
+            }
+        }
+        return;
+    }
+
     if (hasActivePty() &&
         (m_cols != m_appliedPtyCols || m_rows != m_appliedPtyRows || cellMetricsChanged)) {
+        if (isDaemonBacked() && m_backend) {
+            m_backend->resize(m_cols, m_rows,
+                              static_cast<uint32_t>(std::min<int>(65535, static_cast<int>(m_cols) * devCw)),
+                              static_cast<uint32_t>(std::min<int>(65535, static_cast<int>(m_rows) * devCh)));
+        } else {
 #ifdef Q_OS_WIN
         COORD conSize{};
         conSize.X = static_cast<SHORT>(std::clamp<int>(m_cols, 1, 32767));
@@ -2552,6 +2652,7 @@ void TerminalWidget::resizeTerminalToWidget() {
         };
         ::ioctl(m_ptyMasterFd, TIOCSWINSZ, &ws);
 #endif
+        }
         m_appliedPtyCols = m_cols;
         m_appliedPtyRows = m_rows;
     }
@@ -3327,6 +3428,9 @@ bool TerminalWidget::executeTerminalAction(GhosttyUnionKeybinds::ActionId action
         zoomReset();
         return true;
     case A::WordErase: {
+        if (isMobileLeased()) {
+            return true;
+        }
         ensureShellSpawned();
         constexpr uint8_t wordErase = 0x17;
         flushPtyBytes(&wordErase, 1);
@@ -3398,6 +3502,9 @@ void TerminalWidget::keyReleaseEvent(QKeyEvent *event) {
 }
 
 void TerminalWidget::sendKeyToPty(const QKeyEvent *event, GhosttyKeyAction action) {
+    if (isMobileLeased()) {
+        return;
+    }
     ensureShellSpawned();
     if (!m_terminal || !m_keyEncoder || !m_keyEvent || (!hasActivePty() && !m_ptyOutputSpy)) {
         return;
@@ -4119,6 +4226,22 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
         QStringLiteral("Clear / Reset Terminal"));
     connect(resetAct, &QAction::triggered, this, &TerminalWidget::resetTerminal);
 
+    terminalMenu->addSeparator();
+    QMenu *mobileMenu = terminalMenu->addMenu(QStringLiteral("Mobile Handoff"));
+    mobileMenu->setObjectName(QStringLiteral("mobileHandoffSubMenu"));
+    GhosttyUnionTheme::styleSolarForgeMenu(mobileMenu);
+    if (isDaemonBacked() && isMobileLeased()) {
+        QAction *pullAct = mobileMenu->addAction(QStringLiteral("Pull Back from Mobile"));
+        connect(pullAct, &QAction::triggered, this, &TerminalWidget::requestPullBack);
+    } else {
+        QAction *sendAct = mobileMenu->addAction(
+            isDaemonBacked() ? QStringLiteral("Send to Mobile")
+                             : QStringLiteral("Send to Mobile\u2026"));
+        connect(sendAct, &QAction::triggered, this, &TerminalWidget::requestSendToMobile);
+    }
+    QAction *pairAct = mobileMenu->addAction(QStringLiteral("Pair Mobile\u2026"));
+    connect(pairAct, &QAction::triggered, this, &TerminalWidget::pairMobileRequested);
+
     const QPointer<TerminalWidget> selfGuard(this);
     GhosttyUnionMenus::SharedMenuCallbacks sharedCbs;
     sharedCbs.onOpenConfig = [selfGuard]() { if (selfGuard) Q_EMIT selfGuard->openConfigRequested(); };
@@ -4466,7 +4589,7 @@ void TerminalWidget::wheelEvent(QWheelEvent *event) {
         ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
     }
 
-    if (tracking && m_mouseEncoder && m_mouseEvent) {
+    if (tracking && !isMobileLeased() && m_mouseEncoder && m_mouseEvent) {
         ghostty_mouse_encoder_set_from_terminal(m_mouseEncoder, m_terminal);
         constexpr bool anyBtn = false;
         ghostty_mouse_encoder_set(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyBtn);
@@ -4498,7 +4621,7 @@ void TerminalWidget::wheelEvent(QWheelEvent *event) {
 }
 
 bool TerminalWidget::sendMouseToPty(const QMouseEvent *event, GhosttyMouseAction action, Qt::MouseButton qtBtn) const {
-    if (!m_terminal || !m_mouseEncoder || !m_mouseEvent) {
+    if (isMobileLeased() || !m_terminal || !m_mouseEncoder || !m_mouseEvent) {
         return false;
     }
 
@@ -4645,7 +4768,7 @@ void TerminalWidget::handleSelectionMouseRelease(const QMouseEvent *event) {
 }
 
 bool TerminalWidget::tryClickToMovePromptCursor(const QPointF &pos) const {
-    if (!m_terminal || !m_keyEncoder || !m_keyEvent || (!hasActivePty() && !m_ptyOutputSpy)) {
+    if (isMobileLeased() || !m_terminal || !m_keyEncoder || !m_keyEvent || (!hasActivePty() && !m_ptyOutputSpy)) {
         return false;
     }
     GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
@@ -4930,6 +5053,9 @@ void TerminalWidget::copySelection() const {
 }
 
 QString TerminalWidget::liveWorkingDirectory() const {
+    if (isDaemonBacked() && m_backend) {
+        return m_backend->foregroundCwd();
+    }
 #ifdef Q_OS_WIN
     return GhosttyUnionShell::resolveLiveCwd(m_cwdPolicy, m_pwd, m_hasOsc7Pwd, QString());
 #else
@@ -5002,10 +5128,18 @@ void TerminalWidget::pasteClipboard(bool selectionOnly) {
 void TerminalWidget::pasteText(const QString &text,
                                GhosttyClipboardLocation location,
                                GhosttyPasteSource source) {
+    if (isMobileLeased()) {
+        return;
+    }
     ensureShellSpawned();
     if (!m_terminal || text.isEmpty()) {
         return;
     }
+    m_inPasteText = true;
+    struct PasteFlagReset {
+        bool &flag;
+        ~PasteFlagReset() { flag = false; }
+    } resetPaste{m_inPasteText};
 
     PasteContext ctx{text.toUtf8()};
     const char *mimeStr = "text/plain";
@@ -5062,6 +5196,10 @@ bool TerminalWidget::insertSavedCommand(const QString &command, QString *rejectR
         return false;
     };
 
+    if (isMobileLeased()) {
+        return fail("mobile_leased",
+                    QStringLiteral("Pane is currently handed off to a mobile device. Pull Back first."));
+    }
     if (m_startShellPending) {
         ensureShellSpawned();
     }
@@ -5145,7 +5283,7 @@ void TerminalWidget::zoomReset() {
 }
 
 void TerminalWidget::sendFocusEventToPty(GhosttyFocusEvent ev) const {
-    if (!m_terminal || (!hasActivePty() && !m_ptyOutputSpy)) {
+    if (isMobileLeased() || !m_terminal || (!hasActivePty() && !m_ptyOutputSpy)) {
         return;
     }
     GhosttyTerminalModeConfig cfg{
@@ -5191,6 +5329,10 @@ void TerminalWidget::focusOutEvent(QFocusEvent *event) {
 }
 
 void TerminalWidget::dragEnterEvent(QDragEnterEvent *event) {
+    if (isMobileLeased()) {
+        event->ignore();
+        return;
+    }
     if (event->mimeData() && (event->mimeData()->hasUrls() || event->mimeData()->hasText())) {
         event->acceptProposedAction();
     } else {
@@ -5199,6 +5341,10 @@ void TerminalWidget::dragEnterEvent(QDragEnterEvent *event) {
 }
 
 void TerminalWidget::dropEvent(QDropEvent *event) {
+    if (isMobileLeased()) {
+        event->ignore();
+        return;
+    }
     const QMimeData *mime = event->mimeData();
     if (!mime) {
         QWidget::dropEvent(event);
@@ -5855,9 +6001,14 @@ void TerminalWidget::enqueueOsc1337ImageSequence(const uint8_t *content, size_t 
 // --- Static libghostty-vt C callbacks ---
 
 void TerminalWidget::onWritePty(GhosttyTerminal /*terminal*/, void *userdata, const uint8_t *data, size_t len) {
-    if (const auto *self = static_cast<TerminalWidget *>(userdata)) {
-        self->flushPtyBytes(data, len);
+    const auto *self = static_cast<TerminalWidget *>(userdata);
+    if (!self || self->m_suppressWritePty || self->isMobileLeased()) {
+        return;
     }
+    if (self->isDaemonBacked() && !self->m_inPasteText) {
+        return;
+    }
+    self->flushPtyBytes(data, len);
 }
 
 void TerminalWidget::onTitleChanged(GhosttyTerminal terminal, void *userdata) {
@@ -6030,6 +6181,9 @@ void TerminalWidget::onSemanticPrompt(GhosttyTerminal terminal,
         screen == GHOSTTY_TERMINAL_SCREEN_PRIMARY;
 
     bool echoOffCanonical = false;
+    if (self->isDaemonBacked() && self->m_backend) {
+        echoOffCanonical = self->m_backend->isEchoOffCanonical();
+    } else {
 #ifndef Q_OS_WIN
     if (self->m_ptyMasterFd >= 0) {
         struct termios tio{};
@@ -6041,6 +6195,7 @@ void TerminalWidget::onSemanticPrompt(GhosttyTerminal terminal,
         }
     }
 #endif
+    }
 
     self->m_commandTracker->onSemanticPrompt(
         terminal,

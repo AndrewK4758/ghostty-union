@@ -39,7 +39,13 @@ class QEvent;
 class QShowEvent;
 class QSocketNotifier;
 class QVariantAnimation;
+class HandoffBannerWidget;
 class PaneCommandOverlay;
+
+namespace GhosttyUnionHandoff {
+class MobileHandoffController;
+class TerminalBackend;
+}
 
 namespace GhosttyUnionWorkspace {
 class WorkspaceRegistry;
@@ -131,6 +137,20 @@ public:
     void setPtyOutputSpyForTesting(std::function<void(const QByteArray &)> spy);
 
     void setWorkspaceRegistry(GhosttyUnionWorkspace::WorkspaceRegistry *registry);
+    void setHandoffController(GhosttyUnionHandoff::MobileHandoffController *controller);
+    void attachDaemonBackend(GhosttyUnionHandoff::TerminalBackend *backend);
+    [[nodiscard]] GhosttyUnionHandoff::TerminalBackend *backend() const { return m_backend; }
+    [[nodiscard]] bool isDaemonBacked() const noexcept;
+    [[nodiscard]] bool isMobileLeased() const noexcept;
+    [[nodiscard]] QSize leasedMobileDimensions() const noexcept;
+    [[nodiscard]] QString leaseHolderDeviceId() const;
+    [[nodiscard]] HandoffBannerWidget *handoffBanner() const { return m_handoffBanner; }
+    void requestSendToMobile();
+    void requestPullBack();
+    void ensureDaemonShellSpawned(uint16_t fallbackCols = 80, uint16_t fallbackRows = 24);
+    void detachForWindowClose();
+    void setTerminateOnDestroy();
+    void applySnapshotSwap(uint8_t format, const QByteArray &bytes);
     void setPresetMetadata(const QString &presetId, const QString &paneLabel);
     [[nodiscard]] QString presetId() const { return m_presetId; }
     [[nodiscard]] QString paneLabel() const { return m_paneLabel; }
@@ -167,6 +187,9 @@ Q_SIGNALS:
     void copyConfigPathRequested();
     void openHelpGuideRequested();
     void dockHelpGuideRequested();
+    void pairMobileRequested();
+    void sendToMobileRequested(TerminalWidget *self);
+    void daemonDisconnected(TerminalWidget *self);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -262,6 +285,7 @@ private:
     };
 
     bool initGhostty();
+    void bindTerminalCallbacksAndOptions();
     void destroyGhostty();
     [[nodiscard]] bool hasActivePty() const;
     void stopPty();
@@ -473,4 +497,11 @@ private:
     QString m_paneLabel;
     std::unique_ptr<GhosttyUnionWorkspace::CommandTracker> m_commandTracker;
     PaneCommandOverlay *m_commandOverlay = nullptr;
+    HandoffBannerWidget *m_handoffBanner = nullptr;
+    QPointer<GhosttyUnionHandoff::MobileHandoffController> m_handoffController;
+    GhosttyUnionHandoff::TerminalBackend *m_backend = nullptr;
+    bool m_detachOnDestroy = true;
+    mutable bool m_suppressWritePty = false;
+    bool m_inPasteText = false;
+    bool m_retryingFormatter = false;
 };

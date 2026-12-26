@@ -37,6 +37,12 @@ A native Qt6 Widgets cross-platform terminal emulator (**Linux**, **WSL2**, **ma
 - **Workspace Setup presets & Easy Commands:** Click the tab-bar **Workspace Setup** button to capture, create, edit, delete, or launch named multi-tab/multi-pane layouts (with per-pane shell profiles, working directories, and labels) stored atomically (`0600`) in `workspaces.json` (override via `GHOSTTY_UNION_WORKSPACES_PATH`; opt out of managed Zsh/Bash/PowerShell OSC 133 hooks across Linux, macOS, and Windows via `GHOSTTY_UNION_NO_OSC133=1`). Manage Global, Preset, or Pane-scoped **Common Commands**, insert saved commands without pressing Enter via the per-pane Easy Commands menu (with a top **Save Last Command** shortcut when the latest command is unsaved), bookmark executed OSC 133 command rows on hover (including collapsed transient prompts), right-click any valid single-line selection or tracked command row to **Save Selection / Command to Common Commands** (working across `cmd.exe`, Git Bash, WSL2, `ssh`, Bash 3.2, and `tmux` while leaving idle menus unchanged), and save or dismiss non-blocking 3x repeat suggestions (excluding echo-off prompts, alt-screen TUIs, leading-space commands, and inline secrets).
 - **Compact nested context menus & dockable Help guide:** Terminal right-click menus keep **Copy**, **Paste**, **Split Right**, **Split Down** top-level with **Pane & Splits**, **Terminal**, **Config**, and **Help** submenus; tab-bar menus keep core tab actions top-level with **Shell**, **Layout & Session**, **Config**, and **Help** submenus. Open **Help → Config & Keymap Guide…** (or **Dock Guide as Side Pane**) for a themed **Quick Guide**, searchable 47-action **Key Map**, and 12-section **TOML Reference** with 1-click snippet copying.
 
+### Desktop-to-Mobile Session Handoff
+- **Opt-in persistent daemon & blind E2EE relay:** Enable `[session].daemon_enabled = true` and configure `[mobile]` to attach panes to `ghostty-uniond` and relay opaque end-to-end encrypted (`Noise_XX` pairing, `Noise_IK` reconnect) traffic through the zero-knowledge relay (`relay/`).
+- **One-click desktop workspace transfer:** Use the top-right setup menu's **Send Workspace to Mobile** (automatically spawns pending daemon tabs so the entire desktop workspace appears on mobile) and **Pull Back All from Mobile** (reclaims all leased panes and stops handoff), or send/pull individual panes from the tab context menu.
+- **Android companion app:** Powered by `libghostty-vt` over JNI with bundled `FiraCode Nerd Font Mono`, Gboard direct input plus a multiline prompt composer, a mirrored desktop tab-to-pane bottom sheet displaying running foreground program names, automatic cursor scroll above the soft keyboard, and a Mobile Settings **Allow screenshots** toggle (fail-closed `FLAG_SECURE` default).
+- See [`docs/mobile-handoff.md`](docs/mobile-handoff.md) for architecture, configuration, self-hosting, Android builds, and security details.
+
 ---
 
 ## Keyboard Shortcuts
@@ -113,7 +119,8 @@ Ghostty Union supports an optional human-editable TOML configuration file. If ab
 - `[terminal]` — `scrollback_max_bytes`, `scrollback_max_lines`, `cursor_style` (`block|bar|underline|block_hollow`), `cursor_blink`, `cursor_blink_interval_ms`, `bell` (`beep|none`), `clipboard_write` (`allow|deny`), `clipboard_read` (`deny|allow`, fail-closed by default), `clipboard_write_max_bytes`, `kitty_image_storage_limit_mb`, `kitty_image_mediums` (`["file", "temp", "shm"]`), `desktop_notifications`, `terminfo` (`"auto"` or explicit name), `confirm_unsafe_paste`, `unfocused_split_opacity`, `padding_x`, `padding_y`
 - `[links]` — `editor`, `args`, `args_with_line`, `args_with_line_column` (direct argv launch with `{file}`, `{line}`, `{column}` — zero shell interpolation; falls back to built-in `kate` / system opener, and on Windows automatically falls back to `notepad.exe` when an extension such as `.toml` has no registered file association)
 - `[window]` — `width`, `height` (fresh non-restored windows), `confirm_tab_close`, `confirm_window_close_session`
-- `[session]` — `auto_restore`, `pane_history_retention_hours`
+- `[session]` — `auto_restore`, `pane_history_retention_hours`, `daemon_enabled` (`false` by default; opt-in persistent daemon for mobile handoff)
+- `[mobile]` — `relay_url` (`wss://` relay endpoint; `GHOSTTY_UNION_RELAY_URL` takes precedence), `idle_timeout_minutes` (`30` by default, `1..240`)
 - `[telemetry]` — `visible`, `public_ip`, `public_ip_interval_sec`, `vpn_interface` (`GHOSTTY_UNION_VPN_INTERFACE` takes precedence)
 - `[shells]` — `default_profile`, `profiles_path` (`GHOSTTY_UNION_PROFILES_PATH` takes precedence)
 - `[updates]` — `check_on_startup`, `min_interval_hours` (`0` = every launch, or `1..720`)
@@ -314,6 +321,14 @@ ctest --test-dir build --output-on-failure
 
 The test suite runs headlessly using `QT_QPA_PLATFORM=offscreen` and covers key encoding, live/mocked telemetry cards, multi-GPU hotplug, split trees and drag-and-drop rearrangement, tab modals, links, `OSC 7` PWD tracking, Ghostty surface parity, and leaked TUI mode sanitization.
 
+To build as an OS-packaged binary without mobile handoff, `libsodium`, `ghostty-uniond`, or `relay/` targets, pass `-DGHOSTTY_UNION_PACKAGED=ON` with `-DGHOSTTY_UNION_PACKAGE_MANAGER=<pacman|apt|rpm|homebrew|winget>`:
+
+```bash
+cmake -S . -B build-packaged -DCMAKE_BUILD_TYPE=Release \
+  -DGHOSTTY_UNION_PACKAGED=ON -DGHOSTTY_UNION_PACKAGE_MANAGER=pacman
+cmake --build build-packaged -j"$(nproc)"
+```
+
 ### Install Binary & Desktop Entry
 
 User-local install (`~/.local/bin/ghostty-union`, `~/.local/share/applications/ghostty-union.desktop` with resolved absolute `Exec=`/`TryExec=`, and `hicolor` fallback icon):
@@ -394,5 +409,10 @@ ghostty-union --help                  # Show CLI options
 │   ├── TerminalLink{,Launcher}.{h,cpp} & KeyMap.{h,cpp} # Links, direct-argv opener, & Qt->Ghostty key mapping
 │   └── Theme.h              # Solar Forge chrome & terminal palettes (Solar Forge, Ollie)
 ├── third_party/tomlplusplus/ # Vendored MIT-licensed toml++ v3.4.0 single-header parser
+├── libs/proto/              # Pure C++20 framing, Noise XX/IK crypto, snapshot codec, & resync state machine
+├── daemon/                  # Opt-in persistent session daemon (ghostty-uniond) & local IPC server
+├── relay/                   # Stateless blind WebSocket relay container (ghostty-union-relay, zero plaintext access)
+├── mobile/android/          # Android companion app (Kotlin/Compose + JNI libghostty-vt + bundled Nerd Font)
+├── docs/mobile-handoff.md   # End-to-end mobile handoff, relay self-hosting, Android build, & security guide
 └── tests/                   # QtTest suites: config, keybinds, config_ui, config_reload, help_guide, workspace_{store,ui}, command_tracker, vpn, smoke
 ```

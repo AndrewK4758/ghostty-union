@@ -1,4 +1,7 @@
 #include "MainWindow.h"
+#include "LeasedCloseModal.h"
+#include "MobileHandoffController.h"
+#include "MobilePairDialog.h"
 #include "AppConfigWatcher.h"
 #include "ConfigBannerWidget.h"
 #include "ConfigHelpContent.h"
@@ -2736,8 +2739,10 @@ MainWindow::MainWindow(const QString &initialCwd,
                        const GhosttyUnionConfig::CliConfigOverrides &cliOverrides,
                        const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics,
                        GhosttyUnionConfig::AppConfigWatcher *configWatcher,
-                       GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry)
+                       GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry,
+                       GhosttyUnionHandoff::MobileHandoffController *handoffController)
     : QMainWindow(parent),
+      m_handoffController(handoffController),
       m_workspaceRegistry(workspaceRegistry),
       m_themeId(themeOverride.value_or(
           config ? config->theme.name : GhosttyUnionTheme::loadSavedTerminalTheme())),
@@ -2748,6 +2753,10 @@ MainWindow::MainWindow(const QString &initialCwd,
       m_telemetryVisible(m_config->telemetry.visible) {
     if (!m_workspaceRegistry) {
         m_workspaceRegistry = new GhosttyUnionWorkspace::WorkspaceRegistry(QString(), this);
+    }
+    if (!m_handoffController) {
+        m_handoffController = new GhosttyUnionHandoff::MobileHandoffController({}, {}, {}, false, this);
+        m_handoffController->applyConfig(m_config);
     }
     if (themeOverride.has_value()) {
         m_cliOverrides.themeOverride = themeOverride;
@@ -2772,8 +2781,10 @@ MainWindow::MainWindow(const GhosttyUnionSession::SessionWindowState &sessionSta
                        const GhosttyUnionConfig::CliConfigOverrides &cliOverrides,
                        const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics,
                        GhosttyUnionConfig::AppConfigWatcher *configWatcher,
-                       GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry)
+                       GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry,
+                       GhosttyUnionHandoff::MobileHandoffController *handoffController)
     : QMainWindow(parent),
+      m_handoffController(handoffController),
       m_workspaceRegistry(workspaceRegistry),
       m_themeId(themeOverride.value_or(
           config ? config->theme.name : GhosttyUnionTheme::loadSavedTerminalTheme())),
@@ -2784,6 +2795,10 @@ MainWindow::MainWindow(const GhosttyUnionSession::SessionWindowState &sessionSta
       m_telemetryVisible(m_config->telemetry.visible) {
     if (!m_workspaceRegistry) {
         m_workspaceRegistry = new GhosttyUnionWorkspace::WorkspaceRegistry(QString(), this);
+    }
+    if (!m_handoffController) {
+        m_handoffController = new GhosttyUnionHandoff::MobileHandoffController({}, {}, {}, false, this);
+        m_handoffController->applyConfig(m_config);
     }
     if (themeOverride.has_value()) {
         m_cliOverrides.themeOverride = themeOverride;
@@ -2798,8 +2813,10 @@ MainWindow::MainWindow(const GhosttyUnionWorkspace::WorkspacePreset &preset,
                        const GhosttyUnionConfig::CliConfigOverrides &cliOverrides,
                        const QList<GhosttyUnionConfig::ConfigDiagnostic> &startupDiagnostics,
                        GhosttyUnionConfig::AppConfigWatcher *configWatcher,
-                       GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry)
+                       GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry,
+                       GhosttyUnionHandoff::MobileHandoffController *handoffController)
     : QMainWindow(nullptr),
+      m_handoffController(handoffController),
       m_workspaceRegistry(workspaceRegistry),
       m_themeId(themeOverride.value_or(
           config ? config->theme.name : GhosttyUnionTheme::loadSavedTerminalTheme())),
@@ -2810,6 +2827,10 @@ MainWindow::MainWindow(const GhosttyUnionWorkspace::WorkspacePreset &preset,
       m_telemetryVisible(m_config->telemetry.visible) {
     if (!m_workspaceRegistry) {
         m_workspaceRegistry = new GhosttyUnionWorkspace::WorkspaceRegistry(QString(), this);
+    }
+    if (!m_handoffController) {
+        m_handoffController = new GhosttyUnionHandoff::MobileHandoffController({}, {}, {}, false, this);
+        m_handoffController->applyConfig(m_config);
     }
     if (themeOverride.has_value()) {
         m_cliOverrides.themeOverride = themeOverride;
@@ -3074,6 +3095,10 @@ void MainWindow::initWindowChrome() {
         }
         updateWindowTitle();
     });
+    connect(m_tabs->tabBar(), &QTabBar::tabMoved, this, [this](int, int) {
+        scheduleWorkspaceLayoutSync();
+    });
+    initWorkspaceLayoutSync();
 
     m_helpDockContainer = new QWidget(m_workspaceSplitter);
     m_helpDockContainer->setObjectName(QStringLiteral("helpDockContainer"));
@@ -3119,6 +3144,9 @@ void MainWindow::initWindowChrome() {
     m_updateModal = new UpdatePromptModalOverlay(this);
     m_updateModal->setGeometry(rect());
 
+    m_leasedCloseModal = new GhosttyUnionHandoff::LeasedCloseModal(this);
+    m_leasedCloseModal->setGeometry(rect());
+
     wireShortcuts();
 }
 
@@ -3138,7 +3166,9 @@ void MainWindow::restoreSessionWindowState(const GhosttyUnionSession::SessionWin
             if (!tabState.isValid()) {
                 continue;
             }
-            auto *pane = new TerminalTabPane(tabState, m_themeId, m_tabs, m_config, m_workspaceRegistry.data());
+            auto *pane = new TerminalTabPane(tabState, m_themeId, m_tabs, m_config,
+                                             m_workspaceRegistry.data(), {}, {}, nullptr,
+                                             m_handoffController.data());
             wirePaneSignals(pane);
             const int idx = m_tabs->addTab(pane, pane->title());
             m_tabs->setTabToolTip(idx, pane->title());
@@ -3157,6 +3187,7 @@ void MainWindow::restoreSessionWindowState(const GhosttyUnionSession::SessionWin
         active->focusActive();
     }
     updateWindowTitle();
+    scheduleWorkspaceLayoutSync();
 }
 
 GhosttyUnionSession::SessionWindowState MainWindow::captureSessionState() const {
@@ -3286,7 +3317,9 @@ bool MainWindow::isAnyModalVisible() const {
     return isTabCloseModalVisible() || isTabRenameModalVisible() ||
            isSessionSaveModalVisible() || isUpdateModalVisible() ||
            (m_workspaceSetupModal != nullptr && m_workspaceSetupModal->isVisible()) ||
-           (m_savedCommandsModal != nullptr && m_savedCommandsModal->isVisible());
+           (m_savedCommandsModal != nullptr && m_savedCommandsModal->isVisible()) ||
+           (m_mobilePairModal != nullptr && m_mobilePairModal->isVisible()) ||
+           (m_leasedCloseModal != nullptr && m_leasedCloseModal->isVisible());
 }
 
 void MainWindow::recordTabVisit(TerminalTabPane *pane) {
@@ -3310,6 +3343,10 @@ void MainWindow::wirePaneSignals(TerminalTabPane *pane) {
         if (pane == currentPane()) {
             updateWindowTitle();
         }
+        scheduleWorkspaceLayoutSync();
+    });
+    connect(pane, &TerminalTabPane::paneLayoutChanged, this, [this]() {
+        scheduleWorkspaceLayoutSync();
     });
     connect(pane, &TerminalTabPane::emptied, this, [this](const TerminalTabPane *emptyPane) {
         if (const int tabIdx = m_tabs->indexOf(emptyPane); tabIdx >= 0) {
@@ -3337,6 +3374,11 @@ void MainWindow::wirePaneSignals(TerminalTabPane *pane) {
             m_configBanner->showInfoNotice(reason);
         }
     });
+    connect(pane, &TerminalTabPane::pairMobileRequested, this, &MainWindow::openMobilePairDialog);
+    connect(pane, &TerminalTabPane::leasedCloseRequested, this,
+            [this](TerminalTabPane *targetPane, TerminalWidget *term) {
+                presentLeasedClosePrompt(targetPane, term);
+            });
 }
 
 void MainWindow::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool persist) {
@@ -3380,6 +3422,9 @@ void MainWindow::applyConfig(const std::shared_ptr<const GhosttyUnionConfig::App
         }
     }
     refreshDefaultProfileUi();
+    if (m_handoffController) {
+        m_handoffController->applyConfig(m_config);
+    }
     showConfigDiagnostics(diagnostics);
     syncHelpGuide();
 }
@@ -3828,7 +3873,8 @@ void MainWindow::addNewTab(const QString &cwd,
     const QString dir = GhosttyUnionShell::resolveInitialCwd(
         targetProfile, cwd, inheritedCwd, inheritedKind);
 
-    auto *pane = new TerminalTabPane(dir, m_tabs, targetProfile, m_config, m_workspaceRegistry.data());
+    auto *pane = new TerminalTabPane(dir, m_tabs, targetProfile, m_config,
+                                     m_workspaceRegistry.data(), m_handoffController.data());
     pane->setTerminalTheme(m_themeId);
     wirePaneSignals(pane);
     const int idx = m_tabs->addTab(pane, pane->title());
@@ -3838,13 +3884,15 @@ void MainWindow::addNewTab(const QString &cwd,
     recordTabVisit(pane);
     pane->focusActive();
     updateWindowTitle();
+    scheduleWorkspaceLayoutSync();
 }
 
 void MainWindow::adoptTerminalInNewTab(TerminalWidget *term) {
     if (!term) {
         return;
     }
-    auto *pane = new TerminalTabPane(term, m_tabs, m_config, m_workspaceRegistry.data());
+    auto *pane = new TerminalTabPane(term, m_tabs, m_config,
+                                     m_workspaceRegistry.data(), m_handoffController.data());
     pane->setTerminalTheme(m_themeId);
     wirePaneSignals(pane);
     const int idx = m_tabs->addTab(pane, pane->title());
@@ -3854,6 +3902,7 @@ void MainWindow::adoptTerminalInNewTab(TerminalWidget *term) {
     recordTabVisit(pane);
     pane->focusActive();
     updateWindowTitle();
+    scheduleWorkspaceLayoutSync();
 }
 
 void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
@@ -4013,6 +4062,19 @@ void MainWindow::showTabContextMenu(int index, const QPoint &globalPos) {
     GhosttyUnionMenus::addHelpSubmenu(menu, sharedCbs);
 
     menu->addSeparator();
+    if (TerminalWidget *active = targetPane->activeTerminal()) {
+        if (active->isMobileLeased()) {
+            QAction *pullAct = menu->addAction(QStringLiteral("Pull Back from Mobile"));
+            connect(pullAct, &QAction::triggered, active, &TerminalWidget::requestPullBack);
+        } else {
+            QAction *sendAct = menu->addAction(QStringLiteral("Send to Mobile\u2026"));
+            connect(sendAct, &QAction::triggered, active, &TerminalWidget::requestSendToMobile);
+        }
+    }
+    QAction *pairAct = menu->addAction(QStringLiteral("Pair Mobile\u2026"));
+    connect(pairAct, &QAction::triggered, this, &MainWindow::openMobilePairDialog);
+
+    menu->addSeparator();
 
     QAction *closeAct = menu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::CloseTab, redCol),
@@ -4073,12 +4135,19 @@ void MainWindow::requestCloseTabAt(int index) {
     if (isAnyModalVisible() || index < 0 || index >= m_tabs->count()) {
         return;
     }
+    auto *targetPane = qobject_cast<TerminalTabPane *>(m_tabs->widget(index));
+    if (!targetPane) {
+        return;
+    }
+    if (targetPane->hasMobileLeasedTerminal()) {
+        presentLeasedClosePrompt(targetPane, nullptr);
+        return;
+    }
     if (m_config && !m_config->window.confirmTabClose) {
         closeTabAt(index);
         return;
     }
-    auto *targetPane = qobject_cast<TerminalTabPane *>(m_tabs->widget(index));
-    if (!targetPane || !m_closeModal) {
+    if (!m_closeModal) {
         return;
     }
 
@@ -4345,6 +4414,7 @@ void MainWindow::closeTabAt(int index) {
         }
     }
     updateWindowTitle();
+    scheduleWorkspaceLayoutSync();
 }
 
 void MainWindow::updateWindowTitle() {
@@ -4584,6 +4654,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         event->ignore();
         return;
     }
+    detachAllDaemonPanes();
     teardownHelpHost();
     QMainWindow::closeEvent(event);
 }
@@ -4621,6 +4692,12 @@ void MainWindow::resizeEvent(QResizeEvent *event) {
     }
     if (m_savedCommandsModal) {
         m_savedCommandsModal->setGeometry(rect());
+    }
+    if (m_mobilePairModal) {
+        m_mobilePairModal->setGeometry(rect());
+    }
+    if (m_leasedCloseModal) {
+        m_leasedCloseModal->setGeometry(rect());
     }
     if (m_helpDocked && m_helpDockContainer && m_helpDockContainer->isVisible()) {
         applyClampedHelpDockWidth();
@@ -4697,6 +4774,22 @@ void MainWindow::showWorkspaceSetupMenu() {
         QStringLiteral("Manage Common Commands…"));
     manageCmdsAct->setObjectName(QStringLiteral("workspaceManageCommandsAction"));
     connect(manageCmdsAct, &QAction::triggered, this, &MainWindow::openSavedCommandsDialog);
+
+    menu->addSeparator();
+    QAction *pairMobileAct = menu->addAction(QStringLiteral("Pair Mobile…"));
+    pairMobileAct->setObjectName(QStringLiteral("mobilePairAction"));
+    connect(pairMobileAct, &QAction::triggered, this, &MainWindow::openMobilePairDialog);
+    const bool handoffActive =
+        m_handoffController && m_handoffController->isHandoffActive();
+    if (hasAnyMobileLeasedPane() || handoffActive) {
+        QAction *pullAct = menu->addAction(QStringLiteral("Pull Back All from Mobile"));
+        pullAct->setObjectName(QStringLiteral("mobilePullBackAction"));
+        connect(pullAct, &QAction::triggered, this, &MainWindow::pullBackAllFromMobile);
+    } else {
+        QAction *sendAct = menu->addAction(QStringLiteral("Send Workspace to Mobile"));
+        sendAct->setObjectName(QStringLiteral("mobileSendAction"));
+        connect(sendAct, &QAction::triggered, this, &MainWindow::sendWorkspaceToMobile);
+    }
 
     const QPoint pos = m_setupButton->mapToGlobal(QPoint(0, m_setupButton->height() + 2));
     GhosttyUnionTheme::popupSolarForgeMenuAnimated(menu, pos);
@@ -4786,7 +4879,8 @@ bool MainWindow::appendWorkspacePresetTabs(const GhosttyUnionWorkspace::Workspac
                                              m_workspaceRegistry.data(),
                                              preset.id,
                                              leafLabels,
-                                             &fallbacks);
+                                             &fallbacks,
+                                             m_handoffController.data());
             wirePaneSignals(pane);
             const int idx = m_tabs->addTab(pane, pane->title());
             m_tabs->setTabToolTip(idx, Qt::convertFromPlainText(pane->title()));
@@ -4805,6 +4899,7 @@ bool MainWindow::appendWorkspacePresetTabs(const GhosttyUnionWorkspace::Workspac
         }
     }
     updateWindowTitle();
+    scheduleWorkspaceLayoutSync();
 
     if (!fallbacks.isEmpty()) {
         QTextStream(stderr) << "ghostty-union: seam_type=BOUNDARY_FAULT"
@@ -4839,11 +4934,74 @@ bool MainWindow::launchWorkspacePreset(const QString &presetId, bool openInNewWi
                                    m_cliOverrides,
                                    m_diagnostics,
                                    m_configWatcher.data(),
-                                   m_workspaceRegistry.data());
+                                   m_workspaceRegistry.data(),
+                                   m_handoffController.data());
         win->setAttribute(Qt::WA_DeleteOnClose);
         win->show();
         return true;
     }
 
     return appendWorkspacePresetTabs(*preset);
+}
+
+GhosttyUnionHandoff::MobileHandoffController *MainWindow::handoffController() const {
+    return m_handoffController.data();
+}
+
+void MainWindow::openMobilePairDialog() {
+    if (isAnyModalVisible()) {
+        return;
+    }
+    if (!m_mobilePairModal) {
+        m_mobilePairModal = new GhosttyUnionHandoff::MobilePairDialog(m_handoffController.data(), this);
+        connect(m_mobilePairModal, &GhosttyUnionHandoff::MobilePairDialog::closed, this, [this]() {
+            if (!isAnyModalVisible()) {
+                if (auto *p = currentPane()) p->focusActive();
+            }
+        });
+    }
+    m_mobilePairModal->setGeometry(rect());
+    m_mobilePairModal->open();
+}
+
+void MainWindow::presentLeasedClosePrompt(TerminalTabPane *targetPane, TerminalWidget *singleTerm) {
+    if (!targetPane || !m_leasedCloseModal) {
+        return;
+    }
+    const QPointer<TerminalTabPane> paneGuard(targetPane);
+    const QPointer<TerminalWidget> termGuard(singleTerm);
+    const QString title = termGuard ? termGuard->title() : targetPane->title();
+    m_leasedCloseModal->setGeometry(rect());
+    m_leasedCloseModal->present(
+        title,
+        [this, paneGuard, termGuard]() {
+            if (!paneGuard) return;
+            if (termGuard) {
+                paneGuard->detachActiveDaemonTerminal();
+            } else {
+                paneGuard->detachAllDaemonTerminals();
+                if (const int idx = m_tabs->indexOf(paneGuard.data()); idx >= 0) closeTabAt(idx);
+            }
+        },
+        [this, paneGuard, termGuard]() {
+            if (!paneGuard) return;
+            if (termGuard) {
+                paneGuard->terminateActiveDaemonTerminal();
+            } else {
+                paneGuard->terminateAllLeasedTerminals();
+                if (const int idx = m_tabs->indexOf(paneGuard.data()); idx >= 0) closeTabAt(idx);
+            }
+        },
+        [this]() {
+            if (auto *active = currentPane()) active->focusActive();
+        });
+}
+
+void MainWindow::detachAllDaemonPanes() {
+    if (!m_tabs) return;
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto *pane = qobject_cast<TerminalTabPane *>(m_tabs->widget(i))) {
+            pane->detachAllDaemonTerminals();
+        }
+    }
 }

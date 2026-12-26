@@ -1,0 +1,147 @@
+package com.ghosttyunion.android.storage
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.view.Window
+import android.view.WindowManager
+
+/**
+ * Minimal persistence interface for non-sensitive mobile UI settings.
+ */
+interface BooleanPrefStore {
+    fun getBoolean(key: String, defaultValue: Boolean): Boolean
+    fun putBoolean(key: String, value: Boolean)
+}
+
+interface UiPrefStore : BooleanPrefStore {
+    fun getInt(key: String, defaultValue: Int): Int
+    fun putInt(key: String, value: Int)
+    fun getFloat(key: String, defaultValue: Float): Float
+    fun putFloat(key: String, value: Float)
+}
+
+class SharedPreferencesBooleanStore(
+    private val prefs: SharedPreferences
+) : UiPrefStore {
+    override fun getBoolean(key: String, defaultValue: Boolean): Boolean =
+        prefs.getBoolean(key, defaultValue)
+
+    override fun putBoolean(key: String, value: Boolean) {
+        prefs.edit().putBoolean(key, value).apply()
+    }
+
+    override fun getInt(key: String, defaultValue: Int): Int =
+        prefs.getInt(key, defaultValue)
+
+    override fun putInt(key: String, value: Int) {
+        prefs.edit().putInt(key, value).apply()
+    }
+
+    override fun getFloat(key: String, defaultValue: Float): Float =
+        prefs.getFloat(key, defaultValue)
+
+    override fun putFloat(key: String, value: Float) {
+        prefs.edit().putFloat(key, value).apply()
+    }
+}
+
+data class TerminalDisplaySettings(
+    val fitWidth: Boolean = MobileUiPreferences.DEFAULT_FIT_WIDTH,
+    val minColumns: Int = MobileUiPreferences.DEFAULT_MIN_COLUMNS,
+    val fontSizeDp: Float = MobileUiPreferences.DEFAULT_FONT_SIZE_DP
+)
+
+/**
+ * Dedicated non-sensitive SharedPreferences wrapper for mobile UI toggles and display layout.
+ * Never stores pairing secrets, Noise keys, relay tokens, or paired host profiles.
+ */
+class MobileUiPreferences(
+    private val store: UiPrefStore
+) {
+    constructor(context: Context) : this(
+        SharedPreferencesBooleanStore(
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        )
+    )
+
+    constructor(prefs: SharedPreferences) : this(SharedPreferencesBooleanStore(prefs))
+
+    fun allowScreenshots(): Boolean =
+        store.getBoolean(KEY_ALLOW_SCREENSHOTS, DEFAULT_ALLOW_SCREENSHOTS)
+
+    fun setAllowScreenshots(allow: Boolean) {
+        store.putBoolean(KEY_ALLOW_SCREENSHOTS, allow)
+    }
+
+    fun fitWidth(): Boolean =
+        store.getBoolean(KEY_FIT_WIDTH, DEFAULT_FIT_WIDTH)
+
+    fun setFitWidth(fitWidth: Boolean) {
+        store.putBoolean(KEY_FIT_WIDTH, fitWidth)
+    }
+
+    fun minColumns(): Int =
+        sanitizeMinColumns(store.getInt(KEY_MIN_COLUMNS, DEFAULT_MIN_COLUMNS))
+
+    fun setMinColumns(cols: Int) {
+        store.putInt(KEY_MIN_COLUMNS, sanitizeMinColumns(cols))
+    }
+
+    fun fontSizeDp(): Float =
+        clampFontSizeDp(store.getFloat(KEY_FONT_SIZE_DP, DEFAULT_FONT_SIZE_DP))
+
+    fun setFontSizeDp(sizeDp: Float) {
+        store.putFloat(KEY_FONT_SIZE_DP, clampFontSizeDp(sizeDp))
+    }
+
+    fun displaySettings(): TerminalDisplaySettings = TerminalDisplaySettings(
+        fitWidth = fitWidth(),
+        minColumns = minColumns(),
+        fontSizeDp = fontSizeDp()
+    )
+
+    companion object {
+        const val PREFS_NAME = "ghostty_union_ui_prefs"
+        const val KEY_ALLOW_SCREENSHOTS = "allow_screenshots"
+        const val DEFAULT_ALLOW_SCREENSHOTS = false
+
+        const val KEY_FIT_WIDTH = "terminal_fit_width"
+        const val DEFAULT_FIT_WIDTH = true
+
+        const val KEY_MIN_COLUMNS = "terminal_min_columns"
+        const val DEFAULT_MIN_COLUMNS = 80
+        val MIN_COLUMN_OPTIONS: List<Int> = listOf(0, 80, 100, 120)
+
+        const val KEY_FONT_SIZE_DP = "terminal_font_size_dp"
+        const val DEFAULT_FONT_SIZE_DP = 11f
+        const val MIN_FONT_SIZE_DP = 6f
+        const val MAX_FONT_SIZE_DP = 20f
+
+        fun sanitizeMinColumns(cols: Int): Int =
+            if (cols in MIN_COLUMN_OPTIONS) cols else DEFAULT_MIN_COLUMNS
+
+        fun clampFontSizeDp(sizeDp: Float): Float =
+            if (!sizeDp.isFinite()) DEFAULT_FONT_SIZE_DP
+            else sizeDp.coerceIn(MIN_FONT_SIZE_DP, MAX_FONT_SIZE_DP)
+
+        fun applyScreenshotPolicy(
+            allowScreenshots: Boolean,
+            addFlag: (Int) -> Unit,
+            clearFlag: (Int) -> Unit
+        ) {
+            if (allowScreenshots) {
+                clearFlag(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                addFlag(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+
+        fun applyScreenshotPolicy(window: Window, allowScreenshots: Boolean) {
+            applyScreenshotPolicy(
+                allowScreenshots = allowScreenshots,
+                addFlag = { flag -> window.addFlags(flag) },
+                clearFlag = { flag -> window.clearFlags(flag) }
+            )
+        }
+    }
+}

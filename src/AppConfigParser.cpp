@@ -1,4 +1,6 @@
 #include "AppConfig.h"
+#include "AppConfigMobileParser.h"
+#include "AppConfigMobileToml.h"
 
 #include <QSet>
 #include <QTextStream>
@@ -311,7 +313,7 @@ bool parseTomlConfigBytes(const QByteArray &rawBytes,
 
     const ParseCtx ctx{sourcePath, ioDiagnostics};
     warnUnknown(ctx, root, {}, {"config", "keybinds", "font", "theme", "colors", "terminal",
-                                "links", "window", "session", "telemetry", "shells", "updates"});
+                                "links", "window", "session", "mobile", "telemetry", "shells", "updates"});
 
     auto sec = [&](const char *name) -> const toml::table * {
         const toml::node *n = root.get(name);
@@ -363,11 +365,8 @@ bool parseTomlConfigBytes(const QByteArray &rawBytes,
         readBool(ctx, *t, "confirm_tab_close", ioConfig.window.confirmTabClose, "window");
         readBool(ctx, *t, "confirm_window_close_session", ioConfig.window.confirmWindowCloseSession, "window");
     }
-    if (const auto *t = sec("session")) {
-        warnUnknown(ctx, *t, QStringLiteral("session"), {"auto_restore", "pane_history_retention_hours"});
-        readBool(ctx, *t, "auto_restore", ioConfig.session.autoRestore, "session");
-        readInt(ctx, *t, "pane_history_retention_hours", ioConfig.session.paneHistoryRetentionHours, 1, 8760, "session");
-    }
+    if (const auto *t = sec("session")) parseSessionSection(*t, sourcePath, ioConfig.session, ioDiagnostics);
+    if (const auto *t = sec("mobile")) parseMobileSection(*t, sourcePath, ioConfig.mobile, ioDiagnostics);
     if (const auto *t = sec("telemetry")) {
         warnUnknown(ctx, *t, QStringLiteral("telemetry"),
                     {"visible", "public_ip", "public_ip_interval_sec", "vpn_interface"});

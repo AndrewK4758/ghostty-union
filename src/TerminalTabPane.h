@@ -16,6 +16,9 @@
 class QResizeEvent;
 class TerminalWidget;
 
+namespace GhosttyUnionHandoff {
+class MobileHandoffController;
+}
 namespace GhosttyUnionWorkspace {
 class WorkspaceRegistry;
 }
@@ -50,12 +53,14 @@ public:
         QWidget *parent = nullptr,
         const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile = std::nullopt,
         const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr,
-        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr);
+        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr,
+        GhosttyUnionHandoff::MobileHandoffController *handoffController = nullptr);
     explicit TerminalTabPane(
         TerminalWidget *adoptedTerminal,
         QWidget *parent = nullptr,
         const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config = nullptr,
-        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr);
+        GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr,
+        GhosttyUnionHandoff::MobileHandoffController *handoffController = nullptr);
     explicit TerminalTabPane(
         const GhosttyUnionSession::SessionTabState &sessionState,
         GhosttyUnionTheme::TerminalThemeId themeId,
@@ -64,7 +69,8 @@ public:
         GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry = nullptr,
         const QString &presetId = {},
         const QList<QString> &leafLabels = {},
-        QStringList *fallbackDiagnosticsOut = nullptr);
+        QStringList *fallbackDiagnosticsOut = nullptr,
+        GhosttyUnionHandoff::MobileHandoffController *handoffController = nullptr);
     ~TerminalTabPane() override = default;
 
     void applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config);
@@ -81,7 +87,15 @@ public:
     [[nodiscard]] int terminalCount() const;
     [[nodiscard]] QSet<QString> livePaneIds() const;
     void setPreserveHistoryOnDestroy(bool preserve);
+    void setHandoffController(GhosttyUnionHandoff::MobileHandoffController *controller);
+    [[nodiscard]] bool hasMobileLeasedTerminal() const;
+    [[nodiscard]] bool hasDaemonBackedTerminal() const;
+    void detachAllDaemonTerminals();
+    void terminateAllLeasedTerminals();
+    void detachActiveDaemonTerminal();
+    void terminateActiveDaemonTerminal();
     [[nodiscard]] QString title() const;
+    [[nodiscard]] QString tabId() const { return m_tabId; }
     [[nodiscard]] QString customTitle() const { return m_customTitle; }
     [[nodiscard]] bool hasCustomTitle() const { return !m_customTitle.isEmpty(); }
     void setCustomTitle(const QString &name);
@@ -109,6 +123,7 @@ public:
 
 Q_SIGNALS:
     void titleChanged(const QString &title);
+    void paneLayoutChanged();
     void emptied(TerminalTabPane *self);
     void detachToNewTabRequested(TerminalWidget *term);
     void renameTabRequested(TerminalTabPane *self);
@@ -121,6 +136,9 @@ Q_SIGNALS:
     void dockHelpGuideRequested();
     void manageSavedCommandsRequested();
     void commandInsertionBlocked(const QString &reason);
+    void pairMobileRequested();
+    void sendToMobileRequested(TerminalWidget *term);
+    void leasedCloseRequested(TerminalTabPane *self, TerminalWidget *term);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -172,9 +190,11 @@ private:
     bool m_suppressFocusTracking = false;
     bool m_zoomed = false;
     QList<PreZoomSplitterEntry> m_preZoomRatios;
+    QString m_tabId;
     QString m_customTitle;
     GhosttyUnionTheme::TerminalThemeId m_themeId = GhosttyUnionTheme::TerminalThemeId::SolarForge;
     std::shared_ptr<const GhosttyUnionConfig::AppConfig> m_config;
     QPointer<GhosttyUnionWorkspace::WorkspaceRegistry> m_workspaceRegistry;
+    QPointer<GhosttyUnionHandoff::MobileHandoffController> m_handoffController;
     DropOverlayWidget *m_dropOverlay = nullptr;
 };
