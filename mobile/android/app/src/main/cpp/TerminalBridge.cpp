@@ -30,6 +30,8 @@ bool pasteMimeReader(void *userdata, GhosttyString, GhosttyWriter writer) {
 TerminalBridge::TerminalBridge() = default;
 
 TerminalBridge::~TerminalBridge() {
+    if (mouse_event_) ghostty_mouse_event_free(mouse_event_);
+    if (mouse_encoder_) ghostty_mouse_encoder_free(mouse_encoder_);
     if (cells_iter_) ghostty_render_state_row_cells_free(cells_iter_);
     if (row_iter_) ghostty_render_state_row_iterator_free(row_iter_);
     if (render_state_) ghostty_render_state_free(render_state_);
@@ -93,6 +95,19 @@ proto::Result<void> TerminalBridge::initialize(uint16_t cols, uint16_t rows) {
         ghostty_render_state_row_cells_new(nullptr, &cells_iter_) != GHOSTTY_SUCCESS) {
         return {proto::ErrorCode::InternalError, "cells_iter_new_failed"};
     }
+    if (!mouse_encoder_) {
+        if (ghostty_mouse_encoder_new(nullptr, &mouse_encoder_) != GHOSTTY_SUCCESS) {
+            return {proto::ErrorCode::InternalError, "mouse_encoder_new_failed"};
+        }
+        constexpr bool track_last_cell = true;
+        (void)ghostty_mouse_encoder_set(mouse_encoder_,
+                                        GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
+                                        &track_last_cell);
+    }
+    if (!mouse_event_ &&
+        ghostty_mouse_event_new(nullptr, &mouse_event_) != GHOSTTY_SUCCESS) {
+        return {proto::ErrorCode::InternalError, "mouse_event_new_failed"};
+    }
 
     terminal_ = std::move(term.value());
     cols_ = cols;
@@ -128,6 +143,9 @@ proto::Result<void> TerminalBridge::applyBinarySnapshot(
         return cfg.error();
     }
     terminal_ = std::move(decoded.value().terminal);
+    if (mouse_encoder_) {
+        (void)ghostty_mouse_encoder_reset(mouse_encoder_);
+    }
 
     uint16_t next_cols = cols_;
     uint16_t next_rows = rows_;
@@ -159,6 +177,9 @@ proto::Result<void> TerminalBridge::applyFormatterSnapshot(
         ghostty_terminal_vt_write(fresh.value().get(), vt_bytes.data(), vt_bytes.size());
     }
     terminal_ = std::move(fresh.value());
+    if (mouse_encoder_) {
+        (void)ghostty_mouse_encoder_reset(mouse_encoder_);
+    }
     cols_ = c;
     rows_ = r;
     return {};

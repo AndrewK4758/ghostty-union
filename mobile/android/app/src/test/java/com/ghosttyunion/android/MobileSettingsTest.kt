@@ -118,4 +118,46 @@ class MobileSettingsTest {
         assertTrue(added.isEmpty())
         assertEquals(listOf(WindowManager.LayoutParams.FLAG_SECURE), cleared)
     }
+
+    @Test
+    fun displaySettingsDefaultToPortraitFitWidth80ColsAnd11DpAndPersist() {
+        val rawPrefs = InMemorySharedPreferences()
+        val uiPrefs = MobileUiPreferences(rawPrefs)
+
+        assertTrue(uiPrefs.fitWidth())
+        assertEquals(80, uiPrefs.minColumns())
+        assertEquals(11f, uiPrefs.fontSizeDp(), 0.001f)
+        assertFalse(uiPrefs.allowScreenshots())
+
+        uiPrefs.setFitWidth(false)
+        uiPrefs.setMinColumns(100)
+        uiPrefs.setFontSizeDp(14.5f)
+
+        val restarted = MobileUiPreferences(rawPrefs)
+        val settings = restarted.displaySettings()
+        assertFalse(settings.fitWidth)
+        assertEquals(100, settings.minColumns)
+        assertEquals(14.5f, settings.fontSizeDp, 0.001f)
+        assertFalse(restarted.allowScreenshots())
+    }
+
+    @Test
+    fun displaySettingsSanitizeInvalidMinColumnsAndClampFontSizeDp() {
+        val rawPrefs = InMemorySharedPreferences()
+        val uiPrefs = MobileUiPreferences(rawPrefs)
+
+        uiPrefs.setMinColumns(42)
+        assertEquals(80, uiPrefs.minColumns())
+        uiPrefs.setMinColumns(0)
+        assertEquals(0, uiPrefs.minColumns())
+        uiPrefs.setMinColumns(120)
+        assertEquals(120, uiPrefs.minColumns())
+
+        uiPrefs.setFontSizeDp(2f)
+        assertEquals(6f, uiPrefs.fontSizeDp(), 0.001f)
+        uiPrefs.setFontSizeDp(40f)
+        assertEquals(20f, uiPrefs.fontSizeDp(), 0.001f)
+        uiPrefs.setFontSizeDp(Float.NaN)
+        assertEquals(11f, uiPrefs.fontSizeDp(), 0.001f)
+    }
 }

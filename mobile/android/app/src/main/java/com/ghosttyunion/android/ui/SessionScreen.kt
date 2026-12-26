@@ -28,7 +28,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,12 +52,15 @@ import com.ghosttyunion.android.model.TabGroup
 import com.ghosttyunion.android.model.activeTopBarLabel
 import com.ghosttyunion.android.model.groupPanesByTab
 import com.ghosttyunion.android.network.SessionUiSnapshot
+import com.ghosttyunion.android.storage.TerminalDisplaySettings
 
 @Composable
 fun SessionScreen(
     snapshot: SessionUiSnapshot,
     ctrlState: StickyCtrlState,
     composerDraft: String?,
+    displaySettings: TerminalDisplaySettings = TerminalDisplaySettings(),
+    zoomFactor: Float = 1f,
     onComposerDraftConsumed: () -> Unit,
     onSelectPane: (String) -> Unit,
     onTapCtrl: () -> Unit,
@@ -67,13 +69,17 @@ fun SessionScreen(
     onSubmitComposer: (String) -> Unit,
     onPasteClipboard: () -> Unit,
     onTakeControl: () -> Unit,
+    onZoomFactorChange: (Float) -> Unit = {},
+    onFontSizeDpChange: (Float) -> Unit = {},
     onScrollDelta: (Int) -> Unit,
+    onSendMouseEvent: (action: Int, button: Int, col: Int, row: Int, mods: Int) -> Unit = { _, _, _, _, _ -> },
+    onSendRawInput: (ByteArray) -> Unit = {},
     onScrollToBottom: () -> Unit = {},
+    onViewportDimensionsMeasured: (Int, Int) -> Unit = { _, _ -> },
     onDebouncedResize: (Int, Int) -> Unit,
     onOpenSettings: () -> Unit = {},
     onDisconnect: () -> Unit
 ) {
-    var fontSizeSp by remember { mutableFloatStateOf(14f) }
     var showComposer by remember { mutableStateOf(false) }
     var composerText by remember { mutableStateOf("") }
     var directInputValue by remember { mutableStateOf(DirectInputProcessor.initialValue()) }
@@ -81,6 +87,10 @@ fun SessionScreen(
     var sheetFocusedTabId by remember { mutableStateOf<String?>(null) }
     val inputFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val focusAndShowKeyboard: () -> Unit = {
+        runCatching { inputFocusRequester.requestFocus() }
+            .onSuccess { keyboardController?.show() }
+    }
 
     LaunchedEffect(composerDraft) {
         if (composerDraft != null) {
@@ -125,16 +135,18 @@ fun SessionScreen(
         ) {
             TerminalCanvas(
                 frame = snapshot.renderFrame,
-                fontSizeSp = fontSizeSp,
+                displaySettings = displaySettings,
+                zoomFactor = zoomFactor,
                 isConnected = snapshot.status == ConnectionStatus.CONNECTED,
                 activePaneId = snapshot.activePaneId,
-                onFontSizeChange = { fontSizeSp = it },
+                onZoomFactorChange = onZoomFactorChange,
+                onFontSizeDpChange = onFontSizeDpChange,
                 onScrollDelta = onScrollDelta,
+                onSendMouseEvent = onSendMouseEvent,
+                onSendRawInput = onSendRawInput,
+                onViewportDimensionsMeasured = onViewportDimensionsMeasured,
                 onDebouncedGridResize = onDebouncedResize,
-                onTapCanvas = {
-                    runCatching { inputFocusRequester.requestFocus() }
-                        .onSuccess { keyboardController?.show() }
-                },
+                onTapCanvas = focusAndShowKeyboard,
                 onScrollToBottom = onScrollToBottom
             )
             if (snapshot.status == ConnectionStatus.CONNECTED && snapshot.panes.isEmpty()) {
@@ -190,7 +202,8 @@ fun SessionScreen(
             onTapCtrl = onTapCtrl,
             onAccessoryKey = onAccessoryKey,
             onPasteClipboard = onPasteClipboard,
-            onToggleComposer = { showComposer = !showComposer }
+            onToggleComposer = { showComposer = !showComposer },
+            onToggleKeyboard = focusAndShowKeyboard
         )
     }
 

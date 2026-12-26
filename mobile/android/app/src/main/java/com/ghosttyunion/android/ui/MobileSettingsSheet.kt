@@ -1,7 +1,10 @@
 package com.ghosttyunion.android.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,13 +13,20 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -25,15 +35,31 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ghosttyunion.android.storage.MobileUiPreferences
+import com.ghosttyunion.android.storage.TerminalDisplaySettings
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MobileSettingsSheet(
     allowScreenshots: Boolean,
     onAllowScreenshotsChange: (Boolean) -> Unit,
+    displaySettings: TerminalDisplaySettings = TerminalDisplaySettings(),
+    zoomFactor: Float = 1f,
+    onFitWidthChange: (Boolean) -> Unit = {},
+    onMinColumnsChange: (Int) -> Unit = {},
+    onFontSizeDpChange: (Float) -> Unit = {},
+    onResetZoom: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val switchColors = SwitchDefaults.colors(
+        checkedThumbColor = Color(0xFF111318),
+        checkedTrackColor = SolarAccent,
+        uncheckedThumbColor = Color(0xFF9AA4B2),
+        uncheckedTrackColor = Color(0xFF2B3242)
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -45,6 +71,7 @@ fun MobileSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(bottom = 20.dp)
         ) {
@@ -86,11 +113,139 @@ fun MobileSettingsSheet(
                 Switch(
                     checked = allowScreenshots,
                     onCheckedChange = onAllowScreenshotsChange,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color(0xFF111318),
-                        checkedTrackColor = SolarAccent,
-                        uncheckedThumbColor = Color(0xFF9AA4B2),
-                        uncheckedTrackColor = Color(0xFF2B3242)
+                    colors = switchColors
+                )
+            }
+
+            HorizontalDivider(color = Color(0xFF2A3140))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onFitWidthChange(!displaySettings.fitWidth) }
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Fit width to screen",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Automatically scale text so minimum columns fit cleanly across " +
+                            "portrait screens without wrapping prompts.",
+                        color = Color(0xFF9AA4B2),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = displaySettings.fitWidth,
+                    onCheckedChange = onFitWidthChange,
+                    colors = switchColors
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "Minimum columns",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for (option in MobileUiPreferences.MIN_COLUMN_OPTIONS) {
+                        val selected = displaySettings.minColumns == option
+                        val label = if (option == 0) "Auto" else option.toString()
+                        Surface(
+                            color = if (selected) Color(0xFF3A2D1E) else Color(0xFF242B3A),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) SolarAccent else Color(0xFF343E52)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onMinColumnsChange(option) }
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) SolarAccent else Color(0xFFE6E9EF),
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier
+                                    .padding(vertical = 9.dp)
+                                    .fillMaxWidth(),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                val roundedTenth = (displaySettings.fontSizeDp * 10f).roundToInt() / 10f
+                val formattedDp = if (roundedTenth % 1f == 0f) {
+                    "${roundedTenth.roundToInt()} dp"
+                } else {
+                    String.format(java.util.Locale.US, "%.1f dp", roundedTenth)
+                }
+                val isZoomed = abs(zoomFactor - 1f) >= 0.01f
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Font size: $formattedDp",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onResetZoom,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            text = if (isZoomed) {
+                                "Reset zoom (${(zoomFactor * 100f).roundToInt()}%)"
+                            } else {
+                                "Reset zoom"
+                            },
+                            color = if (isZoomed) SolarAccent else Color(0xFF9AA4B2),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                Slider(
+                    value = displaySettings.fontSizeDp,
+                    onValueChange = { raw ->
+                        val snapped = (raw * 2f).roundToInt() / 2f
+                        onFontSizeDpChange(MobileUiPreferences.clampFontSizeDp(snapped))
+                    },
+                    valueRange = MobileUiPreferences.MIN_FONT_SIZE_DP..MobileUiPreferences.MAX_FONT_SIZE_DP,
+                    steps = 27,
+                    colors = SliderDefaults.colors(
+                        thumbColor = SolarAccent,
+                        activeTrackColor = SolarAccent,
+                        inactiveTrackColor = Color(0xFF2B3242)
                     )
                 )
             }

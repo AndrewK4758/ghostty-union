@@ -183,9 +183,21 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
 
     private fun handleWorkspaceState(slot: SessionSlot, ws: RemoteWireFrame.WorkspaceState) {
         sm.panes = ws.panes
-        if (sm.activePaneId == null || sm.panes.none { it.paneId == sm.activePaneId }) {
+        val prevActive = sm.activePaneId
+        if (prevActive == null || sm.panes.none { it.paneId == prevActive }) {
             val first = sm.panes.firstOrNull()?.paneId
             sm.activePaneId = first
+            if (prevActive != null) {
+                sm.terminalSink.applyFormatterSnapshot(
+                    ByteArray(0),
+                    sm.desiredCols.coerceAtLeast(8),
+                    sm.desiredRows.coerceAtLeast(3)
+                )
+                if (first != null) {
+                    sm.formatterRetriedPanes.remove(first)
+                    sm.lastSeenSeqByPane.remove(first)
+                }
+            }
             if (first != null && slot === sm.primary) {
                 sm.sendPaneAttach(slot, first, forceFormatter = false)
             }

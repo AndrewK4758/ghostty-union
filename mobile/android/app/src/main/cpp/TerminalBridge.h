@@ -39,6 +39,14 @@ public:
     proto::Result<std::vector<uint8_t>> encodePaste(std::string_view utf8_text,
                                                     bool allow_unsafe);
 
+    // Encodes a cell-space mouse event using live terminal mouse tracking state.
+    // Returns an empty vector when mouse tracking is disabled or no sequence is emitted.
+    proto::Result<std::vector<uint8_t>> encodeMouseEvent(uint8_t action,
+                                                         uint8_t button,
+                                                         uint16_t col,
+                                                         uint16_t row,
+                                                         uint16_t mods);
+
     proto::Result<void> resize(uint16_t cols, uint16_t rows);
     proto::Result<void> scrollViewportDelta(int32_t delta_lines);
     proto::Result<void> scrollToBottom();
@@ -68,6 +76,8 @@ private:
     GhosttyRenderState render_state_{nullptr};
     GhosttyRenderStateRowIterator row_iter_{nullptr};
     GhosttyRenderStateRowCells cells_iter_{nullptr};
+    GhosttyMouseEncoder mouse_encoder_{nullptr};
+    GhosttyMouseEvent mouse_event_{nullptr};
     uint16_t cols_{80};
     uint16_t rows_{24};
     bool allow_write_pty_{false};

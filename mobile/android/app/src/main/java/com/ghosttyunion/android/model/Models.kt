@@ -119,9 +119,22 @@ data class TerminalRenderFrame(
     val cursorY: Int,
     val cursorVisible: Boolean,
     val cursorStyle: Int,
-    val cells: List<RenderCell>
+    val cells: List<RenderCell>,
+    val modeFlags: Int = 0
 ) {
+    val isAlternateScreen: Boolean get() = (modeFlags and FLAG_ALT_SCREEN) != 0
+    val isMouseTracking: Boolean get() = (modeFlags and FLAG_MOUSE_TRACKING) != 0
+    val isAppCursorKeys: Boolean get() = (modeFlags and FLAG_APP_CURSOR_KEYS) != 0
+    val hasScrollback: Boolean get() = (modeFlags and FLAG_HAS_SCROLLBACK) != 0
+    val isViewportScrolledUp: Boolean get() = (modeFlags and FLAG_VIEWPORT_SCROLLED_UP) != 0
+
     companion object {
+        const val FLAG_ALT_SCREEN = 0x0001
+        const val FLAG_MOUSE_TRACKING = 0x0002
+        const val FLAG_APP_CURSOR_KEYS = 0x0004
+        const val FLAG_HAS_SCROLLBACK = 0x0008
+        const val FLAG_VIEWPORT_SCROLLED_UP = 0x0010
+
         val EMPTY = TerminalRenderFrame(
             cols = 80,
             rows = 24,
@@ -147,7 +160,7 @@ data class TerminalRenderFrame(
             val curY = bb.short.toInt() and 0xFFFF
             val curVis = (bb.get().toInt() and 0xFF) != 0
             val curStyle = bb.get().toInt() and 0xFF
-            bb.short // reserved
+            val modeFlags = bb.short.toInt() and 0xFFFF
             val count = bb.int
             if (count < 0 || count > 262_144) return EMPTY
 
@@ -181,7 +194,8 @@ data class TerminalRenderFrame(
                 cursorY = curY,
                 cursorVisible = curVis,
                 cursorStyle = curStyle,
-                cells = cells
+                cells = cells,
+                modeFlags = modeFlags
             )
         }
     }
