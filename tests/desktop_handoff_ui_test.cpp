@@ -333,6 +333,8 @@ private Q_SLOTS:
         cfg->window.confirmTabClose = false;
         cfg->window.confirmWindowCloseSession = false;
 
+        bool stopCalled = false;
+        bool detachOnly = false;
         MainWindow mw(m_iso.rootPath(), nullptr, std::nullopt, std::nullopt, cfg);
         mw.resize(900, 600);
         mw.show();
@@ -348,13 +350,13 @@ private Q_SLOTS:
         QVERIFY(pane != nullptr);
         TerminalWidget *leaf = pane->activeTerminal();
         QVERIFY(leaf != nullptr);
-        bool stopCalled = false;
-        bool detachOnly = false;
         auto *fake = new FakeDaemonBackend(leaf);
         fake->m_stopCalledOut = &stopCalled;
         fake->m_detachOnlyOut = &detachOnly;
 #ifndef Q_OS_WIN
-        QVERIFY(leaf->findChild<QSocketNotifier *>() != nullptr);
+        QTRY_VERIFY(leaf->findChild<QSocketNotifier *>() != nullptr);
+#else
+        QTRY_VERIFY(leaf->backend() && leaf->backend()->isActive());
 #endif
         leaf->attachDaemonBackend(fake);
 #ifndef Q_OS_WIN
