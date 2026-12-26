@@ -29,6 +29,7 @@
 #include <QtTest/QtTest>
 
 #ifndef Q_OS_WIN
+#include <QSocketNotifier>
 #include <sys/stat.h>
 #endif
 
@@ -51,6 +52,8 @@ public:
     void stop(bool detachOnly) override {
         m_lastStopDetachOnly = detachOnly;
         m_stopCalled = true;
+        if (m_stopCalledOut) *m_stopCalledOut = true;
+        if (m_detachOnlyOut) *m_detachOnlyOut = detachOnly;
         m_active = false;
     }
     bool isActive() const noexcept override { return m_active; }
@@ -103,7 +106,9 @@ public:
     int acquireCalls = 0;
     int formatterRetryCalls = 0;
     bool m_stopCalled = false;
-    bool m_lastStopDetachOnly = true;
+    bool m_lastStopDetachOnly = false;
+    bool *m_stopCalledOut = nullptr;
+    bool *m_detachOnlyOut = nullptr;
 };
 
 bool writeText(const QString &path, const QByteArray &bytes) {
@@ -328,6 +333,8 @@ private Q_SLOTS:
         cfg->window.confirmTabClose = false;
         cfg->window.confirmWindowCloseSession = false;
 
+        bool stopCalled = false;
+        bool detachOnly = false;
         MainWindow mw(m_iso.rootPath(), nullptr, std::nullopt, std::nullopt, cfg);
         mw.resize(900, 600);
         mw.show();
@@ -344,7 +351,17 @@ private Q_SLOTS:
         TerminalWidget *leaf = pane->activeTerminal();
         QVERIFY(leaf != nullptr);
         auto *fake = new FakeDaemonBackend(leaf);
+        fake->m_stopCalledOut = &stopCalled;
+        fake->m_detachOnlyOut = &detachOnly;
+#ifndef Q_OS_WIN
+        QTRY_VERIFY(leaf->findChild<QSocketNotifier *>() != nullptr);
+#else
+        QTRY_VERIFY(leaf->backend() && leaf->backend()->isActive());
+#endif
         leaf->attachDaemonBackend(fake);
+#ifndef Q_OS_WIN
+        QVERIFY(leaf->findChild<QSocketNotifier *>() == nullptr);
+#endif
         fake->setLeased(true, 48, 24, QStringLiteral("phone-a"));
 
         // Verify splitter leaf remains bare TerminalWidget*.
@@ -365,7 +382,9 @@ private Q_SLOTS:
         Q_EMIT tabs->tabCloseRequested(0);
         QVERIFY(mw.leasedCloseModal()->isVisible());
         mw.leasedCloseModal()->detachButton()->click();
-        QVERIFY(fake->m_lastStopDetachOnly);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(stopCalled);
+        QVERIFY(detachOnly);
     }
 
 private:

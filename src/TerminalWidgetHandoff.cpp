@@ -41,6 +41,7 @@ void TerminalWidget::attachDaemonBackend(GhosttyUnionHandoff::TerminalBackend *b
     if (!backend || backend == m_backend) {
         return;
     }
+    stopPty();
     if (m_backend) {
         m_backend->disconnect(this);
         m_backend->deleteLater();
