@@ -244,6 +244,20 @@ bool MobileHandoffController::stopHandoff(const QString &targetDeviceId) {
 #endif
 }
 
+void MobileHandoffController::setHandoffOwner(QObject *owner) noexcept {
+    m_handoffOwner = owner;
+}
+
+QObject *MobileHandoffController::handoffOwner() const noexcept {
+    return m_handoffOwner.data();
+}
+
+void MobileHandoffController::clearHandoffOwnerIf(QObject *owner) noexcept {
+    if (m_handoffOwner.data() == owner) {
+        m_handoffOwner.clear();
+    }
+}
+
 DaemonBackedSession *MobileHandoffController::createSession(const QString &paneId, QObject *parent) {
 #if GHOSTTY_UNION_HAS_HANDOFF
     if (!m_ipc) return nullptr;

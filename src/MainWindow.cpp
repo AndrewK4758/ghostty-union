@@ -3375,6 +3375,13 @@ void MainWindow::wirePaneSignals(TerminalTabPane *pane) {
         }
     });
     connect(pane, &TerminalTabPane::pairMobileRequested, this, &MainWindow::openMobilePairDialog);
+    connect(pane, &TerminalTabPane::sendToMobileRequested, this, [this](TerminalWidget *) {
+        if (m_handoffController) {
+            m_handoffController->setHandoffOwner(this);
+        }
+        ensureAllDaemonPanesSpawned();
+        syncWorkspaceLayout(/*force=*/true);
+    });
     connect(pane, &TerminalTabPane::leasedCloseRequested, this,
             [this](TerminalTabPane *targetPane, TerminalWidget *term) {
                 presentLeasedClosePrompt(targetPane, term);
@@ -4654,7 +4661,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         event->ignore();
         return;
     }
-    detachAllDaemonPanes();
+    terminateAllDaemonPanesOnClose();
     teardownHelpHost();
     QMainWindow::closeEvent(event);
 }
@@ -4780,7 +4787,9 @@ void MainWindow::showWorkspaceSetupMenu() {
     pairMobileAct->setObjectName(QStringLiteral("mobilePairAction"));
     connect(pairMobileAct, &QAction::triggered, this, &MainWindow::openMobilePairDialog);
     const bool handoffActive =
-        m_handoffController && m_handoffController->isHandoffActive();
+        m_handoffController && m_handoffController->isHandoffActive() &&
+        (m_handoffController->handoffOwner() == nullptr ||
+         m_handoffController->handoffOwner() == this);
     if (hasAnyMobileLeasedPane() || handoffActive) {
         QAction *pullAct = menu->addAction(QStringLiteral("Pull Back All from Mobile"));
         pullAct->setObjectName(QStringLiteral("mobilePullBackAction"));
@@ -4995,13 +5004,4 @@ void MainWindow::presentLeasedClosePrompt(TerminalTabPane *targetPane, TerminalW
         [this]() {
             if (auto *active = currentPane()) active->focusActive();
         });
-}
-
-void MainWindow::detachAllDaemonPanes() {
-    if (!m_tabs) return;
-    for (int i = 0; i < m_tabs->count(); ++i) {
-        if (auto *pane = qobject_cast<TerminalTabPane *>(m_tabs->widget(i))) {
-            pane->detachAllDaemonTerminals();
-        }
-    }
 }

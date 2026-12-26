@@ -150,6 +150,7 @@ public:
     void ensureDaemonShellSpawned(uint16_t fallbackCols = 80, uint16_t fallbackRows = 24);
     void detachForWindowClose();
     void setTerminateOnDestroy();
+    void terminateDaemonBackendForClose();
     void applySnapshotSwap(uint8_t format, const QByteArray &bytes);
     void setPresetMetadata(const QString &presetId, const QString &paneLabel);
     [[nodiscard]] QString presetId() const { return m_presetId; }

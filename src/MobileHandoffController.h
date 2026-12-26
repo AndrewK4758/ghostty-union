@@ -4,6 +4,7 @@
 
 #include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 
@@ -50,6 +51,9 @@ public:
     [[nodiscard]] bool isDaemonEnabled() const noexcept;
     [[nodiscard]] bool isDaemonConnected() const;
     [[nodiscard]] bool isHandoffActive() const noexcept { return m_handoffActive; }
+    void setHandoffOwner(QObject *owner) noexcept;
+    [[nodiscard]] QObject *handoffOwner() const noexcept;
+    void clearHandoffOwnerIf(QObject *owner) noexcept;
     [[nodiscard]] QString activeRelayUrl() const;
     [[nodiscard]] QString localHostDisplayName() const;
 
@@ -92,6 +96,7 @@ private:
     bool m_awaitingStartPairReply = false;
     bool m_pairingActive = false;
     bool m_handoffActive = false;
+    QPointer<QObject> m_handoffOwner;
     QStringList m_cachedDaemonPaneIds;
 
     DaemonIpcClient *m_ipc = nullptr;
