@@ -1407,13 +1407,10 @@ void TerminalWidget::stopPty() {
 }
 
 TerminalWidget::~TerminalWidget() {
-    if (isDaemonBacked()) {
-        if (m_backend) {
-            m_backend->stop(m_detachOnDestroy);
-        }
-    } else {
-        stopPty();
+    if (isDaemonBacked() && m_backend) {
+        m_backend->stop(m_detachOnDestroy);
     }
+    stopPty();
     if (m_commandTracker) {
         m_commandTracker->clearTrackedRows();
     }
