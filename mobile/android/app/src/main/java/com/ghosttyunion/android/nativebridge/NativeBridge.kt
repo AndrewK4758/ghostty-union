@@ -31,6 +31,7 @@ interface NativeTerminalBridge {
     fun applyBinarySnapshot(bytes: ByteArray): Boolean
     fun applyFormatterSnapshot(bytes: ByteArray, cols: Int, rows: Int): Boolean
     fun encodePaste(text: String, allowUnsafe: Boolean): ByteArray?
+    fun encodeMouseEvent(action: Int, button: Int, col: Int, row: Int, mods: Int = 0): ByteArray?
     fun resize(cols: Int, rows: Int): Boolean
     fun scrollDelta(deltaLines: Int): Boolean
     fun scrollToBottom(): Boolean
@@ -110,6 +111,14 @@ object NativeBridge {
         rows: Int
     ): Boolean
     external fun nativeTerminalEncodePaste(handle: Long, text: String, allowUnsafe: Boolean): ByteArray?
+    external fun nativeTerminalEncodeMouseEvent(
+        handle: Long,
+        action: Int,
+        button: Int,
+        col: Int,
+        row: Int,
+        mods: Int
+    ): ByteArray?
     external fun nativeTerminalResize(handle: Long, cols: Int, rows: Int): Boolean
     external fun nativeTerminalScrollDelta(handle: Long, deltaLines: Int): Boolean
     external fun nativeTerminalScrollToBottom(handle: Long): Boolean
@@ -229,6 +238,17 @@ object NativeBridge {
 
             override fun encodePaste(text: String, allowUnsafe: Boolean) = synchronized(lock) {
                 if (ptr != 0L) nativeTerminalEncodePaste(ptr, text, allowUnsafe) else null
+            }
+
+            override fun encodeMouseEvent(
+                action: Int,
+                button: Int,
+                col: Int,
+                row: Int,
+                mods: Int
+            ) = synchronized(lock) {
+                if (ptr != 0L) nativeTerminalEncodeMouseEvent(ptr, action, button, col, row, mods)
+                else null
             }
 
             override fun resize(cols: Int, rows: Int) = synchronized(lock) {

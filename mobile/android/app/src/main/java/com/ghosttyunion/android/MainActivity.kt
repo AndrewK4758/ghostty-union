@@ -34,9 +34,11 @@ import com.ghosttyunion.android.network.TerminalSessionSink
 import com.ghosttyunion.android.storage.AndroidKeystoreCryptoEngine
 import com.ghosttyunion.android.storage.DeviceKeystoreStore
 import com.ghosttyunion.android.storage.MobileUiPreferences
+import com.ghosttyunion.android.storage.TerminalDisplaySettings
 import com.ghosttyunion.android.ui.MobileSettingsSheet
 import com.ghosttyunion.android.ui.PairingScreen
 import com.ghosttyunion.android.ui.SessionScreen
+import com.ghosttyunion.android.ui.TerminalLayoutPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
@@ -55,6 +57,8 @@ class MainActivity : ComponentActivity() {
     private val pairingError = MutableStateFlow<String?>(null)
     private val composerDraft = MutableStateFlow<String?>(null)
     private val allowScreenshots = MutableStateFlow(MobileUiPreferences.DEFAULT_ALLOW_SCREENSHOTS)
+    private val displaySettings = MutableStateFlow(TerminalDisplaySettings())
+    private val zoomFactor = MutableStateFlow(1f)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,6 +67,7 @@ class MainActivity : ComponentActivity() {
         uiPrefs = MobileUiPreferences(applicationContext)
         val initialAllowScreenshots = uiPrefs.allowScreenshots()
         allowScreenshots.value = initialAllowScreenshots
+        displaySettings.value = uiPrefs.displaySettings()
         MobileUiPreferences.applyScreenshotPolicy(window, initialAllowScreenshots)
 
         NativeBridge.ensureLoaded()
@@ -120,6 +125,14 @@ class MainActivity : ComponentActivity() {
             override fun encodePaste(text: String, allowUnsafe: Boolean): ByteArray? =
                 terminalBridge.encodePaste(text, allowUnsafe)
 
+            override fun encodeMouseEvent(
+                action: Int,
+                button: Int,
+                col: Int,
+                row: Int,
+                mods: Int
+            ): ByteArray? = terminalBridge.encodeMouseEvent(action, button, col, row, mods)
+
             override fun currentRenderFrame(): TerminalRenderFrame =
                 terminalBridge.packRenderFrame()?.let { TerminalRenderFrame.decode(it) }
                     ?: TerminalRenderFrame.EMPTY
@@ -169,6 +182,8 @@ class MainActivity : ComponentActivity() {
                 val err by pairingError.collectAsState()
                 val draft by composerDraft.collectAsState()
                 val allowShots by allowScreenshots.collectAsState()
+                val dispSettings by displaySettings.collectAsState()
+                val zoom by zoomFactor.collectAsState()
                 var showSettings by remember { mutableStateOf(false) }
 
                 if (snap.status == ConnectionStatus.DISCONNECTED || snap.status == ConnectionStatus.AUTH_ERROR) {
@@ -191,6 +206,8 @@ class MainActivity : ComponentActivity() {
                         snapshot = snap,
                         ctrlState = ctrl,
                         composerDraft = draft,
+                        displaySettings = dispSettings,
+                        zoomFactor = zoom,
                         onComposerDraftConsumed = { composerDraft.value = null },
                         onSelectPane = { sessionMachine.selectPane(it) },
                         onTapCtrl = { ctrlState.value = keyEncoder.tapCtrl() },
@@ -201,12 +218,23 @@ class MainActivity : ComponentActivity() {
                         },
                         onPasteClipboard = ::handlePasteClipboard,
                         onTakeControl = { sessionMachine.takeControl() },
+                        onZoomFactorChange = { next ->
+                            zoomFactor.value = TerminalLayoutPolicy.clampZoomFactor(next)
+                        },
+                        onFontSizeDpChange = ::handleFontSizeDpChanged,
                         onScrollDelta = { delta ->
                             if (terminalBridge.scrollDelta(delta)) {
                                 uiState.value = sessionMachine.snapshot()
                             }
                         },
+                        onSendMouseEvent = { action, button, col, row, mods ->
+                            sessionMachine.sendMouseEvent(action, button, col, row, mods)
+                        },
+                        onSendRawInput = { bytes -> sessionMachine.sendUserInput(bytes) },
                         onScrollToBottom = { sessionMachine.scrollToBottom() },
+                        onViewportDimensionsMeasured = { c, r ->
+                            sessionMachine.updateViewportDimensions(c, r)
+                        },
                         onDebouncedResize = { c, r -> sessionMachine.onDebouncedResize(c, r) },
                         onOpenSettings = { showSettings = true },
                         onDisconnect = { sessionMachine.disconnect() }
@@ -217,6 +245,12 @@ class MainActivity : ComponentActivity() {
                     MobileSettingsSheet(
                         allowScreenshots = allowShots,
                         onAllowScreenshotsChange = ::handleAllowScreenshotsChanged,
+                        displaySettings = dispSettings,
+                        zoomFactor = zoom,
+                        onFitWidthChange = ::handleFitWidthChanged,
+                        onMinColumnsChange = ::handleMinColumnsChanged,
+                        onFontSizeDpChange = ::handleFontSizeDpChanged,
+                        onResetZoom = { zoomFactor.value = 1f },
                         onDismiss = { showSettings = false }
                     )
                 }
@@ -228,6 +262,21 @@ class MainActivity : ComponentActivity() {
         uiPrefs.setAllowScreenshots(allow)
         allowScreenshots.value = allow
         MobileUiPreferences.applyScreenshotPolicy(window, allow)
+    }
+
+    private fun handleFitWidthChanged(fitWidth: Boolean) {
+        uiPrefs.setFitWidth(fitWidth)
+        displaySettings.value = uiPrefs.displaySettings()
+    }
+
+    private fun handleMinColumnsChanged(minColumns: Int) {
+        uiPrefs.setMinColumns(minColumns)
+        displaySettings.value = uiPrefs.displaySettings()
+    }
+
+    private fun handleFontSizeDpChanged(sizeDp: Float) {
+        uiPrefs.setFontSizeDp(sizeDp)
+        displaySettings.value = uiPrefs.displaySettings()
     }
 
     private fun handlePairUri(rawUri: String) {

@@ -41,6 +41,7 @@ add_subdirectory("${REPO_ROOT}/libs/proto" "${CMAKE_CURRENT_BINARY_DIR}/proto_bu
 add_library(ghostty_union_android_core STATIC
     ProtoBridge.cpp
     TerminalBridge.cpp
+    TerminalMouseEncoder.cpp
     TerminalRenderPacker.cpp
 )
 target_compile_features(ghostty_union_android_core PUBLIC cxx_std_20)

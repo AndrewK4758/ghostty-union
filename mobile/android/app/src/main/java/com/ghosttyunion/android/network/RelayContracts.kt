@@ -77,6 +77,13 @@ interface TerminalSessionSink {
     fun resize(cols: Int, rows: Int): Boolean
     fun scrollToBottom(): Boolean = true
     fun encodePaste(text: String, allowUnsafe: Boolean): ByteArray?
+    fun encodeMouseEvent(
+        action: Int,
+        button: Int,
+        col: Int,
+        row: Int,
+        mods: Int = 0
+    ): ByteArray? = null
     fun currentRenderFrame(): TerminalRenderFrame
 }
 

@@ -241,6 +241,87 @@ void testTerminalBridgeVtQueriesSnapshotFallbackAndPaste() {
     CHECK(tb.suppressedWritePtyCount() > before);
 }
 
+void testModeFlagsAndMouseEncoder() {
+    constexpr uint16_t kAltScreen = 0x0001u;
+    constexpr uint16_t kMouseTracking = 0x0002u;
+    constexpr uint16_t kAppCursorKeys = 0x0004u;
+    constexpr uint16_t kHasScrollback = 0x0008u;
+    constexpr uint16_t kScrolledUp = 0x0010u;
+
+    auto feedStr = [](TerminalBridge &tb, std::string_view s) {
+        return tb.feedVtBytes({reinterpret_cast<const uint8_t *>(s.data()), s.size()}).ok();
+    };
+    auto toStr = [](const std::vector<uint8_t> &v) {
+        return std::string(reinterpret_cast<const char *>(v.data()), v.size());
+    };
+
+    TerminalBridge tb;
+    CHECK(tb.initialize(80, 24).ok());
+
+    auto f0 = tb.packRenderFrame().value();
+    CHECK(f0.size() >= 28);
+    CHECK(readU16Le(f0, 22) == 0u);
+
+    // Tracking off: encodeMouseEvent returns empty safely.
+    auto empty_mouse = tb.encodeMouseEvent(0, 4, 9, 4, 0);
+    CHECK(empty_mouse.ok() && empty_mouse.value().empty());
+
+    // Build primary scrollback history and verify scrollback + scrolled-up bits.
+    for (int i = 0; i < 40; ++i) {
+        CHECK(feedStr(tb, "HISTORY_LINE_" + std::to_string(i) + "\r\n"));
+    }
+    const uint16_t f_hist = readU16Le(tb.packRenderFrame().value(), 22);
+    CHECK((f_hist & kHasScrollback) != 0u);
+    CHECK((f_hist & kScrolledUp) == 0u);
+    CHECK((f_hist & (kAltScreen | kMouseTracking | kAppCursorKeys)) == 0u);
+
+    CHECK(tb.scrollViewportDelta(-10).ok());
+    const uint16_t f_up = readU16Le(tb.packRenderFrame().value(), 22);
+    CHECK((f_up & kHasScrollback) != 0u);
+    CHECK((f_up & kScrolledUp) != 0u);
+
+    CHECK(tb.scrollToBottom().ok());
+    const uint16_t f_bot = readU16Le(tb.packRenderFrame().value(), 22);
+    CHECK((f_bot & kHasScrollback) != 0u);
+    CHECK((f_bot & kScrolledUp) == 0u);
+
+    // Enter alt screen + normal SGR 1006 mouse tracking + DECCKM.
+    CHECK(feedStr(tb, "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?1h"));
+    const uint16_t f_tui = readU16Le(tb.packRenderFrame().value(), 22);
+    CHECK((f_tui & kAltScreen) != 0u);
+    CHECK((f_tui & kMouseTracking) != 0u);
+    CHECK((f_tui & kAppCursorKeys) != 0u);
+    CHECK((f_tui & (kHasScrollback | kScrolledUp)) == 0u);
+
+    // SGR 1006 wheel up/down and left press/release at 0-based (9, 4) -> 1-based (10, 5).
+    auto wheel_up = tb.encodeMouseEvent(0, 4, 9, 4, 0);
+    CHECK(wheel_up.ok() && toStr(wheel_up.value()) == "\x1b[<64;10;5M");
+
+    auto wheel_down = tb.encodeMouseEvent(0, 5, 9, 4, 0);
+    CHECK(wheel_down.ok() && toStr(wheel_down.value()) == "\x1b[<65;10;5M");
+
+    auto left_press = tb.encodeMouseEvent(0, 0, 9, 4, 0);
+    CHECK(left_press.ok() && toStr(left_press.value()) == "\x1b[<0;10;5M");
+
+    auto left_release = tb.encodeMouseEvent(1, 0, 9, 4, 0);
+    CHECK(left_release.ok() && toStr(left_release.value()) == "\x1b[<0;10;5m");
+
+    // Out-of-bounds cell coordinates clamp cleanly to (cols - 1, rows - 1) -> (80, 24).
+    auto clamped = tb.encodeMouseEvent(0, 0, 999, 999, 0);
+    CHECK(clamped.ok() && toStr(clamped.value()) == "\x1b[<0;80;24M");
+
+    // Invalid action / button fail closed.
+    CHECK(!tb.encodeMouseEvent(99, 0, 0, 0, 0).ok());
+    CHECK(!tb.encodeMouseEvent(0, 99, 0, 0, 0).ok());
+
+    // Leave TUI modes and confirm flags clear and mouse encoding returns empty again.
+    CHECK(feedStr(tb, "\x1b[?1l\x1b[?1000l\x1b[?1006l\x1b[?1049l"));
+    const uint16_t f_back = readU16Le(tb.packRenderFrame().value(), 22);
+    CHECK((f_back & (kAltScreen | kMouseTracking | kAppCursorKeys)) == 0u);
+    auto off_again = tb.encodeMouseEvent(0, 4, 0, 0, 0);
+    CHECK(off_again.ok() && off_again.value().empty());
+}
+
 } // namespace
 
 int main() {
@@ -248,6 +329,7 @@ int main() {
     testNoisePinnedXXAndIKAndWanFilter();
     testZlibCeilingsAndSnapshotAssembler();
     testTerminalBridgeVtQueriesSnapshotFallbackAndPaste();
+    testModeFlagsAndMouseEncoder();
     if (g_failures > 0) {
         std::cerr << "android_bridge_test FAILED (" << g_failures << " failures)\n";
         return 1;

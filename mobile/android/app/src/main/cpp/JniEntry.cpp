@@ -344,6 +344,24 @@ Java_com_ghosttyunion_android_nativebridge_NativeBridge_nativeTerminalCompressSu
 }
 
 JNIEXPORT jbyteArray JNICALL
+Java_com_ghosttyunion_android_nativebridge_NativeBridge_nativeTerminalEncodeMouseEvent(
+    JNIEnv *env, jobject, jlong handle, jint action, jint button,
+    jint col, jint row, jint mods) {
+    auto *t = reinterpret_cast<TerminalBridge *>(handle);
+    if (!t || action < 0 || action > 255 || button < 0 || button > 255 ||
+        col < 0 || col > 65535 || row < 0 || row > 65535 ||
+        mods < 0 || mods > 65535) {
+        return nullptr;
+    }
+    auto r = t->encodeMouseEvent(static_cast<uint8_t>(action),
+                                 static_cast<uint8_t>(button),
+                                 static_cast<uint16_t>(col),
+                                 static_cast<uint16_t>(row),
+                                 static_cast<uint16_t>(mods));
+    return r ? toJByteArray(env, r.value()) : nullptr;
+}
+
+JNIEXPORT jbyteArray JNICALL
 Java_com_ghosttyunion_android_nativebridge_NativeBridge_nativeTerminalPackRenderFrame(
     JNIEnv *env, jobject, jlong handle) {
     auto *t = reinterpret_cast<TerminalBridge *>(handle);

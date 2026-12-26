@@ -11,6 +11,50 @@ namespace {
 
 constexpr uint32_t kKittyUnicodePlaceholder = 0x10EEEEu;
 
+constexpr uint16_t kModeFlagAltScreen = 0x0001u;
+constexpr uint16_t kModeFlagMouseTracking = 0x0002u;
+constexpr uint16_t kModeFlagAppCursorKeys = 0x0004u;
+constexpr uint16_t kModeFlagHasScrollback = 0x0008u;
+constexpr uint16_t kModeFlagViewportScrolledUp = 0x0010u;
+
+uint16_t queryTerminalModeFlags(GhosttyTerminal term) noexcept {
+    uint16_t flags = 0;
+    if (term == nullptr) return flags;
+
+    GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+    if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) ==
+            GHOSTTY_SUCCESS &&
+        screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE) {
+        flags |= kModeFlagAltScreen;
+    }
+
+    bool mouse_tracking = false;
+    if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &mouse_tracking) ==
+            GHOSTTY_SUCCESS &&
+        mouse_tracking) {
+        flags |= kModeFlagMouseTracking;
+    }
+
+    GhosttyTerminalModeConfig ckm_cfg{};
+    ckm_cfg.mode = GHOSTTY_MODE_CURSOR_KEYS;
+    ckm_cfg.value = false;
+    if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_MODE, &ckm_cfg) == GHOSTTY_SUCCESS &&
+        ckm_cfg.value) {
+        flags |= kModeFlagAppCursorKeys;
+    }
+
+    GhosttyTerminalScrollbar sb{};
+    if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &sb) == GHOSTTY_SUCCESS) {
+        if (sb.total > sb.len) {
+            flags |= kModeFlagHasScrollback;
+            if (sb.offset < sb.total - sb.len) {
+                flags |= kModeFlagViewportScrolledUp;
+            }
+        }
+    }
+    return flags;
+}
+
 inline uint32_t packArgb(const GhosttyColorRgb &rgb) noexcept {
     return (0xFFu << 24) |
            (static_cast<uint32_t>(rgb.r) << 16) |
@@ -204,6 +248,8 @@ proto::Result<std::vector<uint8_t>> TerminalBridge::packRenderFrame() {
 
     ghostty_render_state_clean(render_state_);
 
+    const uint16_t mode_flags = queryTerminalModeFlags(terminal_.get());
+
     std::vector<uint8_t> out;
     out.reserve(28 + cells_buf.size());
     appendU16Le(out, rs_cols);
@@ -215,7 +261,7 @@ proto::Result<std::vector<uint8_t>> TerminalBridge::packRenderFrame() {
     appendU16Le(out, cursor.viewport_has_value ? cursor.viewport_y : 0);
     appendU8(out, (cursor.visible && cursor.viewport_has_value) ? 1u : 0u);
     appendU8(out, static_cast<uint8_t>(cursor.visual_style));
-    appendU16Le(out, 0u);
+    appendU16Le(out, mode_flags);
     appendU32Le(out, cell_count);
     out.insert(out.end(), cells_buf.begin(), cells_buf.end());
     return out;

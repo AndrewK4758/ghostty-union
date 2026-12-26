@@ -20,6 +20,7 @@ import com.ghosttyunion.android.network.SessionUiSnapshot
 import com.ghosttyunion.android.network.TerminalSessionSink
 import com.ghosttyunion.android.network.WireFrameCodec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -82,6 +83,8 @@ class PaneSwitchingAndLeaseTest {
     private class RecordingSink : TerminalSessionSink {
         val formatterResets = ArrayList<Triple<Int, Int, Int>>() // (byteLen, cols, rows)
         val appliedDeltas = ArrayList<String>()
+        val resizes = ArrayList<Pair<Int, Int>>()
+        var mouseResponse: ByteArray? = null
         var scrollToBottomCalls = 0
         override fun decompressDelta(payload: ByteArray, codec: Int): ByteArray? = payload
         override fun beginSnapshot(paneId: String, seq: Long, format: Int, codec: Int, vtVersion: String) = true
@@ -96,12 +99,17 @@ class PaneSwitchingAndLeaseTest {
             formatterResets.add(Triple(vtBytes.size, cols, rows))
             return true
         }
-        override fun resize(cols: Int, rows: Int) = true
+        override fun resize(cols: Int, rows: Int): Boolean {
+            resizes.add(cols to rows)
+            return true
+        }
         override fun scrollToBottom(): Boolean {
             scrollToBottomCalls++
             return true
         }
         override fun encodePaste(text: String, allowUnsafe: Boolean) = text.toByteArray()
+        override fun encodeMouseEvent(action: Int, button: Int, col: Int, row: Int, mods: Int): ByteArray? =
+            mouseResponse
         override fun currentRenderFrame() = TerminalRenderFrame.EMPTY
     }
 
@@ -242,5 +250,78 @@ class PaneSwitchingAndLeaseTest {
         assertEquals(1, sink.scrollToBottomCalls)
         assertTrue(sm.scrollToBottom())
         assertEquals(2, sink.scrollToBottomCalls)
+    }
+
+    @Test
+    fun updateViewportDimensionsFeedsMeasuredSizeToSelectPaneAndSkipsRedundantResizeLease() {
+        val (sm, sock, sink) = setupConnected(
+            listOf(
+                PaneSummary(pane1, "zsh", "/a", 80, 52, PromptState.RUNNING, LeaseHolder.MOBILE, 4L, true),
+                PaneSummary(pane2, "agy", "/b", 120, 40, PromptState.RUNNING, LeaseHolder.DESKTOP, 5L, true)
+            )
+        )
+
+        // Synchronously update viewport dims before any resize or switch -> emits ZERO frames.
+        val beforeUpdate = sock.sentRemoteFrames().size
+        sm.updateViewportDimensions(80, 52)
+        assertEquals(beforeUpdate, sock.sentRemoteFrames().size)
+
+        // Already Mobile-leased at 80x52 -> onDebouncedResize syncs local sink, skips redundant LeaseAcquire!
+        sm.onDebouncedResize(80, 52)
+        assertEquals(listOf(80 to 52), sink.resizes)
+        assertEquals(beforeUpdate, sock.sentRemoteFrames().size)
+
+        // Real dimension change (80x30 for IME) DOES emit LeaseAcquire.
+        sm.onDebouncedResize(80, 30)
+        val resizeLease = sock.sentRemoteFrames().drop(beforeUpdate).filterIsInstance<RemoteWireFrame.LeaseAcquire>().single()
+        assertEquals(80, resizeLease.cols)
+        assertEquals(30, resizeLease.rows)
+
+        // Switching to pane2 uses measured 80x30 on its very first LeaseAcquire!
+        val beforeSwitch = sock.sentRemoteFrames().size
+        sm.selectPane(pane2)
+        val switchLease = sock.sentRemoteFrames().drop(beforeSwitch).filterIsInstance<RemoteWireFrame.LeaseAcquire>().single()
+        assertEquals(pane2, switchLease.paneId)
+        assertEquals(80, switchLease.cols)
+        assertEquals(30, switchLease.rows)
+    }
+
+    @Test
+    fun remoteActivePaneDisappearanceResetsTerminalAndSeqAndSendMouseRoutesThroughSink() {
+        val (sm, sock, sink) = setupConnected(
+            listOf(
+                PaneSummary(pane1, "zsh", "/a", 80, 40, PromptState.RUNNING, LeaseHolder.MOBILE, 1L, true),
+                PaneSummary(pane2, "vim", "/b", 80, 40, PromptState.RUNNING, LeaseHolder.MOBILE, 2L, true)
+            )
+        )
+        // Visit pane2 so lastSeenSeqByPane[pane2] becomes non-zero, then return to pane1.
+        sm.selectPane(pane2)
+        sock.simulateInbound(wrapTransport(encodePaneDelta(pane2, 15L, "pane2-old")))
+        sm.selectPane(pane1)
+        val resetsBeforeVanish = sink.formatterResets.size
+        val framesBeforeVanish = sock.sentRemoteFrames().size
+
+        // Remote desktop closes pane1 -> WORKSPACE_STATE omits pane1.
+        sock.simulateInbound(
+            wrapTransport(
+                WireFrameCodec.encodeWorkspaceState(
+                    listOf(PaneSummary(pane2, "vim", "/b", 80, 40, PromptState.RUNNING, LeaseHolder.MOBILE, 2L, true))
+                ).getOrThrow()
+            )
+        )
+        assertEquals(pane2, sm.snapshot().activePaneId)
+        assertEquals(resetsBeforeVanish + 1, sink.formatterResets.size)
+        val attach = sock.sentRemoteFrames().drop(framesBeforeVanish).filterIsInstance<RemoteWireFrame.PaneAttach>().single()
+        assertEquals(pane2, attach.paneId)
+        assertEquals(0L, attach.lastSeenSeq)
+
+        // sendMouseEvent returns false when tracking is off (empty/null) and sends PaneInput when encoded.
+        sink.mouseResponse = ByteArray(0)
+        assertFalse(sm.sendMouseEvent(0, 4, 5, 3, 0))
+        sink.mouseResponse = "\u001B[<64;6;4M".toByteArray()
+        val beforeMouse = sock.sentRemoteFrames().size
+        assertTrue(sm.sendMouseEvent(0, 4, 5, 3, 0))
+        val mouseInput = sock.sentRemoteFrames().drop(beforeMouse).filterIsInstance<RemoteWireFrame.PaneInput>().single()
+        assertEquals("\u001B[<64;6;4M", String(mouseInput.data))
     }
 }

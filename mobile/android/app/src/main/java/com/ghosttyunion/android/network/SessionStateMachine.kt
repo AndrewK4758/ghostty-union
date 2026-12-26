@@ -186,6 +186,20 @@ class SessionStateMachine(
     }
 
     @Synchronized
+    fun sendMouseEvent(action: Int, button: Int, col: Int, row: Int, mods: Int = 0): Boolean {
+        val encoded = terminalSink.encodeMouseEvent(action, button, col, row, mods)
+        if (encoded == null || encoded.isEmpty()) return false
+        return sendUserInput(encoded)
+    }
+
+    @Synchronized
+    fun updateViewportDimensions(cols: Int, rows: Int) {
+        if (cols <= 0 || rows <= 0) return
+        desiredCols = cols
+        desiredRows = rows
+    }
+
+    @Synchronized
     fun takeControl() {
         val paneId = activePaneId ?: return
         val slot = primary ?: return
@@ -202,6 +216,9 @@ class SessionStateMachine(
         val slot = primary ?: return
         val paneId = activePaneId ?: return
         val pane = panes.find { it.paneId == paneId } ?: return
+        if (pane.leaseHolder == LeaseHolder.MOBILE && pane.cols == cols && pane.rows == rows) {
+            return
+        }
         if (status == ConnectionStatus.CONNECTED && pane.alive) {
             requestLease(slot, pane, cols, rows, force = false)
         }

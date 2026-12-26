@@ -162,7 +162,8 @@ internal fun ThumbAccessoryBar(
     onTapCtrl: () -> Unit,
     onAccessoryKey: (AccessoryKey) -> Unit,
     onPasteClipboard: () -> Unit,
-    onToggleComposer: () -> Unit
+    onToggleComposer: () -> Unit,
+    onToggleKeyboard: () -> Unit = {}
 ) {
     val ctrlColor = when (ctrlState) {
         StickyCtrlState.OFF -> Color(0xFF242A36)
@@ -176,6 +177,7 @@ internal fun ThumbAccessoryBar(
             .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
+        item { AccKeyButton("⌨", onClick = onToggleKeyboard) }
         item { AccKeyButton("Esc") { onAccessoryKey(AccessoryKey.ESC) } }
         item { AccKeyButton("Tab") { onAccessoryKey(AccessoryKey.TAB) } }
         item {
@@ -191,6 +193,8 @@ internal fun ThumbAccessoryBar(
         item { AccKeyButton("↓") { onAccessoryKey(AccessoryKey.ARROW_DOWN) } }
         item { AccKeyButton("↑") { onAccessoryKey(AccessoryKey.ARROW_UP) } }
         item { AccKeyButton("→") { onAccessoryKey(AccessoryKey.ARROW_RIGHT) } }
+        item { AccKeyButton("PgUp") { onAccessoryKey(AccessoryKey.PAGE_UP) } }
+        item { AccKeyButton("PgDn") { onAccessoryKey(AccessoryKey.PAGE_DOWN) } }
         item { AccKeyButton("Paste", onClick = onPasteClipboard) }
         item {
             AccKeyButton(
