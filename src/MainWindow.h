@@ -161,6 +161,7 @@ private:
     void requestCloseTabAt(int index);
     void presentLeasedClosePrompt(TerminalTabPane *targetPane, TerminalWidget *singleTerm);
     void detachAllDaemonPanes();
+    void ensureAllDaemonPanesSpawned();
     void initWorkspaceLayoutSync();
     void syncWorkspaceLayout(bool force = false);
     void scheduleWorkspaceLayoutSync(bool resetDedup = false);

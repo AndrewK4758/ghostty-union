@@ -147,6 +147,7 @@ public:
     [[nodiscard]] HandoffBannerWidget *handoffBanner() const { return m_handoffBanner; }
     void requestSendToMobile();
     void requestPullBack();
+    void ensureDaemonShellSpawned(uint16_t fallbackCols = 80, uint16_t fallbackRows = 24);
     void detachForWindowClose();
     void setTerminateOnDestroy();
     void applySnapshotSwap(uint8_t format, const QByteArray &bytes);
