@@ -146,11 +146,15 @@ proto::Result<void> DaemonPane::resizeAuthoritative(uint16_t cols, uint16_t rows
                                    "invalid terminal dimensions");
     }
     std::lock_guard<std::mutex> lock(vt_mutex_);
+    if (cols == cols_ && rows == rows_) {
+        return {};
+    }
     if (pty_ && pty_->isAlive()) {
         if (auto r = pty_->resize(cols, rows); !r) return r.error();
     }
     cols_ = cols;
     rows_ = rows;
+    has_resized_ = true;
     if (terminal_) {
         ghostty_terminal_resize(terminal_.get(), cols_, rows_,
                                 static_cast<uint32_t>(cols_) * 8u,
@@ -189,6 +193,18 @@ proto::ResyncPath DaemonPane::chooseResyncPath(
     bool force_formatter,
     proto::ProtocolEventCallback cb) const {
     std::lock_guard<std::mutex> lock(vt_mutex_);
+    if (last_seen_seq == 0 && has_resized_) {
+        const proto::ResyncPath chosen =
+            (!force_formatter && peer_vt_version == GHOSTTY_VT_VERSION)
+                ? proto::ResyncPath::SnapshotBinary
+                : proto::ResyncPath::FormatterFallback;
+        if (cb) {
+            cb(proto::ProtocolEvent{proto::EventCategory::ResyncPathSelected,
+                                    "handoff.resync.path",
+                                    std::string(proto::resyncPathName(chosen))});
+        }
+        return chosen;
+    }
     return proto::selectResyncPath(ring_, last_seen_seq, peer_vt_version,
                                    force_formatter, std::move(cb));
 }
@@ -214,6 +230,11 @@ void DaemonPane::terminateProcess(int signal_num) {
         pty_->terminate(signal_num);
         pollProcessExit();
     }
+}
+
+bool DaemonPane::hasResized() const noexcept {
+    std::lock_guard<std::mutex> lock(vt_mutex_);
+    return has_resized_;
 }
 
 uint64_t DaemonPane::latestSeq() const noexcept {

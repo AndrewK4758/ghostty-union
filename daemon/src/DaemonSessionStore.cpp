@@ -76,6 +76,9 @@ SessionActionResult DaemonSessionStore::handlePaneAttach(
     bool is_local_ipc) {
     auto *pane = findPane(req.pane_id);
     if (!pane) return errorReply(proto::ErrorCode::InvalidArgument, "unknown_pane");
+    if (!is_local_ipc && !isPaneRemoteVisible(req.pane_id)) {
+        return errorReply(proto::ErrorCode::InvalidArgument, "pane_not_in_handoff_scope");
+    }
 
     SessionActionResult out;
     out.direct_replies.push_back(pane->buildLeaseState());
@@ -96,7 +99,7 @@ SessionActionResult DaemonSessionStore::handlePaneAttach(
         req.last_seen_seq, req.ghostty_vt_version, req.force_formatter, resync_cb);
     const bool allow_zlib = (req.supported_codecs & proto::kCodecBitZlib) != 0;
 
-    if (path == proto::ResyncPath::DeltaReplay) {
+    if (path == proto::ResyncPath::DeltaReplay && !(req.last_seen_seq == 0 && pane->hasResized())) {
         auto replay = pane->replaySince(req.last_seen_seq);
         if (replay.status != proto::ReplayStatus::SnapshotRequired) {
             for (const auto &chunk : replay.chunks) {
@@ -156,6 +159,9 @@ SessionActionResult DaemonSessionStore::handlePaneInput(
     std::string_view caller_device_id) {
     auto *pane = findPane(req.pane_id);
     if (!pane) return errorReply(proto::ErrorCode::InvalidArgument, "unknown_pane");
+    if (caller_holder == proto::LeaseHolder::Mobile && !isPaneRemoteVisible(req.pane_id)) {
+        return errorReply(proto::ErrorCode::InvalidArgument, "pane_not_in_handoff_scope");
+    }
     if (pane->leaseHolder() != caller_holder || pane->holderDeviceId() != caller_device_id) {
         if (logger_) logger_->emitAuthRejected("pane_input_lease_not_held");
         return errorReply(proto::ErrorCode::AuthRejected, "lease_not_held");
@@ -192,6 +198,9 @@ SessionActionResult DaemonSessionStore::handleLeaseAcquire(
     std::string_view caller_device_id) {
     auto *pane = findPane(req.pane_id);
     if (!pane) return errorReply(proto::ErrorCode::InvalidArgument, "unknown_pane");
+    if (caller_holder == proto::LeaseHolder::Mobile && !isPaneRemoteVisible(req.pane_id)) {
+        return errorReply(proto::ErrorCode::InvalidArgument, "pane_not_in_handoff_scope");
+    }
     if (!isValidTerminalDimensions(req.cols, req.rows)) {
         return errorReply(proto::ErrorCode::InvalidArgument, "invalid_dimensions");
     }
@@ -216,6 +225,10 @@ SessionActionResult DaemonSessionStore::handleLeaseRelease(
     std::string_view caller_device_id) {
     auto *pane = findPane(req.pane_id);
     if (!pane) return errorReply(proto::ErrorCode::InvalidArgument, "unknown_pane");
+    if (caller_holder == proto::LeaseHolder::Mobile && !isPaneRemoteVisible(req.pane_id) &&
+        (pane->leaseHolder() != caller_holder || pane->holderDeviceId() != caller_device_id)) {
+        return errorReply(proto::ErrorCode::InvalidArgument, "pane_not_in_handoff_scope");
+    }
     if (pane->leaseHolder() != caller_holder ||
         pane->holderDeviceId() != caller_device_id ||
         pane->leaseEpoch() != req.lease_epoch) {
@@ -252,6 +265,7 @@ SessionActionResult DaemonSessionStore::terminatePane(
     panes_.erase(it);
     pane_order_.erase(std::remove(pane_order_.begin(), pane_order_.end(), req.pane_id),
                       pane_order_.end());
+    // Preserve has_scoped_layout_ so an emptied scoped window reports 0 panes remotely.
     pane_tabs_.erase(req.pane_id);
     last_meta_.erase(req.pane_id);
     last_ws_track_.erase(req.pane_id);
