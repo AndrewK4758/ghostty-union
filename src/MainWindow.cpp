@@ -4787,7 +4787,9 @@ void MainWindow::showWorkspaceSetupMenu() {
     pairMobileAct->setObjectName(QStringLiteral("mobilePairAction"));
     connect(pairMobileAct, &QAction::triggered, this, &MainWindow::openMobilePairDialog);
     const bool handoffActive =
-        m_handoffController && m_handoffController->isHandoffActive();
+        m_handoffController && m_handoffController->isHandoffActive() &&
+        (m_handoffController->handoffOwner() == nullptr ||
+         m_handoffController->handoffOwner() == this);
     if (hasAnyMobileLeasedPane() || handoffActive) {
         QAction *pullAct = menu->addAction(QStringLiteral("Pull Back All from Mobile"));
         pullAct->setObjectName(QStringLiteral("mobilePullBackAction"));

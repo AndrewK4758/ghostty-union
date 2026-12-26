@@ -2,6 +2,7 @@
 #include "DaemonIpcClient.h"
 #include "MainWindow.h"
 #include "MobileHandoffController.h"
+#include "MobilePairDialog.h"
 #include "PairedDevicesWriter.h"
 #include "SessionState.h"
 #include "TerminalBackend.h"
@@ -11,11 +12,13 @@
 #include "WorkspaceLayoutSync.h"
 #include "desktop_tabs_test_helpers.h"
 
+#include <QAction>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QMenu>
 #include <QSet>
 #include <QTabWidget>
 #include <QUuid>
@@ -49,10 +52,7 @@ public:
     }
     bool isActive() const noexcept override { return m_active; }
     void writeBytes(const uint8_t *, size_t) override {}
-    void resize(uint16_t cols, uint16_t rows, uint32_t, uint32_t) override {
-        ++resizeCalls;
-        lastResizeDims = QSize(cols, rows);
-    }
+    void resize(uint16_t cols, uint16_t rows, uint32_t, uint32_t) override { ++resizeCalls; lastResizeDims = QSize(cols, rows); }
     QString foregroundCwd() const override { return QStringLiteral("/tmp"); }
     bool isEchoOffCanonical() const override { return false; }
     bool isMobileLeased() const noexcept override { return m_leased; }
@@ -61,88 +61,64 @@ public:
     QString leaseHolderDeviceId() const override { return m_holderDev; }
     void requestAcquireLease(uint16_t, uint16_t, bool) override {}
     void retryAttachWithFormatter() override {}
-
     void emitLease(bool leased, uint16_t cols, uint16_t rows, const QString &dev = {}) {
-        m_leased = leased;
-        m_leasedDims = QSize(cols, rows);
-        m_holderDev = dev;
-        ++m_epoch;
+        m_leased = leased; m_leasedDims = QSize(cols, rows); m_holderDev = dev; ++m_epoch;
         Q_EMIT leaseStateChanged(leased, m_epoch, cols, rows, dev);
     }
-
-    QString m_paneId;
-    bool m_active = false;
-    bool m_leased = false;
+    QString m_paneId, m_holderDev;
+    bool m_active = false, m_leased = false, lastStopDetachOnly = true;
     uint64_t m_epoch = 1;
-    QSize m_leasedDims;
-    QString m_holderDev;
-    int startCalls = 0;
-    QSize lastStartDims;
-    int resizeCalls = 0;
-    QSize lastResizeDims;
-    int stopCalls = 0;
-    bool lastStopDetachOnly = true;
+    QSize m_leasedDims, lastStartDims, lastResizeDims;
+    int startCalls = 0, resizeCalls = 0, stopCalls = 0;
 };
 
 SessionSplitNode makeLeaf(const QString &cwd, const QString &paneId) {
-    SessionSplitNode node;
-    node.type = SessionSplitNode::Type::Terminal;
-    node.cwd = cwd;
-    node.paneId = paneId;
-    node.active = true;
-    node.shellProfileId = QStringLiteral("sh");
-    node.shellProgram = QStringLiteral("/bin/sh");
-    return node;
+    SessionSplitNode n;
+    n.type = SessionSplitNode::Type::Terminal; n.cwd = cwd; n.paneId = paneId; n.active = true;
+    n.shellProfileId = QStringLiteral("sh"); n.shellProgram = QStringLiteral("/bin/sh");
+    return n;
 }
 
-SessionWindowState makeTwoTabState(const QString &cwd,
-                                   const QString &title0,
-                                   const QString &p0,
-                                   const QString &title1,
-                                   const QString &p1) {
+SessionWindowState makeTwoTabState(const QString &cwd, const QString &t0Name, const QString &p0,
+                                   const QString &t1Name, const QString &p1) {
     SessionWindowState win;
     win.activeTabIndex = 1;
-    SessionTabState t0;
-    t0.customTitle = title0;
-    t0.root = makeLeaf(cwd, p0);
-    SessionTabState t1;
-    t1.customTitle = title1;
-    t1.root = makeLeaf(cwd, p1);
-    win.tabs = {t0, t1};
+    win.tabs = {{t0Name, {}, makeLeaf(cwd, p0)}, {t1Name, {}, makeLeaf(cwd, p1)}};
     return win;
 }
 
-QString newUuid() {
-    return QUuid::createUuid().toString(QUuid::WithoutBraces).toLower();
-}
+QString newUuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces).toLower(); }
 
 void writePairedDevice(const QString &pdPath) {
     QFile::remove(pdPath);
     PairedDevicesWriter writer(pdPath, false);
     PairedDeviceEntry dev{QStringLiteral("phone-1"), QStringLiteral("Phone 1"),
-                          randomB64Key(), randomB64Key(),
-                          QStringLiteral("wss://relay.example.com"), {}};
+                          randomB64Key(), randomB64Key(), QStringLiteral("wss://relay.example.com"), {}};
     QVERIFY(writer.commitPairedDevice(dev, nullptr).ok);
 }
 
 QSet<QString> layoutPaneIds(const LocalWorkspaceLayoutFrame &frame) {
     QSet<QString> out;
-    for (const auto &t : frame.tabs) {
-        for (const auto &p : t.pane_ids) {
-            out.insert(QString::fromStdString(p));
-        }
-    }
+    for (const auto &t : frame.tabs) for (const auto &p : t.pane_ids) out.insert(QString::fromStdString(p));
     return out;
 }
 
 int countOpFrames(const std::vector<FrameVariant> &frames, PairControlOp op) {
     int count = 0;
-    for (const auto &f : frames) {
-        if (const auto *pc = std::get_if<LocalPairControlFrame>(&f); pc && pc->op == op) {
-            ++count;
-        }
-    }
+    for (const auto &f : frames) if (const auto *pc = std::get_if<LocalPairControlFrame>(&f); pc && pc->op == op) ++count;
     return count;
+}
+
+bool workspaceMenuHasAction(MainWindow &win, QLatin1String name) {
+    win.showWorkspaceSetupMenu();
+    QMenu *menu = nullptr;
+    for (auto *m : win.findChildren<QMenu *>()) if (m->isVisible()) { menu = m; break; }
+    bool found = false;
+    if (menu) {
+        for (const QAction *a : menu->actions()) if (a->objectName() == name) found = true;
+        menu->close();
+    }
+    return found;
 }
 
 } // namespace
@@ -176,17 +152,23 @@ private Q_SLOTS:
         QTest::qWait(60);
         QCOMPARE(fake->resizeCalls, 0);
 
-        // Entering mobile lease updates VT only; exiting mobile lease restores desktop size.
+        // Entering mobile lease updates VT only; exiting mobile lease restores desktop size
+        // even without a desktop window resize.
+        const QSize startDims = fake->lastStartDims;
         fake->emitLease(true, 48, 22, QStringLiteral("phone-1"));
         QTest::qWait(40);
         QCOMPARE(fake->resizeCalls, 0);
 
-        term.resize(980, 600);
-        QTest::qWait(40);
-        QCOMPARE(fake->resizeCalls, 0);
-
         fake->emitLease(false, 48, 22);
-        QTRY_VERIFY_WITH_TIMEOUT(fake->resizeCalls == 1, 1000);
+        QTRY_COMPARE_WITH_TIMEOUT(fake->resizeCalls, 1, 1000);
+        QCOMPARE(fake->lastResizeDims, startDims);
+
+        // Returning to desktop at matching dims (e.g. Pull Back) triggers 0 redundant resizes.
+        fake->emitLease(true, 48, 22, QStringLiteral("phone-1"));
+        fake->emitLease(false, static_cast<uint16_t>(startDims.width()),
+                        static_cast<uint16_t>(startDims.height()));
+        QTest::qWait(60);
+        QCOMPARE(fake->resizeCalls, 1);
     }
 
     void testCloseEventTerminatesClosingWindowPanesAndStopsOwnedHandoffOnly() {
@@ -290,82 +272,102 @@ private Q_SLOTS:
         QVERIFY(QTest::qWaitForWindowExposed(&winA) && QTest::qWaitForWindowExposed(&winB));
         QTest::qWait(80);
 
-        auto *tabsB = winB.findChild<QTabWidget *>();
-        QVERIFY(tabsB != nullptr);
-        auto *paneB0 = qobject_cast<TerminalTabPane *>(tabsB->widget(0));
-        auto *paneB1 = qobject_cast<TerminalTabPane *>(tabsB->widget(1));
-        QVERIFY(paneB0 && paneB1);
-        paneB0->terminals()[0]->resize(0, 0);
+        auto *tabsA = winA.findChild<QTabWidget *>();
+        QVERIFY(tabsA != nullptr);
+        auto *paneA0 = qobject_cast<TerminalTabPane *>(tabsA->widget(0));
+        auto *paneA1 = qobject_cast<TerminalTabPane *>(tabsA->widget(1));
+        QVERIFY(paneA0 && paneA1);
+        paneA0->terminals()[0]->resize(0, 0);
 
-        // winA claims ownership via sendWorkspaceToMobile().
-        serverRx.clear();
-        rxFrames.clear();
-        winA.sendWorkspaceToMobile();
+        // When handoffOwner is null and winB has the Pair dialog open, pairingCompleted runs winA's
+        // slot first: winA must emit 0 spawns / 0 0x86 frames while winB claims ownership.
+        serverRx.clear(); rxFrames.clear();
+        winB.openMobilePairDialog();
+        Q_EMIT ctrl.pairingCompleted(QStringLiteral("phone-1"), QStringLiteral("Phone 1"));
         QTest::qWait(60);
-        QCOMPARE(ctrl.handoffOwner(), static_cast<QObject *>(&winA));
-        QVERIFY(ctrl.isHandoffActive());
-        const auto framesA = rxFrames;
-        int startPosA = -1, layoutPosA = -1;
-        for (int i = 0; i < static_cast<int>(framesA.size()); ++i) {
-            if (const auto *ly = std::get_if<LocalWorkspaceLayoutFrame>(&framesA[static_cast<size_t>(i)])) {
+        QCOMPARE(ctrl.handoffOwner(), static_cast<QObject *>(&winB));
+        for (const auto &f : rxFrames) {
+            if (const auto *sp = std::get_if<LocalSpawnPaneFrame>(&f)) {
+                QVERIFY(QString::fromStdString(sp->pane_id) != pA0);
+            } else if (const auto *ly = std::get_if<LocalWorkspaceLayoutFrame>(&f)) {
                 const QSet<QString> ids = layoutPaneIds(*ly);
-                QVERIFY(ids.contains(pA0) && ids.contains(pA1) && !ids.contains(pB0) && !ids.contains(pB1));
-                layoutPosA = i;
-            } else if (const auto *pc = std::get_if<LocalPairControlFrame>(&framesA[static_cast<size_t>(i)]);
-                       pc && pc->op == PairControlOp::StartHandoff) {
-                startPosA = i;
+                QVERIFY(!ids.contains(pA0) && !ids.contains(pA1));
             }
         }
-        QVERIFY(layoutPosA >= 0 && startPosA > layoutPosA);
+        winB.mobilePairDialog()->dismiss();
+        winB.pullBackAllFromMobile();
+        QCOMPARE(ctrl.handoffOwner(), static_cast<QObject *>(nullptr));
 
-        // Non-owner winB layout sync, pairingCompleted (dialog closed), and pullBack cannot hijack winA.
-        serverRx.clear();
-        rxFrames.clear();
-        auto *syncB = winB.findChild<WorkspaceLayoutSync *>();
-        QVERIFY(syncB && !syncB->syncNow(/*force=*/true));
-        syncB->scheduleSync(/*resetDedupCache=*/true);
+        // winB claims ownership via sendWorkspaceToMobile().
+        serverRx.clear(); rxFrames.clear();
+        winB.sendWorkspaceToMobile();
+        QTest::qWait(60);
+        QCOMPARE(ctrl.handoffOwner(), static_cast<QObject *>(&winB));
+        QVERIFY(ctrl.isHandoffActive());
+        int startPosB = -1, layoutPosB = -1;
+        for (int i = 0; i < static_cast<int>(rxFrames.size()); ++i) {
+            if (const auto *ly = std::get_if<LocalWorkspaceLayoutFrame>(&rxFrames[static_cast<size_t>(i)])) {
+                const QSet<QString> ids = layoutPaneIds(*ly);
+                QVERIFY(ids.contains(pB0) && ids.contains(pB1) && !ids.contains(pA0) && !ids.contains(pA1));
+                layoutPosB = i;
+            } else if (const auto *pc = std::get_if<LocalPairControlFrame>(&rxFrames[static_cast<size_t>(i)]);
+                       pc && pc->op == PairControlOp::StartHandoff) {
+                startPosB = i;
+            }
+        }
+        QVERIFY(layoutPosB >= 0 && startPosB > layoutPosB);
+
+        // Workspace menu reflects per-window ownership: owner sees Pull Back, non-owner sees Send.
+        QVERIFY(workspaceMenuHasAction(winB, QLatin1String("mobilePullBackAction")));
+        QVERIFY(!workspaceMenuHasAction(winB, QLatin1String("mobileSendAction")));
+        QVERIFY(workspaceMenuHasAction(winA, QLatin1String("mobileSendAction")));
+        QVERIFY(!workspaceMenuHasAction(winA, QLatin1String("mobilePullBackAction")));
+
+        // Non-owner winA layout sync, pairingCompleted (dialog closed), and pullBack cannot hijack winB.
+        serverRx.clear(); rxFrames.clear();
+        auto *syncA = winA.findChild<WorkspaceLayoutSync *>();
+        QVERIFY(syncA && !syncA->syncNow(/*force=*/true));
+        syncA->scheduleSync(/*resetDedupCache=*/true);
         Q_EMIT ctrl.pairingCompleted(QStringLiteral("phone-1"), QStringLiteral("Phone 1"));
         QTest::qWait(40);
-        winB.pullBackAllFromMobile();
+        winA.pullBackAllFromMobile();
         QTest::qWait(40);
-        QCOMPARE(ctrl.handoffOwner(), static_cast<QObject *>(&winA));
+        QCOMPARE(ctrl.handoffOwner(), static_cast<QObject *>(&winB));
         QVERIFY(ctrl.isHandoffActive());
         for (const auto &f : rxFrames) {
             if (const auto *ly = std::get_if<LocalWorkspaceLayoutFrame>(&f)) {
                 const QSet<QString> ids = layoutPaneIds(*ly);
-                QVERIFY(!ids.contains(pB0) && !ids.contains(pB1));
+                QVERIFY(!ids.contains(pA0) && !ids.contains(pA1));
             }
         }
 
-        // Right-click Send to Mobile (requestSendToMobile) on winB claims owner, spawns hidden pB0,
+        // Right-click Send to Mobile (requestSendToMobile) on winA claims owner, spawns hidden pA0,
         // and flushes 0x86 strictly before StartHandoff.
-        serverRx.clear();
-        rxFrames.clear();
-        paneB1->activeTerminal()->requestSendToMobile();
+        serverRx.clear(); rxFrames.clear();
+        paneA1->activeTerminal()->requestSendToMobile();
         QTest::qWait(80);
-        QCOMPARE(ctrl.handoffOwner(), static_cast<QObject *>(&winB));
+        QCOMPARE(ctrl.handoffOwner(), static_cast<QObject *>(&winA));
         QVERIFY(ctrl.isHandoffActive());
-        const auto framesB = rxFrames;
-        int spawnB0Pos = -1, layoutBPos = -1, startBPos = -1;
-        for (int i = 0; i < static_cast<int>(framesB.size()); ++i) {
-            if (const auto *sp = std::get_if<LocalSpawnPaneFrame>(&framesB[static_cast<size_t>(i)]);
-                sp && QString::fromStdString(sp->pane_id) == pB0) {
-                spawnB0Pos = i;
+        int spawnA0Pos = -1, layoutAPos = -1, startAPos = -1;
+        for (int i = 0; i < static_cast<int>(rxFrames.size()); ++i) {
+            if (const auto *sp = std::get_if<LocalSpawnPaneFrame>(&rxFrames[static_cast<size_t>(i)]);
+                sp && QString::fromStdString(sp->pane_id) == pA0) {
+                spawnA0Pos = i;
                 QVERIFY(sp->cols >= 80 && sp->rows >= 24);
-            } else if (const auto *ly = std::get_if<LocalWorkspaceLayoutFrame>(&framesB[static_cast<size_t>(i)])) {
+            } else if (const auto *ly = std::get_if<LocalWorkspaceLayoutFrame>(&rxFrames[static_cast<size_t>(i)])) {
                 const QSet<QString> ids = layoutPaneIds(*ly);
-                QVERIFY(ids.contains(pB0) && ids.contains(pB1) && !ids.contains(pA0) && !ids.contains(pA1));
-                layoutBPos = i;
-            } else if (const auto *pc = std::get_if<LocalPairControlFrame>(&framesB[static_cast<size_t>(i)]);
+                QVERIFY(ids.contains(pA0) && ids.contains(pA1) && !ids.contains(pB0) && !ids.contains(pB1));
+                layoutAPos = i;
+            } else if (const auto *pc = std::get_if<LocalPairControlFrame>(&rxFrames[static_cast<size_t>(i)]);
                        pc && pc->op == PairControlOp::StartHandoff) {
-                startBPos = i;
+                startAPos = i;
             }
         }
-        QVERIFY(spawnB0Pos >= 0 && layoutBPos > spawnB0Pos && startBPos > layoutBPos);
+        QVERIFY(spawnA0Pos >= 0 && layoutAPos > spawnA0Pos && startAPos > layoutAPos);
 
-        // winA is now non-owner; winB pullBack clears owner.
-        QVERIFY(!winA.findChild<WorkspaceLayoutSync *>()->syncNow(/*force=*/true));
-        winB.pullBackAllFromMobile();
+        // winB is now non-owner; winA pullBack clears owner.
+        QVERIFY(!winB.findChild<WorkspaceLayoutSync *>()->syncNow(/*force=*/true));
+        winA.pullBackAllFromMobile();
         QCOMPARE(ctrl.handoffOwner(), static_cast<QObject *>(nullptr));
         QVERIFY(!ctrl.isHandoffActive());
         QLocalServer::removeServer(fakeSock);

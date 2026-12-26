@@ -63,6 +63,11 @@ void TerminalWidget::attachDaemonBackend(GhosttyUnionHandoff::TerminalBackend *b
             this, [this, wasMobileLeased](bool leased, uint64_t /*epoch*/, uint16_t cols, uint16_t rows, const QString &devId) {
                 const bool wasLeased = *wasMobileLeased;
                 *wasMobileLeased = leased;
+                if (cols > 0 && rows > 0) {
+                    // LeaseState carries the authoritative daemon PTY size.
+                    m_appliedPtyCols = cols;
+                    m_appliedPtyRows = rows;
+                }
                 if (m_handoffBanner) {
                     const QString name = m_handoffController ? m_handoffController->deviceNameForId(devId) : QString();
                     m_handoffBanner->setLeasedState(leased, name, cols, rows);

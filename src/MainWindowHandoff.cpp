@@ -22,10 +22,20 @@ void MainWindow::initWorkspaceLayoutSync() {
         connect(m_handoffController, &GhosttyUnionHandoff::MobileHandoffController::pairingCompleted,
                 this, [this](const QString &, const QString &) {
                     const bool dialogHere = m_mobilePairModal && m_mobilePairModal->isVisible();
-                    if (m_handoffController->handoffOwner() != nullptr &&
-                        m_handoffController->handoffOwner() != this &&
-                        !dialogHere) {
-                        return;
+                    if (!dialogHere) {
+                        bool dialogElsewhere = false;
+                        for (const MainWindow *win : openWindows()) {
+                            if (win && win != this && win->m_handoffController == m_handoffController &&
+                                win->mobilePairDialog() && win->mobilePairDialog()->isVisible()) {
+                                dialogElsewhere = true;
+                                break;
+                            }
+                        }
+                        if (dialogElsewhere ||
+                            (m_handoffController->handoffOwner() != nullptr &&
+                             m_handoffController->handoffOwner() != this)) {
+                            return;
+                        }
                     }
                     m_handoffController->setHandoffOwner(this);
                     ensureAllDaemonPanesSpawned();
