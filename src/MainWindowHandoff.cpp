@@ -6,6 +6,8 @@
 
 #include <QTabWidget>
 
+#include <algorithm>
+
 void MainWindow::initWorkspaceLayoutSync() {
 #if GHOSTTY_UNION_HAS_HANDOFF
     GhosttyUnionHandoff::DaemonIpcClient *ipc =
@@ -14,6 +16,48 @@ void MainWindow::initWorkspaceLayoutSync() {
     GhosttyUnionHandoff::DaemonIpcClient *ipc = nullptr;
 #endif
     m_layoutSync = new GhosttyUnionHandoff::WorkspaceLayoutSync(ipc, m_tabs, this);
+    if (m_handoffController) {
+        connect(m_handoffController, &GhosttyUnionHandoff::MobileHandoffController::pairingCompleted,
+                this, [this](const QString &, const QString &) {
+                    ensureAllDaemonPanesSpawned();
+                    syncWorkspaceLayout(/*force=*/true);
+                });
+    }
+}
+
+void MainWindow::ensureAllDaemonPanesSpawned() {
+    if (!m_tabs) {
+        return;
+    }
+    uint16_t fallbackCols = 80;
+    uint16_t fallbackRows = 24;
+    if (auto *cur = currentPane()) {
+        if (TerminalWidget *active = cur->activeTerminal()) {
+            const QSize cell = active->cellSize();
+            const QPoint off = active->activeViewportOffset();
+            const int cw = std::max(1, cell.width());
+            const int ch = std::max(1, cell.height());
+            const int minW = off.x() + active->activeRightPad() + 8 * cw;
+            const int minH = 2 * off.y() + 3 * ch;
+            if (active->isVisible() && active->width() >= minW && active->height() >= minH) {
+                const int availW = active->width() - off.x() - active->activeRightPad();
+                const int availH = active->height() - 2 * off.y();
+                fallbackCols = static_cast<uint16_t>(std::clamp(availW / cw, 80, 1000));
+                fallbackRows = static_cast<uint16_t>(std::clamp(availH / ch, 24, 1000));
+            }
+        }
+    }
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        const auto *pane = qobject_cast<const TerminalTabPane *>(m_tabs->widget(i));
+        if (!pane) {
+            continue;
+        }
+        for (TerminalWidget *term : pane->terminals()) {
+            if (term && term->isDaemonBacked()) {
+                term->ensureDaemonShellSpawned(fallbackCols, fallbackRows);
+            }
+        }
+    }
 }
 
 void MainWindow::syncWorkspaceLayout(bool force) {
@@ -94,6 +138,7 @@ void MainWindow::sendWorkspaceToMobile() {
         openMobilePairDialog();
         return;
     }
-    syncWorkspaceLayout(/*force=*/false);
+    ensureAllDaemonPanesSpawned();
+    syncWorkspaceLayout(/*force=*/true);
     target->requestSendToMobile();
 }

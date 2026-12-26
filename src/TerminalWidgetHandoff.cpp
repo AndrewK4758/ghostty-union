@@ -4,7 +4,11 @@
 #include "TerminalBackend.h"
 
 #include <QMessageBox>
+#include <QPointer>
 #include <QTextStream>
+#include <QTimer>
+
+#include <algorithm>
 
 #if GHOSTTY_UNION_HAS_HANDOFF
 #include "DaemonBackedSession.h"
@@ -133,6 +137,48 @@ void TerminalWidget::requestPullBack() {
     const auto cols = static_cast<uint16_t>(std::clamp(availW / std::max(1, m_cellWidth), 8, 1000));
     const auto rows = static_cast<uint16_t>(std::clamp(availH / std::max(1, m_cellHeight), 3, 1000));
     m_backend->requestAcquireLease(cols, rows, /*force=*/true);
+}
+
+void TerminalWidget::ensureDaemonShellSpawned(uint16_t fallbackCols, uint16_t fallbackRows) {
+    if (!m_startShellPending || hasActivePty() || !isDaemonBacked() || !m_terminal) {
+        return;
+    }
+    m_startShellPending = false;
+    const bool hasValidGeometry =
+        isVisible() &&
+        width() >= m_padX + activeRightPad() + 8 * std::max(1, m_cellWidth) &&
+        height() >= 2 * m_padY + 3 * std::max(1, m_cellHeight);
+    if (hasValidGeometry) {
+        resizeTerminalToWidget();
+    } else {
+        m_cols = std::clamp<uint16_t>(fallbackCols, 8, 1000);
+        m_rows = std::clamp<uint16_t>(fallbackRows, 3, 1000);
+        const int devCw = deviceCellWidth();
+        const int devCh = deviceCellHeight();
+        ghostty_terminal_resize(m_terminal, m_cols, m_rows,
+                                static_cast<uint32_t>(devCw),
+                                static_cast<uint32_t>(devCh));
+        m_appliedVtCols = m_cols;
+        m_appliedVtRows = m_rows;
+        m_appliedVtCellWidth = devCw;
+        m_appliedVtCellHeight = devCh;
+        m_rowCache.clear();
+    }
+    if (!spawnShell(m_pwd)) {
+        QTextStream(stderr) << "ghostty-union: seam_type=UNSOUND_CONDITION "
+                               "event_name=shell.spawn.failed id="
+                            << m_shellProfile.id << " program=" << m_shellProfile.program << "\n";
+        if (!m_exitedEmitted) {
+            m_exitedEmitted = true;
+            const QPointer<TerminalWidget> guard(this);
+            const uint64_t failGen = m_ptyGeneration;
+            QTimer::singleShot(0, this, [guard, failGen]() {
+                if (guard && guard->m_ptyGeneration == failGen) {
+                    Q_EMIT guard->exited(guard.data(), 127);
+                }
+            });
+        }
+    }
 }
 
 void TerminalWidget::detachForWindowClose() {
