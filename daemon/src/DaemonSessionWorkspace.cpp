@@ -58,20 +58,10 @@ std::optional<proto::WorkspaceStateFrame> DaemonSessionStore::applyLocalWorkspac
         if (seen.insert(id).second) next_order.push_back(id);
     }
 
-    bool changed = (next_order != pane_order_);
-    if (!changed) {
-        for (const auto &id : next_order) {
-            const auto old_meta = effectiveTabMeta(id);
-            const auto it = next_tabs.find(id);
-            const PaneTabMetadata new_meta = (it != next_tabs.end()) ? it->second : PaneTabMetadata{};
-            if (old_meta != new_meta) {
-                changed = true;
-                break;
-            }
-        }
-    }
+    const bool changed = !has_scoped_layout_ || next_order != pane_order_ || next_tabs != pane_tabs_;
     if (!changed) return std::nullopt;
 
+    has_scoped_layout_ = true;
     pane_order_ = std::move(next_order);
     pane_tabs_ = std::move(next_tabs);
     return buildWorkspaceState();
@@ -98,6 +88,28 @@ proto::WorkspaceStateFrame DaemonSessionStore::buildWorkspaceState() const {
     proto::WorkspaceStateFrame ws;
     ws.panes.reserve(pane_order_.size());
     for (const auto &id : pane_order_) {
+        if (auto it = panes_.find(id); it != panes_.end()) {
+            auto summary = it->second->buildSummary();
+            const auto tab_meta = effectiveTabMeta(id);
+            summary.tab_id = tab_meta.tab_id;
+            summary.tab_title = tab_meta.tab_title;
+            summary.tab_index = tab_meta.tab_index;
+            ws.panes.push_back(std::move(summary));
+        }
+    }
+    return ws;
+}
+
+bool DaemonSessionStore::isPaneRemoteVisible(std::string_view pane_id) const {
+    return !has_scoped_layout_ || pane_tabs_.contains(std::string(pane_id));
+}
+
+proto::WorkspaceStateFrame DaemonSessionStore::buildRemoteWorkspaceState() const {
+    if (!has_scoped_layout_) return buildWorkspaceState();
+    proto::WorkspaceStateFrame ws;
+    ws.panes.reserve(pane_tabs_.size());
+    for (const auto &id : pane_order_) {
+        if (!pane_tabs_.contains(id)) continue;
         if (auto it = panes_.find(id); it != panes_.end()) {
             auto summary = it->second->buildSummary();
             const auto tab_meta = effectiveTabMeta(id);
@@ -147,6 +159,7 @@ MetaPollResult DaemonSessionStore::pollMetaAndWorkspaceChanges(bool force_all) {
         if (prev_ws == last_ws_track_.end() || prev_ws->second != cur_ws) {
             last_ws_track_[id] = cur_ws;
             out.workspace_state_changed = true;
+            if (isPaneRemoteVisible(id)) out.remote_workspace_state_changed = true;
         }
     }
     return out;

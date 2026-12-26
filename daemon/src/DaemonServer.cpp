@@ -56,12 +56,11 @@ proto::Result<void> DaemonServer::start() {
     });
     relay_->setHandoffStoppedCallback([this](std::string_view dev_id) {
         for (const auto &u : sessions_.releaseMobileLeases(dev_id)) {
-            ipc_.broadcastFrame(u);
-            if (relay_) relay_->broadcastFrame(u);
+            broadcastFrameToPeers(u);
         }
     });
     relay_->setPeerReadyCallback([this](const std::string &device_id) {
-        if (relay_ && !relay_->sendFrameToDevice(device_id, sessions_.buildWorkspaceState())) {
+        if (relay_ && !relay_->sendFrameToDevice(device_id, sessions_.buildRemoteWorkspaceState())) {
             logger_.emitSeam("DELTA_AUDIT_GAP", "handoff.workspace_state.push_failed",
                              "high", "initial_workspace_state_send_failed");
         }
@@ -113,6 +112,19 @@ void DaemonServer::reloadRelayEnvFromDisk() {
     }
 }
 
+void DaemonServer::broadcastFrameToPeers(const proto::FrameVariant &frame) {
+    ipc_.broadcastFrame(frame);
+    if (!relay_) return;
+    if (std::holds_alternative<proto::WorkspaceStateFrame>(frame)) {
+        relay_->broadcastFrame(sessions_.buildRemoteWorkspaceState());
+        return;
+    }
+    if (const auto *ls = std::get_if<proto::LeaseStateFrame>(&frame)) {
+        if (!sessions_.isPaneRemoteVisible(ls->pane_id)) return;
+    }
+    relay_->broadcastFrame(frame);
+}
+
 void DaemonServer::applyActionResult(uint64_t local_client_id,
                                      const std::string &remote_device_id,
                                      const SessionActionResult &res) {
@@ -124,8 +136,7 @@ void DaemonServer::applyActionResult(uint64_t local_client_id,
         }
     }
     for (const auto &f : res.broadcast_frames) {
-        ipc_.broadcastFrame(f);
-        if (relay_) relay_->broadcastFrame(f);
+        broadcastFrameToPeers(f);
     }
 }
 
@@ -154,10 +165,8 @@ void DaemonServer::handlePairControl(uint64_t client_id,
             break;
         case proto::PairControlOp::RevokeDevice: {
             relay_->revokeDevice(req.device_id);
-            const auto lease_updates = sessions_.revokeDevice(req.device_id);
-            for (const auto &u : lease_updates) {
-                ipc_.broadcastFrame(u);
-                relay_->broadcastFrame(u);
+            for (const auto &u : sessions_.revokeDevice(req.device_id)) {
+                broadcastFrameToPeers(u);
             }
             break;
         }
@@ -229,15 +238,12 @@ void DaemonServer::handleLocalFrame(uint64_t client_id, const proto::FrameVarian
         return;
     }
     if (const auto *ws = std::get_if<proto::WorkspaceStateFrame>(&frame)) {
-        const auto canonical = sessions_.reorderFromLocalWorkspaceState(*ws);
-        ipc_.broadcastFrame(canonical);
-        if (relay_) relay_->broadcastFrame(canonical);
+        broadcastFrameToPeers(sessions_.reorderFromLocalWorkspaceState(*ws));
         return;
     }
     if (const auto *layout = std::get_if<proto::LocalWorkspaceLayoutFrame>(&frame)) {
         if (auto canonical = sessions_.applyLocalWorkspaceLayout(*layout)) {
-            ipc_.broadcastFrame(*canonical);
-            if (relay_) relay_->broadcastFrame(*canonical);
+            broadcastFrameToPeers(*canonical);
         }
         return;
     }
@@ -263,7 +269,10 @@ void DaemonServer::handleRemoteFrame(const std::string &device_id,
                                      const proto::FrameVariant &frame) {
     if (const auto *att = std::get_if<proto::PaneAttachFrame>(&frame)) {
         const bool allow_zlib = (att->supported_codecs & proto::kCodecBitZlib) != 0;
-        if (relay_) relay_->subscribeDeviceToPane(device_id, att->pane_id, allow_zlib);
+        if (relay_ && sessions_.findPane(att->pane_id) != nullptr &&
+            sessions_.isPaneRemoteVisible(att->pane_id)) {
+            relay_->subscribeDeviceToPane(device_id, att->pane_id, allow_zlib);
+        }
         applyActionResult(0, device_id, sessions_.handlePaneAttach(*att, device_id, false));
         return;
     }
@@ -299,7 +308,7 @@ void DaemonServer::fanOutPtyOutputs() {
                 ev.pane_id, ev.seq, ev.raw_bytes, ipc_.clientSupportsZlib(cid));
             (void)ipc_.sendFrame(cid, delta);
         }
-        if (relay_) {
+        if (relay_ && sessions_.isPaneRemoteVisible(ev.pane_id)) {
             const auto remote_subs = relay_->subscribersForPane(ev.pane_id);
             for (const auto &did : remote_subs) {
                 const auto delta = DaemonSessionStore::makeDeltaFrame(
@@ -313,9 +322,10 @@ void DaemonServer::fanOutPtyOutputs() {
         ipc_.broadcastFrame(m);
     }
     if (poll_res.workspace_state_changed) {
-        const auto ws = sessions_.buildWorkspaceState();
-        ipc_.broadcastFrame(ws);
-        if (relay_) relay_->broadcastFrame(ws);
+        ipc_.broadcastFrame(sessions_.buildWorkspaceState());
+    }
+    if (poll_res.remote_workspace_state_changed && relay_) {
+        relay_->broadcastFrame(sessions_.buildRemoteWorkspaceState());
     }
 }
 

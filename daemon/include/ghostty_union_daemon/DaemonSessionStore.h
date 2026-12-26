@@ -55,6 +55,7 @@ struct PaneWsTrack {
 struct MetaPollResult {
     std::vector<proto::LocalPaneMetaFrame> meta_updates;
     bool workspace_state_changed{false};
+    bool remote_workspace_state_changed{false};
 };
 
 class DaemonPane {
@@ -113,6 +114,7 @@ public:
     [[nodiscard]] int32_t exitCode() const noexcept { return exit_code_; }
     [[nodiscard]] uint16_t cols() const noexcept { return cols_; }
     [[nodiscard]] uint16_t rows() const noexcept { return rows_; }
+    [[nodiscard]] bool hasResized() const noexcept;
     [[nodiscard]] proto::LeaseHolder leaseHolder() const noexcept { return lease_holder_; }
     [[nodiscard]] const std::string &holderDeviceId() const noexcept { return holder_device_id_; }
     [[nodiscard]] uint64_t leaseEpoch() const noexcept { return lease_epoch_; }
@@ -151,6 +153,7 @@ private:
     std::string history_path_;
     uint16_t cols_{80};
     uint16_t rows_{24};
+    bool has_resized_{false};
 
     mutable std::mutex vt_mutex_;
     proto::TerminalHandle terminal_;
@@ -205,6 +208,8 @@ public:
     std::vector<proto::FrameVariant> revokeDevice(std::string_view device_id);
 
     proto::WorkspaceStateFrame buildWorkspaceState() const;
+    proto::WorkspaceStateFrame buildRemoteWorkspaceState() const;
+    [[nodiscard]] bool isPaneRemoteVisible(std::string_view pane_id) const;
     std::vector<PaneOutputEvent> pollAllPtys();
     void flushAllPtyWrites();
     MetaPollResult pollMetaAndWorkspaceChanges(bool force_all = false);
@@ -234,6 +239,7 @@ private:
     std::unordered_map<std::string, std::unique_ptr<DaemonPane>> panes_;
     std::vector<std::string> pane_order_;
     std::unordered_map<std::string, PaneTabMetadata> pane_tabs_;
+    bool has_scoped_layout_{false};
     std::unordered_map<std::string, proto::LocalPaneMetaFrame> last_meta_;
     std::unordered_map<std::string, PaneWsTrack> last_ws_track_;
     proto::InputDedupLedger dedup_ledger_;

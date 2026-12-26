@@ -73,6 +73,8 @@ public:
                 }
             }
         }
+        env_map.erase("LINES");
+        env_map.erase("COLUMNS");
         for (const auto &[k, v] : spec.env) {
             if (k.empty() || k.find('=') != std::string::npos || hasNul(k) || hasNul(v)) {
                 return {proto::ErrorCode::InvalidArgument, "invalid env entry"};

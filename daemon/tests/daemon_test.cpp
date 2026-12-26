@@ -1,5 +1,6 @@
 #include "DaemonTestUtil.h"
 #include "DaemonRegressionsNet.h"
+#include "DaemonRegressionsResizeScope.h"
 #include "DaemonRegressionsState.h"
 #include "DaemonRegressionsTabs.h"
 #include "DaemonRegressionsWorkspace.h"
@@ -368,6 +369,7 @@ int main() {
     testPtyFailureDedupRelayEnvAuditAndJsonUnicode();
     testInitialWorkspaceStatePushRegressions();
     testTabLayoutFgProcessAndAttachMeta();
+    testResizeReplayEnvAndWindowScope();
     if (g_failures > 0) {
         std::cerr << "daemon_test: " << g_failures << " failure(s)\n";
         return 1;

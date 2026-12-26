@@ -53,6 +53,7 @@ private:
     void applyActionResult(uint64_t local_client_id,
                            const std::string &remote_device_id,
                            const SessionActionResult &res);
+    void broadcastFrameToPeers(const proto::FrameVariant &frame);
     void fanOutPtyOutputs();
     void reloadPairedDevicesFromDisk();
     void reloadRelayEnvFromDisk();
