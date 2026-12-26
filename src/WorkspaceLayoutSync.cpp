@@ -1,4 +1,5 @@
 #include "WorkspaceLayoutSync.h"
+#include "MobileHandoffController.h"
 #include "TerminalTabPane.h"
 #include "TerminalWidget.h"
 
@@ -123,12 +124,16 @@ bool layoutFramesEqual(const ghostty_union::proto::LocalWorkspaceLayoutFrame &a,
 
 WorkspaceLayoutSync::WorkspaceLayoutSync(DaemonIpcClient *ipcClient,
                                          QTabWidget *tabs,
-                                         QObject *parent)
+                                         QObject *parent,
+                                         MobileHandoffController *controller,
+                                         QObject *ownerWindow)
     : QObject(parent),
 #if GHOSTTY_UNION_HAS_HANDOFF
       m_ipc(ipcClient),
 #endif
-      m_tabs(tabs) {
+      m_tabs(tabs),
+      m_controller(controller),
+      m_ownerWindow(ownerWindow) {
 #if !GHOSTTY_UNION_HAS_HANDOFF
     (void)ipcClient;
 #endif
@@ -160,6 +165,13 @@ WorkspaceLayoutSync::WorkspaceLayoutSync(DaemonIpcClient *ipcClient,
 #endif
 }
 
+WorkspaceLayoutSync::~WorkspaceLayoutSync() = default;
+
+bool WorkspaceLayoutSync::canSyncForOwner() const noexcept {
+    return !m_controller || m_controller->handoffOwner() == nullptr ||
+           m_controller->handoffOwner() == m_ownerWindow.data();
+}
+
 void WorkspaceLayoutSync::setTabs(QTabWidget *tabs) {
     m_tabs = tabs;
 }
@@ -176,6 +188,11 @@ bool WorkspaceLayoutSync::syncNow(bool force) {
     return false;
 #else
     if (!m_ipc || !m_ipc->isConnected() || !m_tabs) {
+        return false;
+    }
+    if (!canSyncForOwner()) {
+        m_pendingResetDedup = false;
+        m_coalesceTimer.stop();
         return false;
     }
     const bool effectiveForce = force || m_pendingResetDedup;

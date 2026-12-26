@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "MobileHandoffController.h"
+#include "MobilePairDialog.h"
 #include "TerminalTabPane.h"
 #include "TerminalWidget.h"
 #include "WorkspaceLayoutSync.h"
@@ -15,10 +16,18 @@ void MainWindow::initWorkspaceLayoutSync() {
 #else
     GhosttyUnionHandoff::DaemonIpcClient *ipc = nullptr;
 #endif
-    m_layoutSync = new GhosttyUnionHandoff::WorkspaceLayoutSync(ipc, m_tabs, this);
+    m_layoutSync = new GhosttyUnionHandoff::WorkspaceLayoutSync(
+        ipc, m_tabs, this, m_handoffController.data(), this);
     if (m_handoffController) {
         connect(m_handoffController, &GhosttyUnionHandoff::MobileHandoffController::pairingCompleted,
                 this, [this](const QString &, const QString &) {
+                    const bool dialogHere = m_mobilePairModal && m_mobilePairModal->isVisible();
+                    if (m_handoffController->handoffOwner() != nullptr &&
+                        m_handoffController->handoffOwner() != this &&
+                        !dialogHere) {
+                        return;
+                    }
+                    m_handoffController->setHandoffOwner(this);
                     ensureAllDaemonPanesSpawned();
                     syncWorkspaceLayout(/*force=*/true);
                 });
@@ -101,6 +110,29 @@ void MainWindow::pullBackAllFromMobile() {
         }
     }
     if (m_handoffController) {
+        m_handoffController->clearHandoffOwnerIf(this);
+        if (m_handoffController->handoffOwner() == nullptr) {
+            (void)m_handoffController->stopHandoff();
+        }
+    }
+}
+
+void MainWindow::terminateAllDaemonPanesOnClose() {
+    if (m_tabs) {
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            const auto *pane = qobject_cast<const TerminalTabPane *>(m_tabs->widget(i));
+            if (!pane) {
+                continue;
+            }
+            for (TerminalWidget *term : pane->terminals()) {
+                if (term && term->isDaemonBacked()) {
+                    term->terminateDaemonBackendForClose();
+                }
+            }
+        }
+    }
+    if (m_handoffController && m_handoffController->handoffOwner() == this) {
+        m_handoffController->clearHandoffOwnerIf(this);
         (void)m_handoffController->stopHandoff();
     }
 }
@@ -138,6 +170,7 @@ void MainWindow::sendWorkspaceToMobile() {
         openMobilePairDialog();
         return;
     }
+    m_handoffController->setHandoffOwner(this);
     ensureAllDaemonPanesSpawned();
     syncWorkspaceLayout(/*force=*/true);
     target->requestSendToMobile();

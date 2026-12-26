@@ -9,6 +9,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <memory>
 
 #if GHOSTTY_UNION_HAS_HANDOFF
 #include "DaemonBackedSession.h"
@@ -57,8 +58,11 @@ void TerminalWidget::attachDaemonBackend(GhosttyUnionHandoff::TerminalBackend *b
             this, [this](uint8_t format, const QByteArray &bytes) {
                 applySnapshotSwap(format, bytes);
             });
+    auto wasMobileLeased = std::make_shared<bool>(m_backend->isMobileLeased());
     connect(m_backend, &GhosttyUnionHandoff::TerminalBackend::leaseStateChanged,
-            this, [this](bool leased, uint64_t /*epoch*/, uint16_t cols, uint16_t rows, const QString &devId) {
+            this, [this, wasMobileLeased](bool leased, uint64_t /*epoch*/, uint16_t cols, uint16_t rows, const QString &devId) {
+                const bool wasLeased = *wasMobileLeased;
+                *wasMobileLeased = leased;
                 if (m_handoffBanner) {
                     const QString name = m_handoffController ? m_handoffController->deviceNameForId(devId) : QString();
                     m_handoffBanner->setLeasedState(leased, name, cols, rows);
@@ -75,7 +79,7 @@ void TerminalWidget::attachDaemonBackend(GhosttyUnionHandoff::TerminalBackend *b
                     }
                     m_rowCache.clear();
                     updateRenderState(true);
-                } else if (!leased) {
+                } else if (wasLeased && !leased) {
                     m_resizeCoalesceTimer.start();
                 }
                 update();
@@ -117,6 +121,9 @@ void TerminalWidget::requestSendToMobile() {
         Q_EMIT pairMobileRequested();
         return;
     }
+    // Emit before StartHandoff so the owning MainWindow claims ownership, spawns
+    // lazy background tabs, and flushes LocalWorkspaceLayout in FIFO order first.
+    Q_EMIT sendToMobileRequested(this);
     QString err;
     if (!m_handoffController->startHandoff({}, &err)) {
         QMessageBox::warning(
@@ -125,7 +132,6 @@ void TerminalWidget::requestSendToMobile() {
             err.isEmpty() ? QStringLiteral("Unable to contact session daemon.") : err);
         return;
     }
-    Q_EMIT sendToMobileRequested(this);
 }
 
 void TerminalWidget::requestPullBack() {
@@ -189,6 +195,13 @@ void TerminalWidget::detachForWindowClose() {
 void TerminalWidget::setTerminateOnDestroy() {
     m_detachOnDestroy = false;
     m_preserveHistoryOnDestroy = false;
+}
+
+void TerminalWidget::terminateDaemonBackendForClose() {
+    setTerminateOnDestroy();
+    if (isDaemonBacked() && m_backend) {
+        m_backend->stop(/*detachOnly=*/false);
+    }
 }
 
 void TerminalWidget::applySnapshotSwap(uint8_t format, const QByteArray &bytes) {

@@ -160,7 +160,7 @@ private:
     void applyPendingTabRename(const QString &newName);
     void requestCloseTabAt(int index);
     void presentLeasedClosePrompt(TerminalTabPane *targetPane, TerminalWidget *singleTerm);
-    void detachAllDaemonPanes();
+    void terminateAllDaemonPanesOnClose();
     void ensureAllDaemonPanesSpawned();
     void initWorkspaceLayoutSync();
     void syncWorkspaceLayout(bool force = false);

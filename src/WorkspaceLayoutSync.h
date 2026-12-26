@@ -19,6 +19,7 @@ class QTabWidget;
 namespace GhosttyUnionHandoff {
 
 class DaemonIpcClient;
+class MobileHandoffController;
 
 struct TabLayoutInput {
     QString tabId;
@@ -48,8 +49,10 @@ class WorkspaceLayoutSync final : public QObject {
 public:
     explicit WorkspaceLayoutSync(DaemonIpcClient *ipcClient,
                                  QTabWidget *tabs,
-                                 QObject *parent = nullptr);
-    ~WorkspaceLayoutSync() override = default;
+                                 QObject *parent = nullptr,
+                                 MobileHandoffController *controller = nullptr,
+                                 QObject *ownerWindow = nullptr);
+    ~WorkspaceLayoutSync() override;
 
     void setTabs(QTabWidget *tabs);
     void resetDedup();
@@ -57,10 +60,14 @@ public:
     void scheduleSync(bool resetDedupCache = false);
 
 private:
+    [[nodiscard]] bool canSyncForOwner() const noexcept;
+
 #if GHOSTTY_UNION_HAS_HANDOFF
     QPointer<DaemonIpcClient> m_ipc;
 #endif
     QPointer<QTabWidget> m_tabs;
+    QPointer<MobileHandoffController> m_controller;
+    QPointer<QObject> m_ownerWindow;
     QTimer m_coalesceTimer;
     bool m_pendingResetDedup = false;
 #if GHOSTTY_UNION_HAS_HANDOFF

@@ -1838,7 +1838,14 @@ bool TerminalWidget::spawnShell(const QString &workingDirectory, bool replaceExi
             dplan.env.append({it.key(), it.value()});
         }
         dplan.cwd = workingDirectory;
-        return m_backend->start(dplan, m_paneId, launchReq.paneHistoryPath, m_cols, m_rows);
+        if (!m_backend->start(dplan, m_paneId, launchReq.paneHistoryPath, m_cols, m_rows)) {
+            return false;
+        }
+        m_appliedPtyCols = m_cols;
+        m_appliedPtyRows = m_rows;
+        m_appliedCellWidth = m_cellWidth;
+        m_appliedCellHeight = m_cellHeight;
+        return true;
     }
 
 #ifdef Q_OS_WIN
