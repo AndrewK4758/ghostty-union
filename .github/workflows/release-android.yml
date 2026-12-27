@@ -1,0 +1,200 @@
+name: Release Android (Play Store)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'Positive integer Android versionCode (increment per Play upload)'
+        required: false
+        type: string
+        default: '1'
+      version_name:
+        description: 'Android versionName without leading v (blank defaults to CMakeLists.txt)'
+        required: false
+        type: string
+        default: ''
+      sign_release:
+        description: 'Sign release AAB/APK using repository Play upload keystore secrets (fail-closed)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install host prerequisites and configure JDK 21
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            cmake \
+            curl \
+            g++ \
+            libsodium-dev \
+            ninja-build \
+            pkg-config \
+            unzip \
+            xz-utils \
+            zlib1g-dev
+          if [[ -n "${JAVA_HOME_21_X64:-}" && -x "${JAVA_HOME_21_X64}/bin/java" ]]; then
+            echo "JAVA_HOME=${JAVA_HOME_21_X64}" >> "$GITHUB_ENV"
+            echo "${JAVA_HOME_21_X64}/bin" >> "$GITHUB_PATH"
+          else
+            sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless
+            JAVA_DIR="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
+            echo "JAVA_HOME=${JAVA_DIR}" >> "$GITHUB_ENV"
+          fi
+          SDK_DIR="${ANDROID_HOME:-$HOME/Android/Sdk}"
+          mkdir -p "$SDK_DIR"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "GHOSTTY_UNION_CACHE_DIR=${RUNNER_TEMP}/gu-cache" >> "$GITHUB_ENV"
+
+      - name: Resolve and validate version metadata
+        id: meta
+        env:
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          set -euo pipefail
+          VC="${INPUT_VERSION_CODE:-1}"
+          if ! [[ "$VC" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Error: version_code must be a positive integer, got '$VC'" >&2
+            exit 1
+          fi
+          VN="${INPUT_VERSION_NAME#v}"
+          if [[ -z "$VN" ]]; then
+            VN="$(sed -n 's/^project(ghostty-union VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)"
+          fi
+          if [[ -z "$VN" ]]; then
+            echo "Error: could not resolve version_name from input or CMakeLists.txt" >&2
+            exit 1
+          fi
+          echo "version_code=${VC}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VN}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android native dependencies
+        run: |
+          set -euo pipefail
+          bash mobile/android/scripts/build-native-deps.sh
+
+      - name: Build host libghostty-vt and run host C++ CTest
+        run: |
+          set -euo pipefail
+          source packaging/libghostty-vt.env
+          ZIG_BIN="${GHOSTTY_UNION_CACHE_DIR}/zig-${ZIG_VERSION}/zig"
+          GHOSTTY_SRC="${GHOSTTY_UNION_CACHE_DIR}/ghostty-${GHOSTTY_COMMIT_SHA:0:12}"
+          HOST_VT="${RUNNER_TEMP}/host-libghostty-vt"
+          HOST_BUILD="${RUNNER_TEMP}/android-host-cpp"
+
+          (
+            cd "$GHOSTTY_SRC"
+            "$ZIG_BIN" build \
+              -Demit-lib-vt \
+              -Doptimize=ReleaseFast \
+              -Dcpu=baseline \
+              -Dsimd=false \
+              -Dlib-version-string="$LIBGHOSTTY_VT_VERSION" \
+              --prefix "$HOST_VT"
+          )
+
+          cmake -S mobile/android/app/src/main/cpp -B "$HOST_BUILD" \
+            -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$HOST_VT" \
+            -DCMAKE_BUILD_RPATH="${HOST_VT}/lib"
+          cmake --build "$HOST_BUILD" -j"$(nproc)"
+          ctest --test-dir "$HOST_BUILD" --output-on-failure
+
+      - name: Run Android Gradle unit tests
+        working-directory: mobile/android
+        run: |
+          set -euo pipefail
+          ./gradlew --rerun-tasks testDebugUnitTest --no-daemon
+
+      - name: Build release AAB and APK
+        working-directory: mobile/android
+        env:
+          SIGN_RELEASE: ${{ inputs.sign_release }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          SECRET_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_TMP="${RUNNER_TEMP}/play-upload-keystore.p12"
+          cleanup() {
+            rm -f "$KEYSTORE_TMP"
+          }
+          trap cleanup EXIT
+
+          if [[ "$SIGN_RELEASE" == "true" ]]; then
+            missing=()
+            [[ -n "$SECRET_KEYSTORE_B64" ]] || missing+=("ANDROID_KEYSTORE_BASE64")
+            [[ -n "$SECRET_KEYSTORE_PASS" ]] || missing+=("ANDROID_KEYSTORE_PASSWORD")
+            [[ -n "$SECRET_KEY_ALIAS" ]] || missing+=("ANDROID_KEY_ALIAS")
+            [[ -n "$SECRET_KEY_PASS" ]] || missing+=("ANDROID_KEY_PASSWORD")
+            if [[ ${#missing[@]} -gt 0 ]]; then
+              echo "Error: sign_release=true requires repository secrets: ${missing[*]}" >&2
+              exit 1
+            fi
+            umask 077
+            printf '%s' "$SECRET_KEYSTORE_B64" | base64 --decode > "$KEYSTORE_TMP"
+            chmod 600 "$KEYSTORE_TMP"
+
+            export GHOSTTY_UNION_PLAY_KEYSTORE_FILE="$KEYSTORE_TMP"
+            export GHOSTTY_UNION_PLAY_KEYSTORE_PASSWORD="$SECRET_KEYSTORE_PASS"
+            export GHOSTTY_UNION_PLAY_KEY_ALIAS="$SECRET_KEY_ALIAS"
+            export GHOSTTY_UNION_PLAY_KEY_PASSWORD="$SECRET_KEY_PASS"
+            export GHOSTTY_UNION_REQUIRE_RELEASE_SIGNING="true"
+          else
+            unset GHOSTTY_UNION_PLAY_KEYSTORE_FILE
+            unset GHOSTTY_UNION_PLAY_KEYSTORE_PASSWORD
+            unset GHOSTTY_UNION_PLAY_KEY_ALIAS
+            unset GHOSTTY_UNION_PLAY_KEY_PASSWORD
+            export GHOSTTY_UNION_REQUIRE_RELEASE_SIGNING="false"
+          fi
+
+          ./gradlew :app:bundleRelease :app:assembleRelease \
+            -PversionCode="$VERSION_CODE" \
+            -PversionName="$VERSION_NAME" \
+            --no-daemon
+
+      - name: Scrub temporary keystore file
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/play-upload-keystore.p12"
+
+      - name: Verify Play Store compliance
+        working-directory: mobile/android
+        run: |
+          set -euo pipefail
+          APK_CANDIDATE="app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -f "$APK_CANDIDATE" ]]; then
+            APK_CANDIDATE="app/build/outputs/apk/release/app-release-unsigned.apk"
+          fi
+          ./scripts/check-play-compliance.sh \
+            app/build/outputs/bundle/release/app-release.aab \
+            --apk "$APK_CANDIDATE" \
+            --mapping app/build/outputs/mapping/release/mapping.txt
+
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-play-release-${{ steps.meta.outputs.version_name }}-vc${{ steps.meta.outputs.version_code }}
+          path: |
+            mobile/android/app/build/outputs/bundle/release/app-release.aab
+            mobile/android/app/build/outputs/apk/release/app-release*.apk
+            mobile/android/app/build/outputs/mapping/release/mapping.txt
+            mobile/android/app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip
+          if-no-files-found: error
