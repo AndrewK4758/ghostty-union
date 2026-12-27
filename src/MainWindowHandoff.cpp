@@ -7,8 +7,6 @@
 
 #include <QTabWidget>
 
-#include <algorithm>
-
 void MainWindow::initWorkspaceLayoutSync() {
 #if GHOSTTY_UNION_HAS_HANDOFF
     GhosttyUnionHandoff::DaemonIpcClient *ipc =
@@ -48,24 +46,10 @@ void MainWindow::ensureAllDaemonPanesSpawned() {
     if (!m_tabs) {
         return;
     }
-    uint16_t fallbackCols = 80;
-    uint16_t fallbackRows = 24;
-    if (auto *cur = currentPane()) {
-        if (TerminalWidget *active = cur->activeTerminal()) {
-            const QSize cell = active->cellSize();
-            const QPoint off = active->activeViewportOffset();
-            const int cw = std::max(1, cell.width());
-            const int ch = std::max(1, cell.height());
-            const int minW = off.x() + active->activeRightPad() + 8 * cw;
-            const int minH = 2 * off.y() + 3 * ch;
-            if (active->isVisible() && active->width() >= minW && active->height() >= minH) {
-                const int availW = active->width() - off.x() - active->activeRightPad();
-                const int availH = active->height() - 2 * off.y();
-                fallbackCols = static_cast<uint16_t>(std::clamp(availW / cw, 80, 1000));
-                fallbackRows = static_cast<uint16_t>(std::clamp(availH / ch, 24, 1000));
-            }
-        }
-    }
+    // Spawn unvisited background tabs at a portrait-safe baseline; visible
+    // desktop tabs resize to their actual geometry when spawned or shown.
+    constexpr uint16_t fallbackCols = 80;
+    constexpr uint16_t fallbackRows = 24;
     for (int i = 0; i < m_tabs->count(); ++i) {
         const auto *pane = qobject_cast<const TerminalTabPane *>(m_tabs->widget(i));
         if (!pane) {
