@@ -37,6 +37,7 @@ class SessionStateMachine(
     internal var skewEpochsRemaining: ArrayDeque<Long> = ArrayDeque()
     internal var pendingReconnectFlushPane: String? = null
     internal var awaitingResyncTelemetryPane: String? = null
+    internal val idleRedraw = IdlePromptRedrawTracker()
 
     private var lastNetworkHandle: Long = -1L
     private var nextPingNonce: Long = 1L
@@ -126,25 +127,26 @@ class SessionStateMachine(
     fun selectPane(paneId: String) {
         val pane = panes.find { it.paneId == paneId }
         val slot = primary
+        val connected = slot != null && status == ConnectionStatus.CONNECTED
         if (activePaneId != paneId) {
+            idleRedraw.clear()
             activePaneId = paneId
             formatterRetriedPanes.remove(paneId)
             lastSeenSeqByPane.remove(paneId)
-            terminalSink.applyFormatterSnapshot(
-                ByteArray(0),
-                desiredCols.coerceAtLeast(8),
-                desiredRows.coerceAtLeast(3)
-            )
-            if (slot != null && status == ConnectionStatus.CONNECTED) {
-                sendPaneAttach(slot, paneId, forceFormatter = false)
-                if (pane != null && pane.alive && pane.leaseHolder != LeaseHolder.MOBILE) {
+            val willAcquireLease = pane != null && pane.alive && pane.leaseHolder != LeaseHolder.MOBILE
+            val resetCols = (if (willAcquireLease) desiredCols else pane?.cols ?: desiredCols).coerceAtLeast(8)
+            val resetRows = (if (willAcquireLease) desiredRows else pane?.rows ?: desiredRows).coerceAtLeast(3)
+            terminalSink.applyFormatterSnapshot(ByteArray(0), resetCols, resetRows)
+            if (connected) {
+                if (willAcquireLease) {
+                    idleRedraw.armIfEligible(pane, desiredCols, inputQueue.pendingCount(paneId))
                     requestLease(slot, pane, desiredCols, desiredRows, force = true)
                 }
+                sendPaneAttach(slot, paneId, forceFormatter = false)
             }
             publishUi()
-        } else if (slot != null && status == ConnectionStatus.CONNECTED &&
-            pane != null && pane.alive && pane.leaseHolder != LeaseHolder.MOBILE
-        ) {
+        } else if (connected && pane != null && pane.alive && pane.leaseHolder != LeaseHolder.MOBILE) {
+            idleRedraw.armIfEligible(pane, desiredCols, inputQueue.pendingCount(paneId))
             requestLease(slot, pane, desiredCols, desiredRows, force = true)
         }
     }
@@ -160,6 +162,7 @@ class SessionStateMachine(
     fun sendUserInput(bytes: ByteArray): Boolean {
         val paneId = activePaneId ?: return false
         if (bytes.isEmpty()) return false
+        idleRedraw.clearIfPane(paneId)
         val item = inputQueue.enqueue(paneId, bytes) ?: return false
         if (terminalSink.scrollToBottom()) {
             publishUi()
@@ -204,6 +207,10 @@ class SessionStateMachine(
         val paneId = activePaneId ?: return
         val slot = primary ?: return
         val pane = panes.find { it.paneId == paneId } ?: return
+        if (status != ConnectionStatus.CONNECTED || !pane.alive) return
+        if (pane.leaseHolder != LeaseHolder.MOBILE) {
+            idleRedraw.armIfEligible(pane, desiredCols, inputQueue.pendingCount(paneId))
+        }
         requestLease(slot, pane, desiredCols, desiredRows, force = true)
     }
 
@@ -231,6 +238,7 @@ class SessionStateMachine(
         pausedForScreenOff = false
         pendingReconnectFlushPane = null
         awaitingResyncTelemetryPane = null
+        idleRedraw.clear()
         status = ConnectionStatus.DISCONNECTED
         statusDetail = ""
         publishUi()
@@ -353,6 +361,7 @@ class SessionStateMachine(
         overlap = null
         primary?.let { closeSlot(it) }
         primary = null
+        idleRedraw.clear()
     }
 
     internal fun emitEvent(seam: ObservabilitySeamType, name: String, detail: String) {

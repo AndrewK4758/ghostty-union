@@ -170,37 +170,40 @@ class PaneSwitchingAndLeaseTest {
         sock.simulateInbound(wrapTransport(encodePaneDelta(pane1, 10L, "pane1-screen")))
         assertEquals(listOf("pane1-screen"), sink.appliedDeltas)
 
-        // Switch pane1 -> pane2: wipes shared buffer, attaches seq 0, auto-acquires mobile lease with force=true.
+        // Switch pane1 -> pane2: wipes shared buffer, acquires lease FIRST, then attaches seq 0.
         val beforeSwitch1 = sock.sentRemoteFrames().size
         sm.selectPane(pane2)
         assertEquals(pane2, sm.snapshot().activePaneId)
-        assertEquals(listOf(Triple(0, 80, 24)), sink.formatterResets)
+        assertEquals(listOf(Triple(0, 120, 40), Triple(0, 80, 24)), sink.formatterResets)
 
         val switch1Frames = sock.sentRemoteFrames().drop(beforeSwitch1)
-        val attach2 = switch1Frames.filterIsInstance<RemoteWireFrame.PaneAttach>().single()
-        assertEquals(pane2, attach2.paneId)
-        assertEquals(0L, attach2.lastSeenSeq)
-        val lease2 = switch1Frames.filterIsInstance<RemoteWireFrame.LeaseAcquire>().single()
+        assertEquals(2, switch1Frames.size)
+        val lease2 = switch1Frames[0] as RemoteWireFrame.LeaseAcquire
+        val attach2 = switch1Frames[1] as RemoteWireFrame.PaneAttach
         assertEquals(pane2, lease2.paneId)
         assertEquals(5L, lease2.expectedEpoch)
         assertTrue(lease2.force)
+        assertEquals(pane2, attach2.paneId)
+        assertEquals(0L, attach2.lastSeenSeq)
+        assertFalse(attach2.forceFormatter)
 
         sock.simulateInbound(wrapTransport(encodePaneDelta(pane2, 22L, "pane2-screen")))
 
-        // Switch pane2 -> pane1: MUST clear lastSeenSeqByPane[pane1] (send lastSeenSeq=0), wipe buffer, and auto-take lease!
+        // Switch pane2 -> pane1: MUST clear lastSeenSeqByPane[pane1] (send lastSeenSeq=0), wipe buffer, and acquire lease before attach!
         val beforeSwitch2 = sock.sentRemoteFrames().size
         sm.selectPane(pane1)
         assertEquals(pane1, sm.snapshot().activePaneId)
-        assertEquals(2, sink.formatterResets.size)
-        assertEquals(Triple(0, 80, 24), sink.formatterResets[1])
+        assertEquals(3, sink.formatterResets.size)
+        assertEquals(Triple(0, 80, 24), sink.formatterResets[2])
 
         val switch2Frames = sock.sentRemoteFrames().drop(beforeSwitch2)
-        val attach1 = switch2Frames.filterIsInstance<RemoteWireFrame.PaneAttach>().single()
-        assertEquals(pane1, attach1.paneId)
-        assertEquals(0L, attach1.lastSeenSeq)
-        val lease1 = switch2Frames.filterIsInstance<RemoteWireFrame.LeaseAcquire>().single()
+        assertEquals(2, switch2Frames.size)
+        val lease1 = switch2Frames[0] as RemoteWireFrame.LeaseAcquire
+        val attach1 = switch2Frames[1] as RemoteWireFrame.PaneAttach
         assertEquals(pane1, lease1.paneId)
         assertTrue(lease1.force)
+        assertEquals(pane1, attach1.paneId)
+        assertEquals(0L, attach1.lastSeenSeq)
     }
 
     @Test
@@ -214,9 +217,10 @@ class PaneSwitchingAndLeaseTest {
         )
 
         // Re-tap active Desktop-leased pane1 -> sends LeaseAcquire(force=true) without clearing buffer or re-attaching.
+        val resetsBeforeRetap = sink.formatterResets.size
         val beforeRetap = sock.sentRemoteFrames().size
         sm.selectPane(pane1)
-        assertTrue(sink.formatterResets.isEmpty())
+        assertEquals(resetsBeforeRetap, sink.formatterResets.size)
         val retapFrames = sock.sentRemoteFrames().drop(beforeRetap)
         assertTrue(retapFrames.filterIsInstance<RemoteWireFrame.PaneAttach>().isEmpty())
         val lease1 = retapFrames.filterIsInstance<RemoteWireFrame.LeaseAcquire>().single()

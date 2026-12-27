@@ -88,7 +88,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
             is RemoteWireFrame.Ping -> sm.sendEncrypted(slot, RemoteWireFrame.Pong(frame.nonce))
             is RemoteWireFrame.Pong -> handlePong(slot, frame)
             is RemoteWireFrame.WorkspaceState -> handleWorkspaceState(slot, frame)
-            is RemoteWireFrame.PaneDelta -> handlePaneDelta(frame)
+            is RemoteWireFrame.PaneDelta -> handlePaneDelta(slot, frame)
             is RemoteWireFrame.PaneSnapshotBegin -> handleSnapshotBegin(frame)
             is RemoteWireFrame.PaneSnapshotChunk -> handleSnapshotChunk(frame)
             is RemoteWireFrame.PaneSnapshotEnd -> handleSnapshotEnd(slot, frame)
@@ -109,6 +109,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         if (slot !== sm.primary) return
         sm.closeSlot(slot)
         sm.primary = null
+        sm.idleRedraw.clear()
         if (sm.pausedForScreenOff) return
 
         when (code) {
@@ -150,6 +151,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         if (slot !== sm.primary) return
         sm.closeSlot(slot)
         sm.primary = null
+        sm.idleRedraw.clear()
         if (httpStatus == 401 || httpStatus == 403) {
             sm.emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "relay_http_$httpStatus")
             sm.status = ConnectionStatus.AUTH_ERROR
@@ -185,27 +187,32 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         sm.panes = ws.panes
         val prevActive = sm.activePaneId
         if (prevActive == null || sm.panes.none { it.paneId == prevActive }) {
-            val first = sm.panes.firstOrNull()?.paneId
-            sm.activePaneId = first
-            if (prevActive != null) {
+            val first = sm.panes.firstOrNull()
+            sm.activePaneId = first?.paneId
+            sm.idleRedraw.clear()
+            if (first != null) {
+                sm.terminalSink.applyFormatterSnapshot(
+                    ByteArray(0),
+                    first.cols.coerceAtLeast(8),
+                    first.rows.coerceAtLeast(3)
+                )
+                sm.formatterRetriedPanes.remove(first.paneId)
+                sm.lastSeenSeqByPane.remove(first.paneId)
+                if (slot === sm.primary) {
+                    sm.sendPaneAttach(slot, first.paneId, forceFormatter = false)
+                }
+            } else if (prevActive != null) {
                 sm.terminalSink.applyFormatterSnapshot(
                     ByteArray(0),
                     sm.desiredCols.coerceAtLeast(8),
                     sm.desiredRows.coerceAtLeast(3)
                 )
-                if (first != null) {
-                    sm.formatterRetriedPanes.remove(first)
-                    sm.lastSeenSeqByPane.remove(first)
-                }
-            }
-            if (first != null && slot === sm.primary) {
-                sm.sendPaneAttach(slot, first, forceFormatter = false)
             }
         }
         sm.publishUi()
     }
 
-    private fun handlePaneDelta(delta: RemoteWireFrame.PaneDelta) {
+    private fun handlePaneDelta(slot: SessionSlot, delta: RemoteWireFrame.PaneDelta) {
         if (delta.paneId != sm.activePaneId) return
         val last = sm.lastSeenSeqByPane[delta.paneId] ?: 0L
         if (delta.seq <= last) return
@@ -220,11 +227,15 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         }
         if (sm.terminalSink.applyDelta(plain)) {
             sm.lastSeenSeqByPane[delta.paneId] = delta.seq
-            if (sm.awaitingResyncTelemetryPane == delta.paneId) {
+            val resyncCompleted = sm.awaitingResyncTelemetryPane == delta.paneId
+            if (resyncCompleted) {
                 sm.awaitingResyncTelemetryPane = null
                 sm.emitEvent(ObservabilitySeamType.RULE_DIVERGENCE, "handoff.resync.path", "delta_replay")
             }
             sm.publishUi()
+            if (resyncCompleted) {
+                maybeSendIdlePromptRedraw(slot, delta.paneId)
+            }
         }
     }
 
@@ -285,6 +296,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         if (ok) {
             sm.lastSeenSeqByPane[end.paneId] = end.snapshotSeq
             sm.publishUi()
+            maybeSendIdlePromptRedraw(slot, end.paneId)
         }
     }
 
@@ -317,6 +329,21 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
             flushPendingInputs(slot, ls.paneId)
         }
         sm.publishUi()
+        if (sm.awaitingResyncTelemetryPane != ls.paneId) {
+            maybeSendIdlePromptRedraw(slot, ls.paneId)
+        }
+    }
+
+    private fun maybeSendIdlePromptRedraw(slot: SessionSlot, paneId: String) {
+        if (sm.idleRedraw.pendingPaneId != paneId || slot !== sm.primary ||
+            sm.status != ConnectionStatus.CONNECTED
+        ) return
+        val pane = sm.panes.find { it.paneId == paneId }
+        val ready = sm.idleRedraw.consumeIfReadyAndSafe(
+            paneId, sm.activePaneId, sm.awaitingResyncTelemetryPane,
+            pane, sm.inputQueue.pendingCount(paneId)
+        ) { sm.terminalSink.currentRenderFrame() }
+        if (ready) sm.sendUserInput(byteArrayOf(IdlePromptRedrawTracker.CTRL_L))
     }
 
     private fun flushPendingInputs(slot: SessionSlot, paneId: String) {
@@ -330,6 +357,9 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
 
     private fun handleWireError(slot: SessionSlot, err: RemoteWireFrame.Error) {
         sm.lastErrorReason = err.reason
+        if (err.code != 15) {
+            sm.leaseAcquireInFlightPane?.let { sm.idleRedraw.clearIfPane(it) }
+        }
         sm.leaseAcquireInFlightPane = null
         if (err.code == 4 || err.code == 5 || err.code == 2) {
             sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", err.reason)
