@@ -40,8 +40,8 @@ A native Qt6 Widgets cross-platform terminal emulator (**Linux**, **WSL2**, **ma
 ### Desktop-to-Mobile Session Handoff
 - **Opt-in persistent daemon & blind E2EE relay:** Enable `[session].daemon_enabled = true` and configure `[mobile]` to attach panes to `ghostty-uniond` and relay opaque end-to-end encrypted (`Noise_XX` pairing, `Noise_IK` reconnect) traffic through the zero-knowledge relay (`relay/`).
 - **One-click desktop workspace transfer:** Use the top-right setup menu's **Send Workspace to Mobile** (automatically spawns pending daemon tabs so the entire desktop workspace appears on mobile) and **Pull Back All from Mobile** (reclaims all leased panes and stops handoff), or send/pull individual panes from the tab context menu.
-- **Android companion app:** Powered by `libghostty-vt` over JNI with bundled `FiraCode Nerd Font Mono`, Gboard direct input plus a multiline prompt composer, a mirrored desktop tab-to-pane bottom sheet displaying running foreground program names, automatic cursor scroll above the soft keyboard, and a Mobile Settings **Allow screenshots** toggle (fail-closed `FLAG_SECURE` default).
-- See [`docs/mobile-handoff.md`](docs/mobile-handoff.md) for architecture, configuration, self-hosting, Android builds, and security details.
+- **Android companion app:** Independent open-source companion app (`io.github.andrewk4758.ghosttyunion`) powered by `libghostty-vt` over JNI with bundled `FiraCode Nerd Font Mono`, Gboard direct input plus a multiline prompt composer, a mirrored desktop tab-to-pane bottom sheet displaying running foreground program names, automatic cursor scroll above the soft keyboard, and a Mobile Settings **Allow screenshots** toggle (fail-closed `FLAG_SECURE` default).
+- See [`docs/mobile-handoff.md`](docs/mobile-handoff.md) for architecture, configuration, self-hosting, Android builds, and security details, [`docs/play-store-release.md`](docs/play-store-release.md) for Google Play release builds, and [`PRIVACY.md`](PRIVACY.md) for the Android privacy policy.
 
 ---
 
@@ -412,7 +412,9 @@ ghostty-union --help                  # Show CLI options
 ├── libs/proto/              # Pure C++20 framing, Noise XX/IK crypto, snapshot codec, & resync state machine
 ├── daemon/                  # Opt-in persistent session daemon (ghostty-uniond) & local IPC server
 ├── relay/                   # Stateless blind WebSocket relay container (ghostty-union-relay, zero plaintext access)
-├── mobile/android/          # Android companion app (Kotlin/Compose + JNI libghostty-vt + bundled Nerd Font)
+├── mobile/android/          # Android companion app (io.github.andrewk4758.ghosttyunion; Kotlin/Compose + JNI libghostty-vt)
+├── PRIVACY.md               # Public Android companion app privacy policy
 ├── docs/mobile-handoff.md   # End-to-end mobile handoff, relay self-hosting, Android build, & security guide
+├── docs/play-store-release.md # Google Play signing, compliance verification, & publishing checklist
 └── tests/                   # QtTest suites: config, keybinds, config_ui, config_reload, help_guide, workspace_{store,ui}, command_tracker, vpn, smoke
 ```

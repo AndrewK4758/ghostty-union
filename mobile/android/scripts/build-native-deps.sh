@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reproducible zero-sudo builder for Android native dependencies:
-#   - Android cmdline-tools, NDK 27.2.12479018, CMake 3.31.6, Android 35 SDK
+#   - Android cmdline-tools, NDK 27.2.12479018, CMake 3.31.6, Android 36 SDK
 #   - Pinned Zig 0.17.0 & libghostty-vt 1.1.0 (arm64-v8a, x86_64, 16 KB aligned, unversioned SONAME)
 #   - Pinned libsodium 1.0.22 static libraries (arm64-v8a, x86_64)
 set -euo pipefail
@@ -66,13 +66,13 @@ if [[ ! -x "$SDKMGR" ]]; then
     rm -rf "$TMP_UNZIP"
 fi
 
-# 2. Ensure NDK, CMake (>= 3.24), Android 35 platform & build-tools
+# 2. Ensure NDK, CMake (>= 3.24), Android 36 platform & build-tools
 NDK_DIR="$ANDROID_HOME/ndk/$NDK_VERSION"
 MISSING_PKGS=()
 [[ -d "$NDK_DIR" ]] || MISSING_PKGS+=("ndk;$NDK_VERSION")
 [[ -d "$ANDROID_HOME/cmake/$CMAKE_VERSION" ]] || MISSING_PKGS+=("cmake;$CMAKE_VERSION")
-[[ -d "$ANDROID_HOME/platforms/android-35" ]] || MISSING_PKGS+=("platforms;android-35")
-[[ -d "$ANDROID_HOME/build-tools/35.0.0" ]] || MISSING_PKGS+=("build-tools;35.0.0")
+[[ -d "$ANDROID_HOME/platforms/android-36" ]] || MISSING_PKGS+=("platforms;android-36")
+[[ -d "$ANDROID_HOME/build-tools/36.0.0" ]] || MISSING_PKGS+=("build-tools;36.0.0")
 
 if [[ ${#MISSING_PKGS[@]} -gt 0 ]]; then
     echo "[android-deps] Installing SDK packages: ${MISSING_PKGS[*]}"
