@@ -137,7 +137,7 @@ private Q_SLOTS:
         const SessionWindowState state = makeThreeTabState(m_iso.rootPath(), p0a, p0b, p1, p2);
 
         MainWindow mw(state, nullptr, std::nullopt, cfg, {}, {}, nullptr, nullptr, &ctrl);
-        mw.resize(960, 620);
+        mw.resize(1280, 720);
         mw.show();
         QVERIFY(QTest::qWaitForWindowExposed(&mw));
 
@@ -165,9 +165,13 @@ private Q_SLOTS:
         QCOMPARE(tab0->terminals()[0]->size(), QSize(0, 0));
         QTRY_VERIFY_WITH_TIMEOUT(lastWs.panes.size() == 1, 3000);
         QCOMPARE(QString::fromStdString(lastWs.panes[0].pane_id), p2);
+        QVERIFY2(lastWs.panes[0].cols > 100,
+                 qPrintable(QStringLiteral("expected wide active tab >100 cols, got %1x%2")
+                                .arg(lastWs.panes[0].cols)
+                                .arg(lastWs.panes[0].rows)));
 
-        // Send Workspace to Mobile eagerly spawns all hidden daemon panes with sane dimensions
-        // and pushes exact desktop tab order before StartHandoff.
+        // Send Workspace to Mobile eagerly spawns all hidden daemon panes at fixed
+        // 80x24 portrait baseline and pushes exact desktop tab order before StartHandoff.
         mw.sendWorkspaceToMobile();
         QVERIFY(ctrl.isHandoffActive());
         QTRY_VERIFY_WITH_TIMEOUT(
@@ -188,17 +192,25 @@ private Q_SLOTS:
         QCOMPARE(lastWs.panes[3].tab_index, uint32_t{2});
 
         for (const auto &ps : lastWs.panes) {
-            QVERIFY2(ps.cols >= 80 && ps.rows >= 24,
-                     qPrintable(QStringLiteral("pane %1 had tiny dims %2x%3")
-                                    .arg(QString::fromStdString(ps.pane_id))
-                                    .arg(ps.cols)
-                                    .arg(ps.rows)));
+            const QString pid = QString::fromStdString(ps.pane_id);
+            if (pid == p2) {
+                QVERIFY2(ps.cols > 100 && ps.rows >= 24,
+                         qPrintable(QStringLiteral("active pane %1 lost desktop dims %2x%3")
+                                        .arg(pid)
+                                        .arg(ps.cols)
+                                        .arg(ps.rows)));
+            } else {
+                QCOMPARE(ps.cols, uint16_t{80});
+                QCOMPARE(ps.rows, uint16_t{24});
+            }
         }
 
-        // Switching to previously hidden tab 0 does not double-spawn panes.
+        // Switching to previously hidden tabs does not double-spawn and resizes to desktop.
         tabs->setCurrentIndex(0);
         QTest::qWait(80);
         QCOMPARE(lastWs.panes.size(), size_t{4});
+        tabs->setCurrentIndex(1);
+        QTRY_VERIFY_WITH_TIMEOUT(lastWs.panes.size() == 4 && lastWs.panes[2].cols > 100, 3000);
 
         for (const QString &pid : {p0a, p0b, p1, p2}) {
             QVERIFY(ctrl.ipcClient()->sendTerminatePane(pid, 15));
@@ -239,20 +251,28 @@ private Q_SLOTS:
         const SessionWindowState state = makeThreeTabState(m_iso.rootPath(), p0a, p0b, p1, p2);
 
         MainWindow mw(state, nullptr, std::nullopt, cfg, {}, {}, nullptr, nullptr, &ctrl);
-        mw.resize(960, 620);
+        mw.resize(1280, 720);
         mw.show();
         QVERIFY(QTest::qWaitForWindowExposed(&mw));
         QTest::qWait(80);
 
-        // Only active tab 2 should have spawned prior to pairing completion.
+        // Only active tab 2 should have spawned prior to pairing completion, at desktop width.
         const auto preFrames = drainDecodedFrames(serverRx);
         QSet<QString> preSpawns;
+        uint16_t activeCols = 0;
         for (const auto &f : preFrames) {
             if (const auto *sp = std::get_if<LocalSpawnPaneFrame>(&f)) {
-                preSpawns.insert(QString::fromStdString(sp->pane_id));
+                const QString pid = QString::fromStdString(sp->pane_id);
+                preSpawns.insert(pid);
+                if (pid == p2) {
+                    activeCols = sp->cols;
+                }
             }
         }
         QVERIFY(preSpawns.contains(p2));
+        QVERIFY2(activeCols > 100,
+                 qPrintable(QStringLiteral("expected wide active spawn >100 cols, got %1")
+                                .arg(activeCols)));
         QVERIFY(!preSpawns.contains(p0a));
         QVERIFY(!preSpawns.contains(p0b));
         QVERIFY(!preSpawns.contains(p1));
@@ -300,11 +320,8 @@ private Q_SLOTS:
         QVERIFY(spawnPos.contains(p0a) && spawnPos.contains(p0b) && spawnPos.contains(p1));
         QVERIFY(!spawnPos.contains(p2));
         for (const auto &sp : spawns) {
-            QVERIFY2(sp.cols >= 80 && sp.rows >= 24,
-                     qPrintable(QStringLiteral("hidden spawn %1 had tiny dims %2x%3")
-                                    .arg(QString::fromStdString(sp.pane_id))
-                                    .arg(sp.cols)
-                                    .arg(sp.rows)));
+            QCOMPARE(sp.cols, uint16_t{80});
+            QCOMPARE(sp.rows, uint16_t{24});
         }
         QVERIFY(layoutPos > spawnPos[p0a]);
         QVERIFY(layoutPos > spawnPos[p0b]);
@@ -318,15 +335,24 @@ private Q_SLOTS:
         QCOMPARE(QString::fromStdString(layoutFrame.tabs[2].tab_title), QStringLiteral("GHOSTTY-UNION"));
         QCOMPARE(layoutFrame.tabs[2].tab_index, uint32_t{2});
 
-        // Showing tab 0 afterward does not spawn a second shell.
+        // Showing tabs 0 and 1 afterward does not spawn a second shell and resizes tab 1.
         serverRx.clear();
         auto *tabs = mw.findChild<QTabWidget *>();
         QVERIFY(tabs != nullptr);
         tabs->setCurrentIndex(0);
         QTest::qWait(80);
+        tabs->setCurrentIndex(1);
+        QTest::qWait(80);
+        bool sawTab1Resize = false;
         for (const auto &f : drainDecodedFrames(serverRx)) {
             QVERIFY(!std::holds_alternative<LocalSpawnPaneFrame>(f));
+            if (const auto *acq = std::get_if<LeaseAcquireFrame>(&f)) {
+                if (QString::fromStdString(acq->pane_id) == p1 && acq->cols > 100) {
+                    sawTab1Resize = true;
+                }
+            }
         }
+        QVERIFY(sawTab1Resize);
 
         QLocalServer::removeServer(fakeSock);
     }
