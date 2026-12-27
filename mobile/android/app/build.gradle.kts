@@ -1,20 +1,107 @@
+import java.io.File
+import java.util.Properties
+import org.gradle.api.GradleException
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val cmakeVersionRegex = Regex("""^project\(ghostty-union\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)\b""")
+val defaultAppVersionName = rootProject.file("../../CMakeLists.txt")
+    .takeIf { it.isFile }
+    ?.useLines { lines ->
+        lines.mapNotNull { cmakeVersionRegex.find(it.trim())?.groupValues?.get(1) }.firstOrNull()
+    }
+    ?: "1.7.3"
+
+val gradleVersionCodeProp = providers.gradleProperty("versionCode").orNull
+val rawVersionCode = gradleVersionCodeProp?.trim()
+    ?: System.getenv("GHOSTTY_UNION_ANDROID_VERSION_CODE")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: "1"
+val resolvedVersionCode = rawVersionCode.toIntOrNull()?.takeIf { it > 0 }
+    ?: throw GradleException(
+        "Invalid Android versionCode '$rawVersionCode': must be a positive integer " +
+            "(pass -PversionCode=<int> or GHOSTTY_UNION_ANDROID_VERSION_CODE)."
+    )
+
+val gradleVersionNameProp = providers.gradleProperty("versionName").orNull
+val rawVersionName = gradleVersionNameProp
+    ?: System.getenv("GHOSTTY_UNION_ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() }
+val resolvedVersionName = if (rawVersionName != null) {
+    rawVersionName.trim().takeIf { it.isNotEmpty() }
+        ?: throw GradleException(
+            "Invalid Android versionName: must not be blank " +
+                "(pass -PversionName=<version> or GHOSTTY_UNION_ANDROID_VERSION_NAME)."
+        )
+} else {
+    defaultAppVersionName
+}
+
+val localProps = Properties().apply {
+    val localPropsFile = rootProject.file("local.properties")
+    if (localPropsFile.isFile) {
+        localPropsFile.inputStream().use { load(it) }
+    }
+}
+
+fun readSigningProp(key: String): String? =
+    System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localProps.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+
+val signingKeystorePath = readSigningProp("GHOSTTY_UNION_PLAY_KEYSTORE_FILE")
+val signingKeystorePassword = readSigningProp("GHOSTTY_UNION_PLAY_KEYSTORE_PASSWORD")
+val signingKeyAlias = readSigningProp("GHOSTTY_UNION_PLAY_KEY_ALIAS")
+val signingKeyPassword = readSigningProp("GHOSTTY_UNION_PLAY_KEY_PASSWORD")
+
+val signingProps = linkedMapOf(
+    "GHOSTTY_UNION_PLAY_KEYSTORE_FILE" to signingKeystorePath,
+    "GHOSTTY_UNION_PLAY_KEYSTORE_PASSWORD" to signingKeystorePassword,
+    "GHOSTTY_UNION_PLAY_KEY_ALIAS" to signingKeyAlias,
+    "GHOSTTY_UNION_PLAY_KEY_PASSWORD" to signingKeyPassword
+)
+val missingSigningKeys = signingProps.filterValues { it == null }.keys
+val anySigningKeyPresent = signingProps.values.any { it != null }
+val resolvedKeystoreFile = signingKeystorePath?.let { path ->
+    File(path).let { candidate -> if (candidate.isAbsolute) candidate else rootProject.file(path) }
+}
+val hasValidReleaseSigning =
+    missingSigningKeys.isEmpty() && resolvedKeystoreFile != null && resolvedKeystoreFile.isFile
+
+val requireReleaseSigning =
+    (providers.gradleProperty("requireReleaseSigning").orNull
+        ?: System.getenv("GHOSTTY_UNION_REQUIRE_RELEASE_SIGNING"))
+        ?.trim()
+        ?.equals("true", ignoreCase = true) == true
+
+if (requireReleaseSigning || anySigningKeyPresent) {
+    if (missingSigningKeys.isNotEmpty()) {
+        throw GradleException(
+            "Android release signing configuration is incomplete. Missing: " +
+                "${missingSigningKeys.joinToString(", ")}. Set all four values in " +
+                "mobile/android/local.properties or environment variables."
+        )
+    }
+    if (resolvedKeystoreFile == null || !resolvedKeystoreFile.isFile) {
+        throw GradleException(
+            "Android release signing keystore file does not exist: " +
+                "${resolvedKeystoreFile?.path ?: signingKeystorePath}"
+        )
+    }
+}
+
 android {
     namespace = "com.ghosttyunion.android"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        applicationId = "com.ghosttyunion.android"
+        applicationId = "io.github.andrewk4758.ghosttyunion"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        targetSdk = 36
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -28,9 +115,31 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            if (hasValidReleaseSigning) {
+                storeFile = resolvedKeystoreFile
+                storePassword = signingKeystorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            ndk {
+                debugSymbolLevel = "SYMBOL_TABLE"
+            }
+            if (hasValidReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
             isDebuggable = true

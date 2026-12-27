@@ -135,17 +135,19 @@ Store desktop credentials outside version control in `~/.config/ghostty-union/re
 
 ## Android Companion App
 
-The Android client lives under `mobile/android/` (`minSdk 26`, `targetSdk 35`, `arm64-v8a` and `x86_64`, Kotlin/Compose + C++20 JNI).
+The Android client lives under `mobile/android/` (Play Store `applicationId` `io.github.andrewk4758.ghosttyunion`, Gradle `namespace` `com.ghosttyunion.android`, `minSdk 26`, `targetSdk 36`, `arm64-v8a` and `x86_64`, Kotlin/Compose + C++20 JNI). See [`play-store-release.md`](play-store-release.md) for signed App Bundle (`.aab`) release builds and Play Console publishing, and [`../PRIVACY.md`](../PRIVACY.md) for the public Android privacy policy.
 
 ### Build Native Dependencies & APK
 
-[`../mobile/android/scripts/build-native-deps.sh`](../mobile/android/scripts/build-native-deps.sh) downloads and SHA-256-verifies Android cmdline-tools, NDK `27.2.12479018`, CMake `3.31.6`, Android 35 SDK, pinned Zig and `libghostty-vt` (from [`../packaging/libghostty-vt.env`](../packaging/libghostty-vt.env)), and static `libsodium` `1.0.22` without `sudo`:
+[`../mobile/android/scripts/build-native-deps.sh`](../mobile/android/scripts/build-native-deps.sh) downloads and SHA-256-verifies Android cmdline-tools, NDK `27.2.12479018`, CMake `3.31.6`, Android 36 SDK, pinned Zig and `libghostty-vt` (from [`../packaging/libghostty-vt.env`](../packaging/libghostty-vt.env)), and static `libsodium` `1.0.22` without `sudo`:
 
 ```bash
 cd mobile/android
 ./scripts/build-native-deps.sh
 ./gradlew testDebugUnitTest assembleDebug --no-daemon
 ```
+
+To build and verify a release App Bundle (`.aab`) for Google Play (`./scripts/check-play-compliance.sh`), see [`play-store-release.md`](play-store-release.md).
 
 Cross-compiled `libghostty-vt.so` libraries are linked with `-Wl,-z,max-page-size=16384` (16 KB ELF LOAD alignment verified automatically by `build-native-deps.sh`) and an unversioned `DT_SONAME` (`libghostty-vt.so`). The JNI bridge library (`libghostty_union_jni.so`) uses the same 16 KB page-size linker flag.
 
