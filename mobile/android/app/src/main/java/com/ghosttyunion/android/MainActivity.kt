@@ -3,6 +3,7 @@ package com.ghosttyunion.android
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Bundle
+import android.os.PowerManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -176,7 +177,8 @@ class MainActivity : ComponentActivity() {
             context = applicationContext,
             onNetworkChanged = { handle -> sessionMachine.onNetworkChanged(handle) },
             onScreenOff = { sessionMachine.onScreenOff() },
-            onScreenOn = { sessionMachine.onScreenOn() }
+            onScreenOn = { sessionMachine.onScreenOn() },
+            onNetworkValidated = { handle -> sessionMachine.onNetworkValidated(handle) }
         )
         monitor.start()
 
@@ -242,6 +244,7 @@ class MainActivity : ComponentActivity() {
                             sessionMachine.updateViewportDimensions(c, r)
                         },
                         onDebouncedResize = { c, r -> sessionMachine.onDebouncedResize(c, r) },
+                        onReconnect = { sessionMachine.reconnect() },
                         onOpenSettings = { showSettings = true },
                         onDisconnect = { sessionMachine.disconnect() }
                     )
@@ -329,10 +332,18 @@ class MainActivity : ComponentActivity() {
         android.util.Log.i("GhosttyUnion", "${event.seamType}:${event.eventName}:${event.detail}")
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::sessionMachine.isInitialized) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            sessionMachine.onAppResumed(pm?.isInteractive ?: true)
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         if (::monitor.isInitialized) monitor.stop()
-        if (::sessionMachine.isInitialized) sessionMachine.disconnect()
+        if (::sessionMachine.isInitialized) sessionMachine.close()
         if (::snapshotAssembler.isInitialized) snapshotAssembler.close()
         if (::terminalBridge.isInitialized) terminalBridge.close()
     }

@@ -77,6 +77,7 @@ fun SessionScreen(
     onScrollToBottom: () -> Unit = {},
     onViewportDimensionsMeasured: (Int, Int) -> Unit = { _, _ -> },
     onDebouncedResize: (Int, Int) -> Unit,
+    onReconnect: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onDisconnect: () -> Unit
 ) {
@@ -124,6 +125,7 @@ fun SessionScreen(
                 workspaceSheetOpen = true
             },
             onTakeControl = onTakeControl,
+            onReconnect = onReconnect,
             onOpenSettings = onOpenSettings,
             onDisconnect = onDisconnect
         )
@@ -138,6 +140,7 @@ fun SessionScreen(
                 displaySettings = displaySettings,
                 zoomFactor = zoomFactor,
                 isConnected = snapshot.status == ConnectionStatus.CONNECTED,
+                hasPanes = snapshot.panes.isNotEmpty(),
                 activePaneId = snapshot.activePaneId,
                 onZoomFactorChange = onZoomFactorChange,
                 onFontSizeDpChange = onFontSizeDpChange,
@@ -226,6 +229,7 @@ private fun TopStatusAndTabsBar(
     onOpenWorkspaceSheet: () -> Unit,
     onOpenTabSheet: (String) -> Unit,
     onTakeControl: () -> Unit,
+    onReconnect: () -> Unit,
     onOpenSettings: () -> Unit,
     onDisconnect: () -> Unit
 ) {
@@ -276,6 +280,27 @@ private fun TopStatusAndTabsBar(
                                 modifier = Modifier.size(14.dp)
                             )
                         }
+                    }
+                }
+                if (snapshot.status == ConnectionStatus.RECONNECTING ||
+                    snapshot.status == ConnectionStatus.ROAMING ||
+                    snapshot.status == ConnectionStatus.ROLE_REPLACED
+                ) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        color = Color(0xFF28344B),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color(0xFF47608E)),
+                        modifier = Modifier.clickable(onClick = onReconnect)
+                    ) {
+                        Text(
+                            text = "Retry",
+                            color = Color(0xFF93C5FD),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
                     }
                 }
                 if (activePane != null && activePane.alive && activePane.leaseHolder == LeaseHolder.DESKTOP) {

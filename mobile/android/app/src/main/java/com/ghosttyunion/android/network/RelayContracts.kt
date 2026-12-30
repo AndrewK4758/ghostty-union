@@ -37,7 +37,8 @@ internal class SessionSlot(
     val epoch: Long,
     val isPairing: Boolean,
     var isOverlap: Boolean,
-    var pingNonce: Long = 0L
+    var pingNonce: Long = 0L,
+    var didOpen: Boolean = false
 )
 
 interface RelaySocketListener {

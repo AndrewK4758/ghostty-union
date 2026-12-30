@@ -17,7 +17,8 @@ class SessionStateMachine(
     internal val terminalSink: TerminalSessionSink,
     internal val callbacks: SessionCallbacks,
     private val clockUtcSec: () -> Long = { System.currentTimeMillis() / 1000L },
-    val inputQueue: InputDedupQueue = InputDedupQueue()
+    val inputQueue: InputDedupQueue = InputDedupQueue(),
+    reconnectScheduler: ReconnectScheduler = ExecutorReconnectScheduler()
 ) {
     internal var activeProfile: PairedHostProfile? = null
     internal var primary: SessionSlot? = null
@@ -39,9 +40,9 @@ class SessionStateMachine(
     internal var awaitingResyncTelemetryPane: String? = null
     internal val idleRedraw = IdlePromptRedrawTracker()
 
-    private var lastNetworkHandle: Long = -1L
     private var nextPingNonce: Long = 1L
     private val handler = SessionFrameHandler(this)
+    internal val reconnect = SessionReconnectController(this, reconnectScheduler)
 
     @Synchronized
     fun startPairing(
@@ -61,6 +62,7 @@ class SessionStateMachine(
             clientPublicKeyB64Url = clientPublicKeyB64,
             pairedAtUtcSec = now
         )
+        reconnect.resetForNewSession()
         closeAllSockets()
         activeProfile = profile
         pausedForScreenOff = false
@@ -74,6 +76,7 @@ class SessionStateMachine(
 
     @Synchronized
     fun connect(profile: PairedHostProfile) {
+        reconnect.resetForNewSession()
         closeAllSockets()
         activeProfile = profile
         pausedForScreenOff = false
@@ -87,23 +90,23 @@ class SessionStateMachine(
     }
 
     @Synchronized
-    fun onNetworkChanged(networkHandle: Long) {
-        val prev = lastNetworkHandle
-        lastNetworkHandle = networkHandle
-        if (prev == -1L || prev == networkHandle) return
-        val profile = activeProfile ?: return
-        if (pausedForScreenOff || status == ConnectionStatus.AUTH_ERROR ||
-            status == ConnectionStatus.DISCONNECTED
-        ) return
-        status = ConnectionStatus.ROAMING
-        statusDetail = "Switching network..."
-        reconnectNow(profile)
-    }
+    fun onNetworkChanged(networkHandle: Long) = reconnect.onNetworkChanged(networkHandle)
+
+    @Synchronized
+    fun onNetworkValidated(networkHandle: Long) = reconnect.onNetworkValidated(networkHandle)
+
+    @Synchronized
+    fun reconnect() = reconnect.reconnect()
+
+    @Synchronized
+    fun onAppResumed(isScreenInteractive: Boolean = true) =
+        reconnect.onAppResumed(isScreenInteractive)
 
     @Synchronized
     fun onScreenOff() {
         if (pausedForScreenOff) return
         pausedForScreenOff = true
+        reconnect.cancel()
         closeAllSockets()
         if (activeProfile != null && status != ConnectionStatus.AUTH_ERROR) {
             status = ConnectionStatus.PAUSED_SCREEN_OFF
@@ -117,7 +120,8 @@ class SessionStateMachine(
         if (!pausedForScreenOff) return
         pausedForScreenOff = false
         val profile = activeProfile ?: return
-        if (status == ConnectionStatus.AUTH_ERROR) return
+        if (status == ConnectionStatus.AUTH_ERROR || reconnect.isOffline) return
+        reconnect.cancelAndReset()
         status = ConnectionStatus.RECONNECTING
         statusDetail = "Resuming session..."
         reconnectNow(profile)
@@ -130,6 +134,7 @@ class SessionStateMachine(
         val connected = slot != null && status == ConnectionStatus.CONNECTED
         if (activePaneId != paneId) {
             idleRedraw.clear()
+            leaseAcquireInFlightPane = null
             activePaneId = paneId
             formatterRetriedPanes.remove(paneId)
             lastSeenSeqByPane.remove(paneId)
@@ -233,6 +238,7 @@ class SessionStateMachine(
 
     @Synchronized
     fun disconnect() {
+        reconnect.resetForNewSession()
         closeAllSockets()
         activeProfile = null
         pausedForScreenOff = false
@@ -242,6 +248,12 @@ class SessionStateMachine(
         status = ConnectionStatus.DISCONNECTED
         statusDetail = ""
         publishUi()
+    }
+
+    @Synchronized
+    fun close() {
+        disconnect()
+        reconnect.shutdown()
     }
 
     @Synchronized
@@ -361,6 +373,7 @@ class SessionStateMachine(
         overlap = null
         primary?.let { closeSlot(it) }
         primary = null
+        leaseAcquireInFlightPane = null
         idleRedraw.clear()
     }
 

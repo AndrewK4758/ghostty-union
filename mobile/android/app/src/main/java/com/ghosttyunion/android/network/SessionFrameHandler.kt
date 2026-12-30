@@ -10,6 +10,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
 
     fun handleOpen(slot: SessionSlot) {
         if (slot !== sm.primary && slot !== sm.overlap) return
+        slot.didOpen = true
         val msg1 = if (slot.isPairing) slot.noise.startXX() else slot.noise.startIK()
         if (msg1 == null) {
             sm.emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "handshake_start_failed")
@@ -51,6 +52,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
 
         if (step.handshakeCompleted) {
             if (slot.isPairing) {
+                sm.reconnect.cancelAndReset()
                 sm.activeProfile?.let { sm.callbacks.onPaired(it) }
                 sm.status = ConnectionStatus.CONNECTED
                 sm.statusDetail = "Connected"
@@ -59,6 +61,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
             } else if (slot.isOverlap) {
                 sm.sendConfirmingPing(slot)
             } else {
+                sm.reconnect.cancelAndReset()
                 sm.status = ConnectionStatus.CONNECTED
                 sm.statusDetail = "Connected"
                 sm.skewEpochsRemaining.clear()
@@ -109,16 +112,19 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         if (slot !== sm.primary) return
         sm.closeSlot(slot)
         sm.primary = null
+        sm.leaseAcquireInFlightPane = null
         sm.idleRedraw.clear()
         if (sm.pausedForScreenOff) return
 
         when (code) {
             4001 -> {
+                sm.reconnect.cancel()
                 sm.status = ConnectionStatus.ROLE_REPLACED
                 sm.statusDetail = "Replaced by another connection"
                 sm.publishUi()
             }
             4002 -> {
+                sm.reconnect.cancelAndReset()
                 sm.status = ConnectionStatus.RECONNECTING
                 sm.statusDetail = "Reconnecting after slow-reader reset"
                 sm.activeProfile?.let { sm.reconnectNow(it) }
@@ -126,16 +132,15 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
             1009 -> {
                 sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "ws_1009")
                 sm.lastErrorReason = "Frame size limit exceeded"
-                sm.status = ConnectionStatus.RECONNECTING
+                sm.reconnect.scheduleRetry("Frame limit — retrying")
                 sm.publishUi()
             }
             else -> {
                 val profile = sm.activeProfile ?: return
-                if (!slot.isPairing && sm.skewEpochsRemaining.isNotEmpty()) {
+                if (!slot.isPairing && slot.didOpen && sm.skewEpochsRemaining.isNotEmpty()) {
                     sm.openSlot(profile, sm.skewEpochsRemaining.removeFirst(), isPairing = false, isOverlap = false)
                 } else {
-                    sm.status = ConnectionStatus.RECONNECTING
-                    sm.statusDetail = if (reason.isNotBlank()) "Disconnected ($reason)" else "Reconnecting..."
+                    sm.reconnect.scheduleRetry(if (reason.isNotBlank()) "Disconnected ($reason)" else "Reconnecting...")
                 }
                 sm.publishUi()
             }
@@ -151,8 +156,10 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         if (slot !== sm.primary) return
         sm.closeSlot(slot)
         sm.primary = null
+        sm.leaseAcquireInFlightPane = null
         sm.idleRedraw.clear()
         if (httpStatus == 401 || httpStatus == 403) {
+            sm.reconnect.cancel()
             sm.emitEvent(ObservabilitySeamType.UNSOUND_CONDITION, "handoff.auth.rejected", "relay_http_$httpStatus")
             sm.status = ConnectionStatus.AUTH_ERROR
             sm.lastErrorReason = "Authentication rejected (HTTP $httpStatus) — re-pair device"
@@ -161,12 +168,11 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
             return
         }
         val profile = sm.activeProfile ?: return
-        if (!sm.pausedForScreenOff && !slot.isPairing && sm.skewEpochsRemaining.isNotEmpty()) {
+        sm.lastErrorReason = message.take(128)
+        if (!sm.pausedForScreenOff && !slot.isPairing && slot.didOpen && sm.skewEpochsRemaining.isNotEmpty()) {
             sm.openSlot(profile, sm.skewEpochsRemaining.removeFirst(), isPairing = false, isOverlap = false)
         } else {
-            sm.status = ConnectionStatus.RECONNECTING
-            sm.statusDetail = "Connection interrupted"
-            sm.lastErrorReason = message.take(128)
+            sm.reconnect.scheduleRetry("Connection interrupted")
         }
         sm.publishUi()
     }

@@ -23,3 +23,36 @@ fun computeCursorViewportOffsetPx(
     val maxFrameOffsetPx = maxOf(0f, frameRows * cellHeightPx - canvasHeightPx)
     return minOf(cursorBottomPx - canvasHeightPx, maxFrameOffsetPx).coerceAtLeast(0f)
 }
+
+/**
+ * Viewport offset helper that preserves [computeCursorViewportOffsetPx] when the
+ * hardware cursor is visible and also keeps bottom-aligned TUI prompts (such as
+ * CLIs that hide the hardware cursor) visible above an open soft keyboard.
+ */
+fun computeViewportOffsetPx(
+    canvasHeightPx: Float,
+    cellHeightPx: Float,
+    frameRows: Int,
+    cursorRow: Int,
+    cursorVisible: Boolean,
+    lastContentRow: Int,
+    pinBottomWhenHiddenCursor: Boolean
+): Float {
+    if (cursorVisible) {
+        return computeCursorViewportOffsetPx(
+            canvasHeightPx = canvasHeightPx,
+            cellHeightPx = cellHeightPx,
+            frameRows = frameRows,
+            cursorRow = cursorRow,
+            cursorVisible = true
+        )
+    }
+    if (!pinBottomWhenHiddenCursor || lastContentRow < 0) return 0f
+    return computeCursorViewportOffsetPx(
+        canvasHeightPx = canvasHeightPx,
+        cellHeightPx = cellHeightPx,
+        frameRows = frameRows,
+        cursorRow = maxOf(cursorRow, lastContentRow),
+        cursorVisible = true
+    )
+}

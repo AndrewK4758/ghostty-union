@@ -1,6 +1,7 @@
 package com.ghosttyunion.android
 
 import com.ghosttyunion.android.ui.computeCursorViewportOffsetPx
+import com.ghosttyunion.android.ui.computeViewportOffsetPx
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -75,6 +76,50 @@ class TerminalViewportScrollTest {
         assertEquals(0f, computeCursorViewportOffsetPx(400f, Float.NaN, 24, 20, true), 0.001f)
         assertEquals(0f, computeCursorViewportOffsetPx(400f, 30f, 0, 0, true), 0.001f)
         assertEquals(0f, computeCursorViewportOffsetPx(400f, 30f, 24, -1, true), 0.001f)
+    }
+
+    @Test
+    fun hiddenCursorPinsBottomPromptWhenImeShrunk() {
+        // agy hides hardware cursor (cursorVisible=false) and renders prompt at row 38 of 40.
+        // When IME shrinks canvas from full height to 600px (30px cells), scroll so row 38 sits at bottom.
+        val offset = computeViewportOffsetPx(
+            canvasHeightPx = 600f,
+            cellHeightPx = 30f,
+            frameRows = 40,
+            cursorRow = 0,
+            cursorVisible = false,
+            lastContentRow = 38,
+            pinBottomWhenHiddenCursor = true
+        )
+        assertEquals(570f, offset, 0.001f)
+        // Without IME shrink, keep viewport at top (0f).
+        assertEquals(
+            0f,
+            computeViewportOffsetPx(
+                canvasHeightPx = 600f,
+                cellHeightPx = 30f,
+                frameRows = 40,
+                cursorRow = 0,
+                cursorVisible = false,
+                lastContentRow = 38,
+                pinBottomWhenHiddenCursor = false
+            ),
+            0.001f
+        )
+        // Sparse screen whose content fits above keyboard stays at 0f even when IME is open.
+        assertEquals(
+            0f,
+            computeViewportOffsetPx(
+                canvasHeightPx = 600f,
+                cellHeightPx = 30f,
+                frameRows = 40,
+                cursorRow = 0,
+                cursorVisible = false,
+                lastContentRow = 10,
+                pinBottomWhenHiddenCursor = true
+            ),
+            0.001f
+        )
     }
 
     @Test
