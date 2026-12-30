@@ -54,6 +54,12 @@ import com.ghosttyunion.android.model.groupPanesByTab
 import com.ghosttyunion.android.network.SessionUiSnapshot
 import com.ghosttyunion.android.storage.TerminalDisplaySettings
 
+internal fun shouldShowRetryAction(status: ConnectionStatus): Boolean =
+    status == ConnectionStatus.CONNECTING ||
+        status == ConnectionStatus.RECONNECTING ||
+        status == ConnectionStatus.ROAMING ||
+        status == ConnectionStatus.ROLE_REPLACED
+
 @Composable
 fun SessionScreen(
     snapshot: SessionUiSnapshot,
@@ -282,10 +288,7 @@ private fun TopStatusAndTabsBar(
                         }
                     }
                 }
-                if (snapshot.status == ConnectionStatus.RECONNECTING ||
-                    snapshot.status == ConnectionStatus.ROAMING ||
-                    snapshot.status == ConnectionStatus.ROLE_REPLACED
-                ) {
+                if (shouldShowRetryAction(snapshot.status)) {
                     Spacer(Modifier.width(6.dp))
                     Surface(
                         color = Color(0xFF28344B),

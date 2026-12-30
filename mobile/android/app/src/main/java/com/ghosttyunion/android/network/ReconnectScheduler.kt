@@ -1,6 +1,5 @@
 package com.ghosttyunion.android.network
 
-import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -18,9 +17,9 @@ class ExecutorReconnectScheduler : ReconnectScheduler {
     private var executor: ScheduledThreadPoolExecutor? = null
 
     private fun getOrCreateExecutor(): ScheduledThreadPoolExecutor = synchronized(lock) {
-        executor ?: (Executors.newSingleThreadScheduledExecutor { runnable ->
+        executor ?: ScheduledThreadPoolExecutor(1) { runnable ->
             Thread(runnable, "gu-reconnect").apply { isDaemon = true }
-        } as ScheduledThreadPoolExecutor).apply {
+        }.apply {
             removeOnCancelPolicy = true
             executor = this
         }

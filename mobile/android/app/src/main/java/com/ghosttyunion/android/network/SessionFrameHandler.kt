@@ -18,6 +18,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
             return
         }
         slot.socket.sendBinary(msg1)
+        if (!slot.isPairing) sm.reconnect.scheduleHandshakeProbe(slot)
     }
 
     fun handleBinary(slot: SessionSlot, outerBytes: ByteArray) {
@@ -25,11 +26,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         if (outerBytes.isNotEmpty() && (outerBytes[0].toInt() and 0xFF) == 0x03 &&
             outerBytes.size > SessionStateMachine.MAX_VALID_TRANSPORT_OUTER_BYTES
         ) {
-            sm.emitEvent(
-                ObservabilitySeamType.BOUNDARY_FAULT,
-                "handoff.codec.limit_exceeded",
-                "outer_transport_frame_too_large"
-            )
+            sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "outer_transport_frame_too_large")
             sm.lastErrorReason = "Oversized transport frame rejected"
             sm.publishUi()
             return
@@ -51,6 +48,8 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         step.outboundOuter?.let { slot.socket.sendBinary(it) }
 
         if (step.handshakeCompleted) {
+            slot.handshakeDone = true
+            slot.cancelHandshakeRetry()
             if (slot.isPairing) {
                 sm.reconnect.cancelAndReset()
                 sm.activeProfile?.let { sm.callbacks.onPaired(it) }
@@ -197,22 +196,14 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
             sm.activePaneId = first?.paneId
             sm.idleRedraw.clear()
             if (first != null) {
-                sm.terminalSink.applyFormatterSnapshot(
-                    ByteArray(0),
-                    first.cols.coerceAtLeast(8),
-                    first.rows.coerceAtLeast(3)
-                )
+                sm.terminalSink.applyFormatterSnapshot(ByteArray(0), first.cols.coerceAtLeast(8), first.rows.coerceAtLeast(3))
                 sm.formatterRetriedPanes.remove(first.paneId)
                 sm.lastSeenSeqByPane.remove(first.paneId)
                 if (slot === sm.primary) {
                     sm.sendPaneAttach(slot, first.paneId, forceFormatter = false)
                 }
             } else if (prevActive != null) {
-                sm.terminalSink.applyFormatterSnapshot(
-                    ByteArray(0),
-                    sm.desiredCols.coerceAtLeast(8),
-                    sm.desiredRows.coerceAtLeast(3)
-                )
+                sm.terminalSink.applyFormatterSnapshot(ByteArray(0), sm.desiredCols.coerceAtLeast(8), sm.desiredRows.coerceAtLeast(3))
             }
         }
         sm.publishUi()
@@ -250,10 +241,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         val last = sm.lastSeenSeqByPane[begin.paneId] ?: 0L
         if (begin.snapshotSeq < last) return
         sm.snapshotInFlightFormat = begin.format
-        if (!sm.terminalSink.beginSnapshot(
-                begin.paneId, begin.snapshotSeq, begin.format, begin.codec, begin.ghosttyVtVersion
-            )
-        ) {
+        if (!sm.terminalSink.beginSnapshot(begin.paneId, begin.snapshotSeq, begin.format, begin.codec, begin.ghosttyVtVersion)) {
             sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "snapshot_begin_failed")
         }
     }
@@ -269,9 +257,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
         if (end.paneId != sm.activePaneId) return
         val last = sm.lastSeenSeqByPane[end.paneId] ?: 0L
         if (end.snapshotSeq < last) return
-        val inflated = sm.terminalSink.finishSnapshot(
-            end.paneId, end.snapshotSeq, end.uncompressedSha256, end.uncompressedSize
-        )
+        val inflated = sm.terminalSink.finishSnapshot(end.paneId, end.snapshotSeq, end.uncompressedSha256, end.uncompressedSize)
         if (inflated == null) {
             sm.emitEvent(ObservabilitySeamType.BOUNDARY_FAULT, "handoff.codec.limit_exceeded", "snapshot_finish_failed")
             return

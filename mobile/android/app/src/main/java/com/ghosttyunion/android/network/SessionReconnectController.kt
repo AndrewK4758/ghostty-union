@@ -1,5 +1,6 @@
 package com.ghosttyunion.android.network
 
+import com.ghosttyunion.android.crypto.RoomDerivation
 import com.ghosttyunion.android.model.ConnectionStatus
 
 /**
@@ -75,7 +76,16 @@ internal class SessionReconnectController(
         lastNetworkHandle = networkHandle
         isOffline = false
         val profile = sm.activeProfile ?: return
-        if (sm.pausedForScreenOff || sm.primary != null) return
+        if (sm.pausedForScreenOff) return
+        val hungPreOpen = sm.primary?.let { !it.didOpen && !it.isPairing } ?: false
+        if (hungPreOpen) {
+            cancelAndReset()
+            sm.status = ConnectionStatus.ROAMING
+            sm.statusDetail = "Reconnecting..."
+            sm.reconnectNow(profile)
+            return
+        }
+        if (sm.primary != null) return
         if (sm.status == ConnectionStatus.RECONNECTING || sm.status == ConnectionStatus.ROAMING) {
             cancelAndReset()
             sm.status = ConnectionStatus.ROAMING
@@ -101,11 +111,50 @@ internal class SessionReconnectController(
             sm.onScreenOn()
             return
         }
+        val stalledOpen = sm.primary?.let { !it.handshakeDone && !it.isPairing } ?: false
         if (sm.activeProfile != null && !sm.pausedForScreenOff && !isOffline &&
-            sm.primary == null &&
-            (sm.status == ConnectionStatus.RECONNECTING || sm.status == ConnectionStatus.ROAMING)
+            ((sm.primary == null &&
+                (sm.status == ConnectionStatus.RECONNECTING || sm.status == ConnectionStatus.ROAMING)) ||
+                stalledOpen)
         ) {
             reconnect()
+        }
+    }
+
+    fun scheduleHandshakeProbe(slot: SessionSlot) {
+        slot.cancelHandshakeRetry()
+        if (slot.isPairing || slot.handshakeDone) return
+        val probeGen = ++slot.handshakeProbeGen
+        val handle = scheduler.schedule(HANDSHAKE_PROBE_INTERVAL_MS) {
+            synchronized(sm) {
+                if (slot.handshakeProbeGen != probeGen || slot.handshakeDone) return@synchronized
+                if (slot !== sm.primary && slot !== sm.overlap) return@synchronized
+                if (sm.pausedForScreenOff || isOffline) return@synchronized
+                slot.handshakeRetry = null
+                if (slot === sm.primary && !slot.isOverlap) {
+                    val currentEpoch = RoomDerivation.roomEpochForUtc(sm.currentUtcSec())
+                    if (currentEpoch != slot.openedAtEpoch) {
+                        val profile = sm.activeProfile ?: return@synchronized
+                        sm.statusDetail = "Updating relay room..."
+                        sm.reconnectNow(profile)
+                        return@synchronized
+                    }
+                }
+                val msg1 = slot.noise.startIK() ?: return@synchronized
+                if (!slot.socket.sendBinary(msg1)) return@synchronized
+                if (slot === sm.primary && sm.status != ConnectionStatus.CONNECTED) {
+                    sm.statusDetail = "Waiting for host..."
+                    sm.publishUi()
+                }
+                scheduleHandshakeProbe(slot)
+            }
+        }
+        if (slot.handshakeProbeGen == probeGen && !slot.handshakeDone &&
+            (slot === sm.primary || slot === sm.overlap)
+        ) {
+            slot.handshakeRetry = handle
+        } else {
+            handle.cancel()
         }
     }
 
@@ -126,5 +175,9 @@ internal class SessionReconnectController(
             }
         }
         sm.statusDetail = "$detail (${delayMs / 1000L}s)"
+    }
+
+    companion object {
+        const val HANDSHAKE_PROBE_INTERVAL_MS: Long = 3_000L
     }
 }

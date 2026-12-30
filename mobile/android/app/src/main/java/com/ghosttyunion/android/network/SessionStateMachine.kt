@@ -268,6 +268,8 @@ class SessionStateMachine(
         lastErrorReason = lastErrorReason
     )
 
+    internal fun currentUtcSec(): Long = clockUtcSec()
+
     internal fun openSlot(
         profile: PairedHostProfile,
         epoch: Long,
@@ -290,7 +292,10 @@ class SessionStateMachine(
         }
         // Pre-bind slot and deferred socket handle BEFORE connect() so fast/synchronous callbacks never race.
         val deferredSocket = DeferredRelaySocketHandle()
-        val slot = SessionSlot(deferredSocket, noise, epoch, isPairing, isOverlap)
+        val slot = SessionSlot(
+            deferredSocket, noise, epoch, isPairing, isOverlap,
+            openedAtEpoch = RoomDerivation.roomEpochForUtc(clockUtcSec())
+        )
         if (isOverlap) {
             overlap?.let { closeSlot(it) }
             overlap = slot
@@ -364,6 +369,7 @@ class SessionStateMachine(
     }
 
     internal fun closeSlot(slot: SessionSlot) {
+        slot.cancelHandshakeRetry()
         try { slot.socket.close() } catch (_: Exception) {}
         try { slot.noise.close() } catch (_: Exception) {}
     }

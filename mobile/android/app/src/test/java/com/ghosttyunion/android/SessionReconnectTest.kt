@@ -283,11 +283,27 @@ class SessionReconnectTest {
                 WireFrameCodec.decode(it.copyOfRange(1, it.size)).getOrNull() is RemoteWireFrame.LeaseAcquire
         }
         sm.onDebouncedResize(80, 18)
+        assertEquals(pane1, sm.leaseAcquireInFlightPane)
         val afterCount = s2.sent.count {
             it[0] == 0x03.toByte() &&
                 WireFrameCodec.decode(it.copyOfRange(1, it.size)).getOrNull() is RemoteWireFrame.LeaseAcquire
         }
         assertEquals(beforeCount + 1, afterCount)
+
+        // Clean WebSocket close (1006) must also clear leaseAcquireInFlightPane.
+        s2.simulateClose(1006, "abnormal")
+        assertEquals(null, sm.leaseAcquireInFlightPane)
+
+        // Reconnect, start another in-flight resize, then switch panes -> must clear in-flight pane.
+        sm.reconnect()
+        val s3 = sockets[2]
+        s3.simulateOpen()
+        s3.simulateInbound(byteArrayOf(0x02))
+        s3.simulateInbound(byteArrayOf(0x03) + ws)
+        sm.onDebouncedResize(80, 16)
+        assertEquals(pane1, sm.leaseAcquireInFlightPane)
+        sm.selectPane(pane2)
+        assertEquals(null, sm.leaseAcquireInFlightPane)
         assertFalse(sm.snapshot().status == ConnectionStatus.DISCONNECTED)
     }
 

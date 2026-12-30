@@ -163,9 +163,8 @@ fun TerminalCanvas(
         SideEffect { panXPx = clampedPanX }
     }
 
-    val lastContentRow = remember(frame.cells) { frame.cells.maxOfOrNull { it.row } ?: -1 }
-    val imeShrunk = canvasSize.height > 0 && maxCanvasHeightForWidth > 0 &&
-        canvasSize.height < (maxCanvasHeightForWidth * 0.85f).toInt()
+    val lastContentRow = remember(frame.cells) { lastRenderedContentRow(frame) }
+    val imeShrunk = isCanvasImeShrunk(canvasSize.height, maxCanvasHeightForWidth)
     val viewportOffsetY = computeViewportOffsetPx(
         canvasHeightPx = canvasSize.height.toFloat(),
         cellHeightPx = cellHeightPx,

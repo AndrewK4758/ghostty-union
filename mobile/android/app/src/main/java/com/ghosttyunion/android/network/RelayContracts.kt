@@ -37,9 +37,19 @@ internal class SessionSlot(
     val epoch: Long,
     val isPairing: Boolean,
     var isOverlap: Boolean,
+    val openedAtEpoch: Long = epoch,
     var pingNonce: Long = 0L,
-    var didOpen: Boolean = false
-)
+    var didOpen: Boolean = false,
+    var handshakeDone: Boolean = false,
+    var handshakeRetry: Cancellable? = null,
+    var handshakeProbeGen: Long = 0L
+) {
+    fun cancelHandshakeRetry() {
+        handshakeProbeGen++
+        handshakeRetry?.cancel()
+        handshakeRetry = null
+    }
+}
 
 interface RelaySocketListener {
     fun onOpen(socket: RelaySocketHandle)
