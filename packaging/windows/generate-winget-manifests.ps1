@@ -73,7 +73,6 @@ UpgradeBehavior: install
 ProductCode: '$productCode'
 AppsAndFeaturesEntries:
   - DisplayName: Ghostty Union
-    DisplayVersion: $Version
     Publisher: AndrewK4758
     ProductCode: '$productCode'
     InstallerType: inno
@@ -111,6 +110,10 @@ ReleaseNotesUrl: https://github.com/AndrewK4758/ghostty-union/releases/tag/v$Ver
 ManifestType: defaultLocale
 ManifestVersion: 1.9.0
 "@
+
+if ($installerYaml -match "(?m)^\s*DisplayVersion:\s*$([regex]::Escape($Version))\s*$") {
+    Fail-Manifest -Reason "redundant_display_version" -Message "AppsAndFeaturesEntries.DisplayVersion must not duplicate PackageVersion ($Version)."
+}
 
 [IO.File]::WriteAllText((Join-Path $OutputDir "$pkgId.yaml"), $versionYaml + "`n", $utf8NoBom)
 [IO.File]::WriteAllText((Join-Path $OutputDir "$pkgId.installer.yaml"), $installerYaml + "`n", $utf8NoBom)

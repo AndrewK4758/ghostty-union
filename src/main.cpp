@@ -1,6 +1,7 @@
 #include "AppConfig.h"
 #include "AppConfigWatcher.h"
 #include "MainWindow.h"
+#include "MobileHandoffController.h"
 #include "PaneHistory.h"
 #include "SessionState.h"
 #include "ShellProfile.h"
@@ -171,6 +172,8 @@ int main(int argc, char *argv[]) {
 
     auto *configWatcher = new GhosttyUnionConfig::AppConfigWatcher(cliOverrides, &app);
     auto *workspaceRegistry = new GhosttyUnionWorkspace::WorkspaceRegistry(QString(), &app);
+    auto *handoffController = new GhosttyUnionHandoff::MobileHandoffController({}, {}, {}, false, &app);
+    handoffController->applyConfig(cfgResult.config);
     configWatcher->configure(cfgResult.resolvedPath,
                              cfgResult.config->config.autoReload,
                              cfgResult.contentSha256,
@@ -207,11 +210,13 @@ int main(int argc, char *argv[]) {
 
     // Prune stale orphaned history files not present in session.json without
     // touching live unsaved panes belonging to other running Ghostty Union instances.
-    const qint64 retentionSec =
-        static_cast<qint64>(cfgResult.config->session.paneHistoryRetentionHours) * 3600LL;
-    GhosttyUnionHistory::pruneHistoryFiles(
-        GhosttyUnionSession::savedSessionPaneIds(),
-        retentionSec);
+    if (!handoffController->shouldSkipStartupHistoryPrune()) {
+        const qint64 retentionSec =
+            static_cast<qint64>(cfgResult.config->session.paneHistoryRetentionHours) * 3600LL;
+        GhosttyUnionHistory::pruneHistoryFiles(
+            GhosttyUnionSession::savedSessionPaneIds(),
+            retentionSec);
+    }
 
     const GhosttyUnionShell::CliProfileResult cliProfile =
         GhosttyUnionShell::resolveCliProfile(
@@ -229,7 +234,7 @@ int main(int argc, char *argv[]) {
             for (const GhosttyUnionSession::SessionWindowState &winState : savedSession->windows) {
                 auto *win = new MainWindow(winState, nullptr, themeOverride,
                                            cfgResult.config, cliOverrides, cfgResult.diagnostics,
-                                           configWatcher, workspaceRegistry);
+                                           configWatcher, workspaceRegistry, handoffController);
                 win->setAttribute(Qt::WA_DeleteOnClose);
                 win->setWindowIcon(appIcon);
                 if (winState.maximized) {
@@ -249,7 +254,8 @@ int main(int argc, char *argv[]) {
     }
 
     MainWindow win(parser.value(cwdOpt), nullptr, themeOverride, cliProfile.profile,
-                   cfgResult.config, cliOverrides, cfgResult.diagnostics, configWatcher, workspaceRegistry);
+                   cfgResult.config, cliOverrides, cfgResult.diagnostics, configWatcher, workspaceRegistry,
+                   handoffController);
     win.setWindowIcon(appIcon);
     win.show();
     if (cfgResult.config->updates.checkOnStartup) {

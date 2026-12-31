@@ -1,4 +1,8 @@
 #include "TerminalTabPane.h"
+#include "MobileHandoffController.h"
+#if GHOSTTY_UNION_HAS_HANDOFF
+#include "DaemonBackedSession.h"
+#endif
 #include "ShellLauncher.h"
 #include "TerminalWidget.h"
 #include "Theme.h"
@@ -13,6 +17,7 @@
 #include <QSplitter>
 #include <QTextStream>
 #include <QTimer>
+#include <QUuid>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
 
@@ -183,10 +188,13 @@ TerminalTabPane::TerminalTabPane(const QString &workingDirectory,
                                  QWidget *parent,
                                  const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile,
                                  const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
-                                 GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry)
+                                 GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry,
+                                 GhosttyUnionHandoff::MobileHandoffController *handoffController)
     : QWidget(parent),
+      m_tabId(QUuid::createUuid().toString(QUuid::WithoutBraces).toLower()),
       m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()),
-      m_workspaceRegistry(workspaceRegistry) {
+      m_workspaceRegistry(workspaceRegistry),
+      m_handoffController(handoffController) {
     m_themeId = m_config->theme.name;
     initLayout(createTerminal(workingDirectory, {}, shellProfile));
 }
@@ -194,18 +202,24 @@ TerminalTabPane::TerminalTabPane(const QString &workingDirectory,
 TerminalTabPane::TerminalTabPane(TerminalWidget *adoptedTerminal,
                                  QWidget *parent,
                                  const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
-                                 GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry)
+                                 GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry,
+                                 GhosttyUnionHandoff::MobileHandoffController *handoffController)
     : QWidget(parent),
+      m_tabId(QUuid::createUuid().toString(QUuid::WithoutBraces).toLower()),
       m_config(config ? config
                       : (adoptedTerminal && adoptedTerminal->activeConfig()
                              ? adoptedTerminal->activeConfig()
                              : GhosttyUnionConfig::AppConfig::defaults())),
-      m_workspaceRegistry(workspaceRegistry) {
+      m_workspaceRegistry(workspaceRegistry),
+      m_handoffController(handoffController) {
     m_themeId = m_config->theme.name;
     TerminalWidget *first = adoptedTerminal ? adoptedTerminal : createTerminal({});
     if (adoptedTerminal) {
         if (m_workspaceRegistry) {
             adoptedTerminal->setWorkspaceRegistry(m_workspaceRegistry.data());
+        }
+        if (m_handoffController) {
+            adoptedTerminal->setHandoffController(m_handoffController.data());
         }
         wireTerminal(adoptedTerminal);
     }
@@ -219,12 +233,15 @@ TerminalTabPane::TerminalTabPane(const GhosttyUnionSession::SessionTabState &ses
                                  GhosttyUnionWorkspace::WorkspaceRegistry *workspaceRegistry,
                                  const QString &presetId,
                                  const QList<QString> &leafLabels,
-                                 QStringList *fallbackDiagnosticsOut)
+                                 QStringList *fallbackDiagnosticsOut,
+                                 GhosttyUnionHandoff::MobileHandoffController *handoffController)
     : QWidget(parent),
+      m_tabId(QUuid::createUuid().toString(QUuid::WithoutBraces).toLower()),
       m_customTitle(sessionState.customTitle.trimmed()),
       m_themeId(themeId),
       m_config(config ? config : GhosttyUnionConfig::AppConfig::defaults()),
-      m_workspaceRegistry(workspaceRegistry) {
+      m_workspaceRegistry(workspaceRegistry),
+      m_handoffController(handoffController) {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -623,8 +640,78 @@ TerminalWidget *TerminalTabPane::createTerminal(
     if (m_workspaceRegistry) {
         term->setWorkspaceRegistry(m_workspaceRegistry.data());
     }
+    if (m_handoffController) {
+        term->setHandoffController(m_handoffController.data());
+#if GHOSTTY_UNION_HAS_HANDOFF
+        if (m_handoffController->isDaemonEnabled() && GhosttyUnionHandoff::MobileHandoffController::isCompiledWithHandoff()) {
+            if (auto *session = m_handoffController->createSession(term->paneId(), term)) {
+                term->attachDaemonBackend(session);
+            }
+        }
+#endif
+    }
     wireTerminal(term);
     return term;
+}
+
+void TerminalTabPane::setHandoffController(GhosttyUnionHandoff::MobileHandoffController *controller) {
+    m_handoffController = controller;
+    if (!m_rootSplitter) return;
+    QList<TerminalWidget *> terms;
+    collectTerminals(m_rootSplitter, terms);
+    for (TerminalWidget *t : terms) {
+        if (t) t->setHandoffController(controller);
+    }
+}
+
+bool TerminalTabPane::hasMobileLeasedTerminal() const {
+    if (!m_rootSplitter) return false;
+    QList<TerminalWidget *> terms;
+    collectTerminals(m_rootSplitter, terms);
+    for (const TerminalWidget *t : terms) {
+        if (t && t->isMobileLeased()) return true;
+    }
+    return false;
+}
+
+bool TerminalTabPane::hasDaemonBackedTerminal() const {
+    if (!m_rootSplitter) return false;
+    QList<TerminalWidget *> terms;
+    collectTerminals(m_rootSplitter, terms);
+    for (const TerminalWidget *t : terms) {
+        if (t && t->isDaemonBacked()) return true;
+    }
+    return false;
+}
+
+void TerminalTabPane::detachAllDaemonTerminals() {
+    if (!m_rootSplitter) return;
+    QList<TerminalWidget *> terms;
+    collectTerminals(m_rootSplitter, terms);
+    for (TerminalWidget *t : terms) {
+        if (t && t->isDaemonBacked()) t->detachForWindowClose();
+    }
+}
+
+void TerminalTabPane::terminateAllLeasedTerminals() {
+    if (!m_rootSplitter) return;
+    QList<TerminalWidget *> terms;
+    collectTerminals(m_rootSplitter, terms);
+    for (TerminalWidget *t : terms) {
+        if (t && t->isDaemonBacked()) t->setTerminateOnDestroy();
+    }
+}
+
+void TerminalTabPane::detachActiveDaemonTerminal() {
+    if (!m_active) return;
+    m_active->detachForWindowClose();
+    removeTerminalWidget(m_active, true);
+}
+
+void TerminalTabPane::terminateActiveDaemonTerminal() {
+    if (!m_active) return;
+    m_active->setTerminateOnDestroy();
+    removeTerminalWidget(m_active, true);
 }
 
 QSet<QString> TerminalTabPane::livePaneIds() const {
@@ -743,6 +830,10 @@ void TerminalTabPane::wireTerminal(TerminalWidget *term) {
             this, &TerminalTabPane::manageSavedCommandsRequested);
     connect(term, &TerminalWidget::commandInsertionBlocked,
             this, &TerminalTabPane::commandInsertionBlocked);
+    connect(term, &TerminalWidget::pairMobileRequested,
+            this, &TerminalTabPane::pairMobileRequested);
+    connect(term, &TerminalWidget::sendToMobileRequested,
+            this, &TerminalTabPane::sendToMobileRequested);
 }
 
 void TerminalTabPane::recordFocusedTerminal(TerminalWidget *term) {
@@ -901,6 +992,7 @@ void TerminalTabPane::splitActive(
     m_suppressFocusTracking = false;
 
     activateTerminal(child);
+    Q_EMIT paneLayoutChanged();
 }
 
 bool TerminalTabPane::closeActive() {
@@ -911,6 +1003,10 @@ bool TerminalTabPane::closeActive() {
     collectTerminals(m_rootSplitter, all);
     if (all.size() <= 1) {
         return false;
+    }
+    if (m_active->isMobileLeased()) {
+        Q_EMIT leasedCloseRequested(this, m_active);
+        return true;
     }
     removeTerminalWidget(m_active, true);
     return true;
@@ -1012,6 +1108,7 @@ void TerminalTabPane::removeTerminalWidget(TerminalWidget *term, bool deleteIt) 
         nextActive = remaining.first();
     }
     activateTerminal(nextActive);
+    Q_EMIT paneLayoutChanged();
 }
 
 void TerminalTabPane::collapseSingleChildSplitter(QSplitter *splitter) const {
