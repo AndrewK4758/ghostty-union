@@ -23,6 +23,7 @@ void printUsage() {
         << "  --paired-devices <path>  Override read-only paired-devices.json path\n"
         << "  --relay-env <path>       Override read-only relay.env path\n"
         << "  --host-key <path>        Override daemon host identity key path\n"
+        << "  --no-auto-standby        Do not connect to relay standby on startup\n"
         << "  --version                Print daemon version\n"
         << "  --help                   Show this help message\n";
 }
@@ -31,6 +32,7 @@ void printUsage() {
 
 int main(int argc, char **argv) {
     ghostty_union::daemon::DaemonServerOptions opts;
+    opts.auto_standby_on_start = true;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
@@ -61,6 +63,8 @@ int main(int argc, char **argv) {
             if (!needValue(opts.paths.relay_env_path)) return 2;
         } else if (arg == "--host-key") {
             if (!needValue(opts.paths.host_key_path)) return 2;
+        } else if (arg == "--no-auto-standby") {
+            opts.auto_standby_on_start = false;
         } else {
             std::cerr << "ghostty-uniond: unknown option: " << arg << '\n';
             return 2;

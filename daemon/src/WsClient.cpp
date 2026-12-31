@@ -74,6 +74,13 @@ public:
         return queueFrame(ws_detail::encodeMaskedClientFrame(0x2, payload));
     }
 
+    bool sendPing(std::span<const uint8_t> payload) override {
+        if (state_ != WsConnState::Open || payload.size() > 125u) {
+            return false;
+        }
+        return queueFrame(ws_detail::encodeMaskedClientFrame(0x9, payload));
+    }
+
     void close(uint16_t code, std::string_view reason) override {
         if (state_ == WsConnState::Open && fd_ >= 0) {
             (void)queueFrame(ws_detail::encodeMaskedCloseFrame(code, reason));
@@ -345,6 +352,9 @@ private:
                                           0, 0, false, {}});
             } else if (d.kind == SK::Ping) {
                 (void)queueFrame(ws_detail::encodeMaskedClientFrame(0xA, d.payload));
+            } else if (d.kind == SK::Pong) {
+                events_.push_back(WsEvent{WsEvent::Kind::Pong, std::move(d.payload),
+                                          0, 0, false, {}});
             } else if (d.kind == SK::Close) {
                 (void)queueFrame(ws_detail::encodeMaskedCloseFrame(d.close_code, {}));
                 failClosed(d.close_code, 0, false, "peer_close");

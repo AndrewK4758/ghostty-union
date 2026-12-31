@@ -33,7 +33,33 @@ MobileHandoffController::MobileHandoffController(QString socketPathOverride,
 
     connect(m_ipc, &DaemonIpcClient::connectedChanged, this,
             [this](bool connected) {
-                if (!connected) m_handoffActive = false;
+                if (!connected) {
+                    m_handoffActive = false;
+                    return;
+                }
+                if (m_config) {
+                    const QString effUrl = activeRelayUrl();
+                    (void)m_ipc->sendConfigUpdate(
+                        effUrl,
+                        static_cast<uint32_t>(m_config->mobile.idleTimeoutMinutes),
+                        m_config->session.daemonEnabled);
+                }
+            });
+
+    connect(m_ipc, &DaemonIpcClient::paneLeaseStateReceived, this,
+            [this](const QString &paneId,
+                   uint64_t /*leaseEpoch*/,
+                   uint8_t holder,
+                   const QString & /*holderDeviceId*/,
+                   uint16_t /*cols*/,
+                   uint16_t /*rows*/) {
+                if (holder == static_cast<uint8_t>(ghostty_union::proto::LeaseHolder::Mobile)) {
+                    const bool wasActive = m_handoffActive;
+                    m_handoffActive = true;
+                    if (!wasActive) {
+                        Q_EMIT mobileSessionWoken(paneId);
+                    }
+                }
             });
 
     connect(m_ipc, &DaemonIpcClient::workspaceStateReceived, this,

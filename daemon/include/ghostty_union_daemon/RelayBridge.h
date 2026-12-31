@@ -27,6 +27,8 @@ inline constexpr uint32_t kMinIdleTimeoutMinutes = 1;
 inline constexpr uint32_t kMaxIdleTimeoutMinutes = 240;
 inline constexpr int64_t kMinReconnectBackoffSeconds = 1;
 inline constexpr int64_t kMaxReconnectBackoffSeconds = 30;
+inline constexpr int64_t kWsKeepaliveIntervalSeconds = 30;
+inline constexpr int64_t kWsKeepaliveTimeoutSeconds = 15;
 
 using UtcClockFn = std::function<int64_t()>;
 using RemoteFrameCallback =
@@ -76,6 +78,7 @@ public:
     void cancelPairing();
     void reloadPairedDevices(PairedDevicesSnapshot snapshot);
     void revokeDevice(std::string_view device_id);
+    proto::Result<void> startStandby(bool reset_retry_block = true);
     proto::Result<void> startHandoff(std::string_view target_device_id = {});
     void stopHandoff(std::string_view target_device_id = {});
 
@@ -104,6 +107,9 @@ public:
 private:
     struct RoomConn {
         uint64_t epoch{0};
+        int64_t last_rx_utc_s{0};
+        int64_t pending_ping_utc_s{0};
+        uint64_t ping_seq{0};
         std::unique_ptr<IWsConnection> ws;
         std::unique_ptr<proto::NoisePeerSession> noise;
     };
@@ -172,6 +178,8 @@ private:
     void handleDisconnectPolicy(DeviceSlot &slot, const WsEvent &ev);
     void promoteOverlap(DeviceSlot &slot);
     void enterStandby();
+    void openPairedSlots(std::string_view target_device_id, bool reset_retry_block);
+    bool serviceKeepalive(RoomConn &rc, int64_t now);
     proto::Result<void> startHandoffInternal(std::string_view target_device_id,
                                              bool reset_retry_block);
     std::string resolveEffectiveRelayUrl(std::string_view override_url = {}) const;

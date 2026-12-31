@@ -440,6 +440,216 @@ void testRelayBridgeOnDemandRolloverNoiseSecurityAndRevocation() {
     DAEMON_CHECK_EQ(bridge.openConnectionCount(), 0u);
 }
 
+void testAutoStandbyAndWsKeepaliveTimeoutReconnect() {
+    // 1. auto_standby_on_start without paired devices / relay.env stays cleanly idle.
+    {
+        TempDir td("gu-sb-empty");
+        DaemonServerOptions opts;
+        opts.paths = {td.path() + "/daemon.sock", td.path() + "/paired.json",
+                      td.path() + "/relay.env", td.path() + "/host.key"};
+        opts.auto_standby_on_start = true;
+        opts.log_sink = [](std::string_view) {};
+        DaemonServer srv(std::move(opts));
+        DAEMON_CHECK(srv.start().ok());
+        DAEMON_CHECK(!srv.relayBridge()->isStandby());
+        DAEMON_CHECK(!srv.relayBridge()->isHandoffActive());
+        DAEMON_CHECK_EQ(srv.relayBridge()->openConnectionCount(), 0u);
+        srv.stop();
+    }
+
+    // 2. auto_standby_on_start with paired device + relay.env enters standby, wakes cleanly on
+    // confirmed Noise_IK + Ping, respects manual StopHandoff per client, and restores on new client.
+    {
+        TempDir td("gu-sb-live");
+        const std::string admit_hex(64, '7');
+        const auto mob_kp = proto::generateX25519Keypair().value();
+        proto::Key32 room_sec{};
+        randombytes_buf(room_sec.data(), room_sec.size());
+
+        PairedDeviceRecord dev;
+        dev.device_id = "dev-sb";
+        dev.device_name = "Standby Phone";
+        dev.static_pubkey = mob_kp.public_key;
+        dev.room_derivation_secret = room_sec;
+        dev.relay_url = "wss://relay.example.com/v1/relay";
+        DAEMON_CHECK(writeFileWithMode(td.path() + "/paired.json",
+                                       makePairedDevicesJson({dev}, 1), 0600));
+        DAEMON_CHECK(writeFileWithMode(
+            td.path() + "/relay.env",
+            "GHOSTTY_UNION_RELAY_URL=wss://relay.example.com/v1/relay\n"
+            "GHOSTTY_UNION_RELAY_ADMISSION_KEY=" + admit_hex + "\n",
+            0600));
+
+        int64_t fake_now = 10000;
+        std::vector<std::shared_ptr<MockWsState>> sockets;
+        std::vector<std::string> logs;
+        DaemonServerOptions opts;
+        opts.paths = {td.path() + "/daemon.sock", td.path() + "/paired.json",
+                      td.path() + "/relay.env", td.path() + "/host.key"};
+        opts.auto_standby_on_start = true;
+        opts.pty_factory = []() { return std::make_unique<MockPtyHost>(); };
+        opts.ws_factory = [&]() -> std::unique_ptr<IWsConnection> {
+            auto st = std::make_shared<MockWsState>();
+            sockets.push_back(st);
+            return std::make_unique<MockWsConnection>(std::move(st));
+        };
+        opts.clock_fn = [&]() { return fake_now; };
+        opts.log_sink = [&](std::string_view line) { logs.emplace_back(line); };
+
+        DaemonServer srv(std::move(opts));
+        DAEMON_CHECK(srv.start().ok());
+        const auto host_kp = loadOrCreateHostIdentityKey(td.path() + "/host.key").value();
+        DAEMON_CHECK(srv.relayBridge()->isStandby());
+        DAEMON_CHECK(!srv.relayBridge()->isHandoffActive());
+        DAEMON_CHECK_EQ(srv.relayBridge()->openConnectionCount(), 1u);
+        DAEMON_CHECK(srv.sessionStore().spawnPane(proto::LocalSpawnPaneFrame{
+            std::string(kTestPaneUuid1), "/bin/sh", {}, {}, "/tmp", {}, 80, 24}).ok());
+
+        // Zero bytes broadcast while in startup standby.
+        auto ws0 = sockets.back();
+        ws0->outbound.clear();
+        srv.relayBridge()->broadcastFrame(proto::WorkspaceStateFrame{});
+        DAEMON_CHECK(ws0->outbound.empty());
+
+        // Confirmed Noise_IK + Ping wakes standby and pushes WorkspaceStateFrame.
+        proto::NoisePeerSession mob(proto::NoiseRole::Initiator, mob_kp, {host_kp.public_key});
+        ws0->injectBinary(mob.startIK(host_kp.public_key).value());
+        srv.runOnce(0);
+        DAEMON_CHECK(srv.relayBridge()->isStandby());
+        DAEMON_CHECK(!ws0->outbound.empty());
+        auto m2 = mob.handleOuterMessage(ws0->outbound.front());
+        ws0->outbound.pop_front();
+        DAEMON_CHECK(m2.ok() && m2.value().handshake_completed);
+        ws0->injectBinary(mob.encryptTransport(proto::encodeFrame(proto::PingFrame{7}).value()).value());
+        srv.runOnce(0);
+        DAEMON_CHECK(srv.relayBridge()->isHandoffActive());
+        DAEMON_CHECK(!srv.relayBridge()->isStandby());
+        bool saw_ws_state = false;
+        while (!ws0->outbound.empty()) {
+            auto dec = mob.handleOuterMessage(ws0->outbound.front());
+            ws0->outbound.pop_front();
+            if (dec.ok() && dec.value().inner_frame_bytes.has_value()) {
+                auto pf = proto::decodeFrame(*dec.value().inner_frame_bytes);
+                if (pf.ok() && std::holds_alternative<proto::WorkspaceStateFrame>(pf.value())) {
+                    saw_ws_state = true;
+                }
+            }
+        }
+        DAEMON_CHECK(saw_ws_state);
+
+#ifndef _WIN32
+        // Explicit StopHandoff from client A disconnects and keeps same-client config reload idle.
+        LocalIpcTestClient cli_a;
+        DAEMON_CHECK(cli_a.connectTo(srv.socketPath()));
+        DAEMON_CHECK(cli_a.sendFrame(proto::LocalPairControlFrame{
+            proto::PairControlOp::StopHandoff, "", "", "", "", ""}));
+        for (int i = 0; i < 10 && srv.relayBridge()->openConnectionCount() > 0; ++i) srv.runOnce(5);
+        DAEMON_CHECK(!srv.relayBridge()->isStandby());
+        DAEMON_CHECK(!srv.relayBridge()->isHandoffActive());
+        DAEMON_CHECK_EQ(srv.relayBridge()->openConnectionCount(), 0u);
+
+        DAEMON_CHECK(cli_a.sendFrame(proto::LocalConfigUpdateFrame{
+            "wss://relay.example.com/v1/relay", 30, true}));
+        for (int i = 0; i < 5; ++i) srv.runOnce(5);
+        DAEMON_CHECK(!srv.relayBridge()->isStandby());
+        DAEMON_CHECK_EQ(srv.relayBridge()->openConnectionCount(), 0u);
+
+        // Fresh client B sending LocalConfigUpdate(daemon_enabled=true) restores standby.
+        LocalIpcTestClient cli_b;
+        DAEMON_CHECK(cli_b.connectTo(srv.socketPath()));
+        DAEMON_CHECK(cli_b.sendFrame(proto::LocalConfigUpdateFrame{
+            "wss://relay.example.com/v1/relay", 30, true}));
+        for (int i = 0; i < 10 && !srv.relayBridge()->isStandby(); ++i) srv.runOnce(5);
+        DAEMON_CHECK(srv.relayBridge()->isStandby());
+        DAEMON_CHECK(!srv.relayBridge()->isHandoffActive());
+        DAEMON_CHECK_EQ(srv.relayBridge()->openConnectionCount(), 1u);
+#endif
+        srv.stop();
+    }
+
+    // 3. RelayBridge WS Ping/Pong keepalive: 30s interval, Pong resets deadline, 15s timeout closes
+    // and reconnects cleanly in standby without downgrading state.
+    {
+        std::vector<std::string> logs;
+        DaemonLogger rec_logger([&](std::string_view line) { logs.emplace_back(line); });
+        RelayBridgeConfig cfg;
+        cfg.host_keypair = proto::generateX25519Keypair().value();
+        cfg.admission_key = proto::SecureBytes(32);
+        randombytes_buf(cfg.admission_key.data(), cfg.admission_key.size());
+        cfg.idle_timeout_minutes = 30;
+        int64_t fake_now = 20000;
+        std::vector<std::shared_ptr<MockWsState>> sockets;
+
+        RelayBridge bridge(
+            std::move(cfg), &rec_logger,
+            [&]() -> std::unique_ptr<IWsConnection> {
+                auto st = std::make_shared<MockWsState>();
+                sockets.push_back(st);
+                return std::make_unique<MockWsConnection>(std::move(st));
+            },
+            [&]() { return fake_now; });
+
+        PairedDevicesSnapshot snap;
+        PairedDeviceRecord dev;
+        dev.device_id = "dev-ka";
+        dev.device_name = "KA Phone";
+        dev.static_pubkey = proto::generateX25519Keypair().value().public_key;
+        randombytes_buf(dev.room_derivation_secret.data(), dev.room_derivation_secret.size());
+        dev.relay_url = "wss://relay.example.com/v1/relay";
+        snap.devices.push_back(dev);
+        bridge.reloadPairedDevices(std::move(snap));
+        DAEMON_CHECK(bridge.startStandby().ok());
+        DAEMON_CHECK(bridge.isStandby());
+        DAEMON_CHECK_EQ(sockets.size(), 1u);
+
+        auto ws1 = sockets.back();
+        bridge.tick(); // drain Opened
+        fake_now += kWsKeepaliveIntervalSeconds - 1;
+        bridge.tick();
+        DAEMON_CHECK_EQ(ws1->ping_count, 0u);
+
+        // At +30s ping fires; auto_pong keeps socket healthy across next interval.
+        fake_now += 1;
+        bridge.tick();
+        DAEMON_CHECK_EQ(ws1->ping_count, 1u);
+        bridge.tick(); // drain auto Pong
+        DAEMON_CHECK_EQ(bridge.openConnectionCount(), 1u);
+        fake_now += kWsKeepaliveIntervalSeconds;
+        bridge.tick();
+        DAEMON_CHECK_EQ(ws1->ping_count, 2u);
+        bridge.tick(); // drain auto Pong
+
+        // Silence Pong -> ping at +30s stays open at +14s, times out and closes at +15s.
+        ws1->auto_pong = false;
+        fake_now += kWsKeepaliveIntervalSeconds;
+        bridge.tick();
+        DAEMON_CHECK_EQ(ws1->ping_count, 3u);
+        fake_now += kWsKeepaliveTimeoutSeconds - 1;
+        bridge.tick();
+        DAEMON_CHECK_EQ(bridge.openConnectionCount(), 1u);
+        DAEMON_CHECK(!ws1->closed_by_local);
+
+        fake_now += 1;
+        bridge.tick();
+        DAEMON_CHECK(ws1->closed_by_local);
+        DAEMON_CHECK_EQ(ws1->local_close_code, kWsCloseGoingAway);
+        DAEMON_CHECK_EQ(bridge.openConnectionCount(), 0u);
+        bool saw_timeout_log = false;
+        for (const auto &l : logs) {
+            if (l.find("relay.ws_keepalive_timeout") != std::string::npos) saw_timeout_log = true;
+        }
+        DAEMON_CHECK(saw_timeout_log);
+
+        // Backoff reconnect restores standby socket after 1s.
+        fake_now += 1;
+        bridge.tick();
+        DAEMON_CHECK(bridge.isStandby());
+        DAEMON_CHECK_EQ(bridge.openConnectionCount(), 1u);
+        DAEMON_CHECK_EQ(sockets.size(), 2u);
+        bridge.stopHandoff();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -447,6 +657,7 @@ int main() {
     testDetachDeltaReplayOverflowSnapshotAndFormatterFallback();
     testLeaseDedupMidStreamKillAndRevocation();
     testRelayBridgeOnDemandRolloverNoiseSecurityAndRevocation();
+    testAutoStandbyAndWsKeepaliveTimeoutReconnect();
     testLoopbackRelayAndLiveCloudRun();
     if (g_failures > 0) {
         std::cerr << "daemon_chaos_test: " << g_failures << " failure(s)\n";

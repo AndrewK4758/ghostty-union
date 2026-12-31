@@ -79,6 +79,7 @@ Q_SIGNALS:
     void pairingFailed(const QString &reason);
     void pairingCancelled();
     void pairedDevicesChanged();
+    void mobileSessionWoken(const QString &paneId);
     void daemonError(const QString &reason);
 
 private:
