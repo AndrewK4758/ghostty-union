@@ -294,6 +294,14 @@ std::optional<ClipboardPolicy> parseClipboardPolicy(const QString &raw) {
     return std::nullopt;
 }
 
+std::optional<TrayIconStyle> parseTrayIconStyle(const QString &raw) {
+    const QString v = raw.trimmed().toLower();
+    if (v == QLatin1String("auto")) return TrayIconStyle::Auto;
+    if (v == QLatin1String("color")) return TrayIconStyle::Color;
+    if (v == QLatin1String("monochrome")) return TrayIconStyle::Monochrome;
+    return std::nullopt;
+}
+
 bool isValidTerminfoName(const QString &raw) {
     const QByteArray utf8 = raw.trimmed().toUtf8();
     if (utf8.isEmpty() || utf8.size() > 128) {
