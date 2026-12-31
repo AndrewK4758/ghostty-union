@@ -287,9 +287,10 @@ jobs:
             echo "Error: invalid release tag '$TAG'" >&2
             exit 1
           fi
-          APK="android-dist/ghostty-union-${VER}-android.apk"
-          SHA="android-dist/ghostty-union-${VER}-android.apk.sha256"
-          [[ -f "$APK" && -f "$SHA" ]] || { echo "Error: signed APK or checksum missing in android-dist" >&2; exit 1; }
+          APK="$(find android-dist -name "ghostty-union-${VER}-android.apk" -type f | head -n 1)"
+          SHA="$(find android-dist -name "ghostty-union-${VER}-android.apk.sha256" -type f | head -n 1)"
+          [[ -n "$APK" && -n "$SHA" && -f "$APK" && -f "$SHA" ]] || { echo "Error: signed APK or checksum missing in android-dist" >&2; find android-dist -maxdepth 6 >&2; exit 1; }
+          (cd "$(dirname "$APK")" && sha256sum -c "$(basename "$SHA")")
           if ! gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "${GITHUB_REPOSITORY}" --verify-tag --generate-notes
           fi
