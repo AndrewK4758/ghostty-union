@@ -21,6 +21,7 @@ struct DaemonServerOptions {
     uint32_t idle_timeout_minutes{kDefaultIdleTimeoutMinutes};
     size_t ring_capacity_bytes{proto::kDefaultSeqRingCapacityBytes};
     bool allow_loopback_ws{false};
+    bool auto_standby_on_start{false};
     PtyHostFactory pty_factory;
     WsConnectionFactory ws_factory;
     UtcClockFn clock_fn;
@@ -67,6 +68,7 @@ private:
     std::string paired_devices_path_;
     std::string relay_env_path_;
     std::string host_key_path_;
+    uint64_t manual_stop_client_id_{0};
     bool started_{false};
 };
 
