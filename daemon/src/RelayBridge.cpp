@@ -145,6 +145,9 @@ proto::Result<void> RelayBridge::openRoomConn(RoomConn &rc,
     if (!conn_res) return conn_res.error();
 
     rc.epoch = epoch;
+    rc.last_rx_utc_s = nowUtcSeconds();
+    rc.pending_ping_utc_s = 0;
+    rc.ping_seq = 0;
     rc.ws = std::move(ws);
     rc.noise = std::move(noise);
     return {};
@@ -227,7 +230,12 @@ void RelayBridge::reloadPairedDevices(PairedDevicesSnapshot snapshot) {
             device_slots_.erase(it);
         }
     }
-    if (handoff_active_) (void)startHandoffInternal({}, false);
+    if (handoff_active_) {
+        (void)startHandoffInternal({}, false);
+    } else if (standby_) {
+        openPairedSlots({}, false);
+        if (device_slots_.empty()) standby_ = false;
+    }
 }
 
 void RelayBridge::revokeDevice(std::string_view device_id) {
@@ -240,22 +248,36 @@ void RelayBridge::revokeDevice(std::string_view device_id) {
         if (it->second.overlap && it->second.overlap->ws) it->second.overlap->ws->close();
         device_slots_.erase(it);
     }
+    if (device_slots_.empty()) {
+        handoff_active_ = false;
+        standby_ = false;
+    }
+}
+
+proto::Result<void> RelayBridge::startStandby(bool reset_retry_block) {
+    if (handoff_active_) return {};
+    if (cfg_.admission_key.size() != proto::kAdmitKeyBytes || paired_devices_.devices.empty()) {
+        return {};
+    }
+    const bool was_standby = standby_;
+    standby_ = true;
+    handoff_active_ = false;
+    openPairedSlots({}, reset_retry_block);
+    if (device_slots_.empty()) {
+        standby_ = false;
+    } else if (!was_standby && logger_) {
+        logger_->emitInfo("relay.startup_standby", "standby_listening");
+    }
+    return {};
 }
 
 proto::Result<void> RelayBridge::startHandoff(std::string_view target_device_id) {
     return startHandoffInternal(target_device_id, true);
 }
 
-proto::Result<void> RelayBridge::startHandoffInternal(std::string_view target_device_id,
-                                                      bool reset_retry_block) {
-    if (cfg_.admission_key.size() != proto::kAdmitKeyBytes) {
-        return {proto::ErrorCode::InvalidState, "relay admission key not loaded"};
-    }
+void RelayBridge::openPairedSlots(std::string_view target_device_id, bool reset_retry_block) {
     const int64_t now = nowUtcSeconds();
     const uint64_t epoch = proto::roomEpochForUtc(static_cast<uint64_t>(std::max<int64_t>(0, now)));
-    handoff_active_ = true;
-    standby_ = false;
-    last_activity_utc_s_ = now;
     for (const auto &dev : paired_devices_.devices) {
         if (!target_device_id.empty() && dev.device_id != target_device_id) continue;
         if (auto ex = device_slots_.find(dev.device_id); ex != device_slots_.end()) {
@@ -281,6 +303,17 @@ proto::Result<void> RelayBridge::startHandoffInternal(std::string_view target_de
         }
         device_slots_.emplace(dev.device_id, std::move(slot));
     }
+}
+
+proto::Result<void> RelayBridge::startHandoffInternal(std::string_view target_device_id,
+                                                      bool reset_retry_block) {
+    if (cfg_.admission_key.size() != proto::kAdmitKeyBytes) {
+        return {proto::ErrorCode::InvalidState, "relay admission key not loaded"};
+    }
+    handoff_active_ = true;
+    standby_ = false;
+    last_activity_utc_s_ = nowUtcSeconds();
+    openPairedSlots(target_device_id, reset_retry_block);
     return {};
 }
 

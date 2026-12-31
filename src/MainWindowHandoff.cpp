@@ -39,6 +39,34 @@ void MainWindow::initWorkspaceLayoutSync() {
                     ensureAllDaemonPanesSpawned();
                     syncWorkspaceLayout(/*force=*/true);
                 });
+        connect(m_handoffController, &GhosttyUnionHandoff::MobileHandoffController::mobileSessionWoken,
+                this, [this](const QString &paneId) {
+                    bool ownsPane = false;
+                    if (m_tabs) {
+                        for (int i = 0; i < m_tabs->count() && !ownsPane; ++i) {
+                            const auto *pane = qobject_cast<const TerminalTabPane *>(m_tabs->widget(i));
+                            if (!pane) {
+                                continue;
+                            }
+                            for (const TerminalWidget *term : pane->terminals()) {
+                                if (term && term->paneId() == paneId) {
+                                    ownsPane = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!ownsPane) {
+                        return;
+                    }
+                    if (m_handoffController->handoffOwner() == nullptr) {
+                        m_handoffController->setHandoffOwner(this);
+                    }
+                    if (m_handoffController->handoffOwner() == this) {
+                        ensureAllDaemonPanesSpawned();
+                        syncWorkspaceLayout(/*force=*/true);
+                    }
+                });
     }
 }
 

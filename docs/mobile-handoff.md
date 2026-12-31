@@ -144,7 +144,7 @@ The Android client lives under `mobile/android/` (Play Store `applicationId` `io
 3. On Android, open the APK, allow **Install unknown apps** for your browser or file manager if prompted, and tap **Install**.
 4. Pair with your desktop via QR code. If you previously installed a local debug build, uninstall it once before installing a release-signed APK (future release APKs upgrade cleanly in place).
 
-> **Idle timeout & mobile reconnect:** After `[mobile].idle_timeout_minutes` without mobile activity, the daemon releases active mobile leases and stops streaming terminal deltas, while staying in authenticated **standby** on the relay room (surviving transient drops and 3300s epoch rollovers). Opening the Android app initiates a fresh `Noise_IK` handshake to wake handoff back up automatically. Explicitly choosing **Pull Back All from Mobile** or revoking the device closes the relay connection immediately.
+> **Idle timeout, startup standby & keepalive:** When `[session].daemon_enabled = true`, `relay.env` is configured, and at least one device is paired, `ghostty-uniond` automatically enters authenticated **standby** on startup (pass `--no-auto-standby` to disable) and after reopening desktop Ghostty Union, opening zero terminal streams until a confirmed `Noise_IK` handshake wakes it. Periodic RFC 6455 WebSocket Ping/Pong keepalive (`30s` idle interval, `15s` pong timeout) detects dead or reaped sockets promptly and reconnects cleanly. After `[mobile].idle_timeout_minutes` without mobile activity, the daemon releases active mobile leases and stops streaming deltas while remaining in standby; explicitly choosing **Pull Back All from Mobile** or revoking the device closes the relay connection immediately.
 
 ### Build Native Dependencies & APK
 

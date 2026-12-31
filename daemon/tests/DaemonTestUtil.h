@@ -184,6 +184,9 @@ public:
 struct MockWsState {
     WsConnectParams last_params;
     std::deque<std::vector<uint8_t>> outbound;
+    std::vector<std::vector<uint8_t>> outbound_pings;
+    size_t ping_count{0};
+    bool auto_pong{true};
     std::vector<WsEvent> events;
     WsConnState state{WsConnState::Disconnected};
     bool closed_by_local{false};
@@ -191,6 +194,10 @@ struct MockWsState {
 
     void injectBinary(std::vector<uint8_t> bytes) {
         events.push_back(WsEvent{WsEvent::Kind::BinaryMessage, std::move(bytes),
+                                 0, 0, false, {}});
+    }
+    void injectPong(std::vector<uint8_t> payload = {}) {
+        events.push_back(WsEvent{WsEvent::Kind::Pong, std::move(payload),
                                  0, 0, false, {}});
     }
     void injectClosed(uint16_t code, int http_status = 0, bool codec_limit = false) {
@@ -213,6 +220,16 @@ public:
     bool sendBinary(std::span<const uint8_t> payload) override {
         if (st_->state != WsConnState::Open) return false;
         st_->outbound.emplace_back(payload.begin(), payload.end());
+        return true;
+    }
+    bool sendPing(std::span<const uint8_t> payload) override {
+        if (st_->state != WsConnState::Open || payload.size() > 125u) return false;
+        ++st_->ping_count;
+        std::vector<uint8_t> copy(payload.begin(), payload.end());
+        st_->outbound_pings.push_back(copy);
+        if (st_->auto_pong) {
+            st_->injectPong(std::move(copy));
+        }
         return true;
     }
     void close(uint16_t code, std::string_view /*reason*/) override {

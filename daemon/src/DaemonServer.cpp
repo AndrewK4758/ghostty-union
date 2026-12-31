@@ -79,6 +79,9 @@ proto::Result<void> DaemonServer::start() {
 
     started_ = true;
     logger_.emitInfo("daemon.started", "listening");
+    if (opts_.auto_standby_on_start && relay_) {
+        (void)relay_->startStandby();
+    }
     return {};
 }
 
@@ -152,6 +155,7 @@ void DaemonServer::handlePairControl(uint64_t client_id,
     }
     switch (req.op) {
         case proto::PairControlOp::StartPair: {
+            manual_stop_client_id_ = 0;
             reloadRelayEnvFromDisk();
             auto rep = relay_->startPairing(req);
             if (!rep) {
@@ -178,6 +182,7 @@ void DaemonServer::handlePairControl(uint64_t client_id,
             reloadPairedDevicesFromDisk();
             break;
         case proto::PairControlOp::StartHandoff: {
+            manual_stop_client_id_ = 0;
             reloadRelayEnvFromDisk();
             reloadPairedDevicesFromDisk();
             if (auto r = relay_->startHandoff(req.device_id); !r) {
@@ -186,6 +191,7 @@ void DaemonServer::handlePairControl(uint64_t client_id,
             break;
         }
         case proto::PairControlOp::StopHandoff:
+            if (req.device_id.empty()) manual_stop_client_id_ = client_id;
             relay_->stopHandoff(req.device_id);
             break;
         case proto::PairControlOp::CommitPairedDevice:
@@ -254,6 +260,13 @@ void DaemonServer::handleLocalFrame(uint64_t client_id, const proto::FrameVarian
         if (relay_) {
             if (auto r = relay_->updateConfig(cfg->relay_url, cfg->idle_timeout_minutes); !r) {
                 ipc_.sendFrame(client_id, proto::ErrorFrame{r.code(), r.error().message});
+            } else if (opts_.auto_standby_on_start && cfg->daemon_enabled &&
+                       !relay_->isHandoffActive() && !relay_->isStandby() &&
+                       (manual_stop_client_id_ == 0 || client_id != manual_stop_client_id_)) {
+                manual_stop_client_id_ = 0;
+                reloadRelayEnvFromDisk();
+                reloadPairedDevicesFromDisk();
+                (void)relay_->startStandby();
             }
         }
         return;
