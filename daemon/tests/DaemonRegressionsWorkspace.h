@@ -22,6 +22,9 @@ public:
     bool sendBinary(std::span<const uint8_t> p) override {
         return (!fail_send_ || !*fail_send_) && inner_.sendBinary(p);
     }
+    bool sendPing(std::span<const uint8_t> p) override {
+        return (!fail_send_ || !*fail_send_) && inner_.sendPing(p);
+    }
     void close(uint16_t c, std::string_view r) override { inner_.close(c, r); }
     void step() override { inner_.step(); }
     std::vector<WsEvent> drainEvents() override { return inner_.drainEvents(); }

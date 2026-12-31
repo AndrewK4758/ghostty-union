@@ -2,6 +2,7 @@
 
 #include "DaemonTestUtil.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -164,6 +165,42 @@ inline void testLoopbackRelayAndLiveCloudRun() {
         runRealWsRoundTripAgainstRelay(
             "ws://127.0.0.1:" + std::to_string(port) + "/v1/relay",
             admit, true, "loopback-relay");
+
+        // Verify real OpenSSL WebSocket Ping/Pong round-trip against RelayServer (no ws_protocol_error).
+        {
+            proto::Key32 room_sec{};
+            randombytes_buf(room_sec.data(), room_sec.size());
+            const auto derived = proto::deriveRoom(room_sec, 1).value();
+            auto ws = createOpenSslWsConnection();
+            WsConnectParams wp{"ws://127.0.0.1:" + std::to_string(port) + "/v1/relay",
+                               derived.room_id, derived.room_token, admit_hex, "host", true};
+            DAEMON_CHECK(ws->connect(std::move(wp)).ok());
+            const uint8_t ping_payload[8]{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08};
+            bool sent_ping = false;
+            bool got_pong = false;
+            bool saw_closed = false;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (std::chrono::steady_clock::now() < deadline && !got_pong && !saw_closed) {
+                ws->step();
+                if (ws->state() == WsConnState::Open && !sent_ping) {
+                    DAEMON_CHECK(ws->sendPing(ping_payload));
+                    sent_ping = true;
+                }
+                for (const auto &ev : ws->drainEvents()) {
+                    if (ev.kind == WsEvent::Kind::Pong) {
+                        got_pong = (ev.payload.size() == sizeof(ping_payload) &&
+                                    std::equal(ev.payload.begin(), ev.payload.end(), ping_payload));
+                    } else if (ev.kind == WsEvent::Kind::Closed) {
+                        saw_closed = true;
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            DAEMON_CHECK(sent_ping && got_pong && !saw_closed);
+            DAEMON_CHECK(ws->state() == WsConnState::Open);
+            ws->close();
+        }
+
         relay_srv.requestStop();
         relay_thread.join();
         relay_srv.stop();

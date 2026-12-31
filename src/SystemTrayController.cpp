@@ -254,6 +254,13 @@ SystemTrayController::SystemTrayController(
                         rebuildMenu();
                     }
                 });
+        connect(m_handoffController, &GhosttyUnionHandoff::MobileHandoffController::mobileSessionWoken,
+                this, [this](const QString &) {
+                    refreshIconAndTooltip();
+                    if (m_policy.proactiveMenuSync) {
+                        rebuildMenu();
+                    }
+                });
         connect(m_handoffController, &GhosttyUnionHandoff::MobileHandoffController::daemonError,
                 this, [this](const QString &) {
                     refreshIconAndTooltip();

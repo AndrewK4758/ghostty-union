@@ -114,6 +114,32 @@ void RelayBridge::promoteOverlap(DeviceSlot &slot) {
     slot.next_retry_utc_s = 0;
 }
 
+bool RelayBridge::serviceKeepalive(RoomConn &rc, int64_t now) {
+    if (!rc.ws || rc.ws->state() != WsConnState::Open) return true;
+    if (rc.last_rx_utc_s == 0 || now < rc.last_rx_utc_s) {
+        rc.last_rx_utc_s = now;
+        rc.pending_ping_utc_s = 0;
+        return true;
+    }
+    if (rc.pending_ping_utc_s > 0) {
+        if (now < rc.pending_ping_utc_s) {
+            rc.pending_ping_utc_s = now;
+            return true;
+        }
+        return (now - rc.pending_ping_utc_s) < kWsKeepaliveTimeoutSeconds;
+    }
+    if ((now - rc.last_rx_utc_s) >= kWsKeepaliveIntervalSeconds) {
+        const uint64_t seq = ++rc.ping_seq;
+        uint8_t payload[8]{};
+        for (int i = 0; i < 8; ++i) {
+            payload[i] = static_cast<uint8_t>((seq >> ((7 - i) * 8)) & 0xFFu);
+        }
+        if (!rc.ws->sendPing(payload)) return false;
+        rc.pending_ping_utc_s = now;
+    }
+    return true;
+}
+
 void RelayBridge::processPairingEvents() {
     if (!pairing_slot_.has_value()) return;
     const int64_t now = nowUtcSeconds();
@@ -126,6 +152,11 @@ void RelayBridge::processPairingEvents() {
     if (!rc.ws || !rc.noise) return;
     rc.ws->step();
     for (const auto &ev : rc.ws->drainEvents()) {
+        if (ev.kind == WsEvent::Kind::Opened || ev.kind == WsEvent::Kind::Pong) {
+            rc.last_rx_utc_s = nowUtcSeconds();
+            rc.pending_ping_utc_s = 0;
+            continue;
+        }
         if (ev.kind == WsEvent::Kind::Closed) {
             if (ev.http_status == 401 || ev.http_status == 403) {
                 if (logger_) logger_->emitAuthRejected("pairing_relay_auth_rejected");
@@ -134,6 +165,8 @@ void RelayBridge::processPairingEvents() {
             return;
         }
         if (ev.kind != WsEvent::Kind::BinaryMessage) continue;
+        rc.last_rx_utc_s = nowUtcSeconds();
+        rc.pending_ping_utc_s = 0;
         auto hr = rc.noise->handleOuterMessage(ev.payload);
         if (!hr) {
             if (hr.code() == proto::ErrorCode::FrameTooLarge && logger_) {
@@ -206,6 +239,10 @@ void RelayBridge::processPairingEvents() {
             return;
         }
     }
+    if (pairing_slot_.has_value() && !serviceKeepalive(pairing_slot_->conn, nowUtcSeconds())) {
+        if (logger_) logger_->emitInfo("relay.ws_keepalive_timeout", pairing_slot_->device_id);
+        cancelPairing();
+    }
 }
 
 void RelayBridge::processRoomEvents(const std::string &device_id, bool is_overlap) {
@@ -230,10 +267,17 @@ void RelayBridge::processRoomEvents(const std::string &device_id, bool is_overla
         if (!rc || !rc->ws || !rc->noise) return;
 
         if (ev.kind == WsEvent::Kind::Opened) {
+            rc->last_rx_utc_s = nowUtcSeconds();
+            rc->pending_ping_utc_s = 0;
             if (!on_overlap) {
                 slot->backoff_s = kMinReconnectBackoffSeconds;
                 slot->next_retry_utc_s = 0;
             }
+            continue;
+        }
+        if (ev.kind == WsEvent::Kind::Pong) {
+            rc->last_rx_utc_s = nowUtcSeconds();
+            rc->pending_ping_utc_s = 0;
             continue;
         }
         if (ev.kind == WsEvent::Kind::Closed) {
@@ -255,6 +299,8 @@ void RelayBridge::processRoomEvents(const std::string &device_id, bool is_overla
             return;
         }
         if (ev.kind != WsEvent::Kind::BinaryMessage) continue;
+        rc->last_rx_utc_s = nowUtcSeconds();
+        rc->pending_ping_utc_s = 0;
         const uint8_t outer_tag = ev.payload.empty() ? 0 : ev.payload[0];
         auto hr = rc->noise->handleOuterMessage(ev.payload);
         if (!hr) {
@@ -318,8 +364,28 @@ void RelayBridge::tick() {
         if (it->second.primary.ws) processRoomEvents(id, false);
         it = device_slots_.find(id);
         if (it == device_slots_.end()) continue;
+        if (it->second.primary.ws && !serviceKeepalive(it->second.primary, now)) {
+            if (logger_) logger_->emitInfo("relay.ws_keepalive_timeout", id);
+            it->second.primary.ws->close(kWsCloseGoingAway, "keepalive_timeout");
+            it->second.primary.ws.reset();
+            it->second.primary.noise.reset();
+            handleDisconnectPolicy(
+                it->second,
+                WsEvent{WsEvent::Kind::Closed, {}, kWsCloseGoingAway, 0, false, "keepalive_timeout"});
+        }
+        it = device_slots_.find(id);
+        if (it == device_slots_.end()) continue;
         if (it->second.overlap.has_value() && it->second.overlap->ws) {
             processRoomEvents(id, true);
+        }
+        it = device_slots_.find(id);
+        if (it == device_slots_.end()) continue;
+        if (it->second.overlap.has_value() && it->second.overlap->ws &&
+            !serviceKeepalive(*it->second.overlap, now)) {
+            if (logger_) logger_->emitInfo("relay.ws_keepalive_timeout", id);
+            it->second.overlap->ws->close(kWsCloseGoingAway, "keepalive_timeout");
+            it->second.overlap.reset();
+            it->second.rotate_sent = false;
         }
         it = device_slots_.find(id);
         if (it == device_slots_.end()) continue;

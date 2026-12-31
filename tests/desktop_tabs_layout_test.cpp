@@ -378,6 +378,96 @@ private Q_SLOTS:
         QLocalServer::removeServer(fakeSock);
     }
 
+    void testConfigUpdateOnConnectAndMobileSessionWokenSyncsHiddenTabs() {
+        const QString fakeSock =
+            QDir(QFileInfo(m_sockPath).absolutePath()).filePath(QStringLiteral("wake-sync-mock.sock"));
+        QLocalServer::removeServer(fakeSock);
+        QLocalServer server;
+        QVERIFY(server.listen(fakeSock));
+
+        QLocalSocket *serverConn = nullptr;
+        QByteArray serverRx;
+        connect(&server, &QLocalServer::newConnection, this, [&]() {
+            serverConn = server.nextPendingConnection();
+            connect(serverConn, &QLocalSocket::readyRead, this, [&]() {
+                serverRx.append(serverConn->readAll());
+            });
+        });
+
+        auto cfg = std::make_shared<AppConfig>(*AppConfig::defaults());
+        cfg->session.daemonEnabled = true;
+        cfg->mobile.relayUrl = QStringLiteral("wss://relay.example.com");
+        cfg->mobile.idleTimeoutMinutes = 45;
+
+        // applyConfig before connect -> connectedChanged(true) pushes LocalConfigUpdateFrame.
+        MobileHandoffController ctrl(fakeSock, m_pdPath, m_relayEnvPath, false);
+        ctrl.applyConfig(cfg);
+        QVERIFY(ctrl.ipcClient()->connectToDaemon(false, 2000));
+        QTRY_VERIFY_WITH_TIMEOUT(serverConn != nullptr, 2000);
+        bool sawConfigOnConnect = false;
+        auto pollCfg = [&]() {
+            for (const auto &f : drainDecodedFrames(serverRx)) {
+                if (const auto *cu = std::get_if<LocalConfigUpdateFrame>(&f)) {
+                    if (cu->daemon_enabled && cu->idle_timeout_minutes == 45 &&
+                        cu->relay_url == "wss://relay.example.com") {
+                        sawConfigOnConnect = true;
+                    }
+                }
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT((pollCfg(), sawConfigOnConnect), 2000);
+
+        MainWindow mw(m_iso.rootPath(), nullptr, std::nullopt, std::nullopt, cfg, {}, {},
+                      nullptr, nullptr, &ctrl);
+        mw.resize(900, 600);
+        mw.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&mw));
+        mw.addNewTab(m_iso.rootPath());
+
+        auto *tabs = mw.findChild<QTabWidget *>();
+        QVERIFY(tabs != nullptr);
+        QCOMPARE(tabs->count(), 2);
+        auto *tab0 = qobject_cast<TerminalTabPane *>(tabs->widget(0));
+        auto *tab1 = qobject_cast<TerminalTabPane *>(tabs->widget(1));
+        QVERIFY(tab0 && tab1);
+        const QString p0 = tab0->terminals()[0]->paneId();
+        const QString p1 = tab1->terminals()[0]->paneId();
+        QVERIFY(!p0.isEmpty() && !p1.isEmpty());
+
+        QSignalSpy wokenSpy(&ctrl, &MobileHandoffController::mobileSessionWoken);
+        QVERIFY(!ctrl.isHandoffActive());
+        serverRx.clear();
+
+        // Simulate mobile acquiring lease on tab0 -> flips handoff active, emits mobileSessionWoken,
+        // claims owner, spawns hidden panes, and pushes LocalWorkspaceLayoutFrame.
+        Q_EMIT ctrl.ipcClient()->paneLeaseStateReceived(
+            p0, 1, static_cast<uint8_t>(LeaseHolder::Mobile), QStringLiteral("phone-1"), 60, 24);
+        QVERIFY(ctrl.isHandoffActive());
+        QCOMPARE(wokenSpy.count(), 1);
+        QCOMPARE(wokenSpy.first().at(0).toString(), p0);
+        QCOMPARE(ctrl.handoffOwner(), static_cast<QObject *>(&mw));
+
+        bool sawLayoutWithBoth = false;
+        auto pollLayout = [&]() {
+            for (const auto &f : drainDecodedFrames(serverRx)) {
+                if (const auto *ly = std::get_if<LocalWorkspaceLayoutFrame>(&f)) {
+                    QSet<QString> ids;
+                    for (const auto &t : ly->tabs) {
+                        for (const auto &pid : t.pane_ids) {
+                            ids.insert(QString::fromStdString(pid));
+                        }
+                    }
+                    if (ids.contains(p0) && ids.contains(p1)) {
+                        sawLayoutWithBoth = true;
+                    }
+                }
+            }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT((pollLayout(), sawLayoutWithBoth), 3000);
+
+        QLocalServer::removeServer(fakeSock);
+    }
+
 private:
     GhosttyUnionTest::ShellTestIsolation m_iso;
     QString m_sockPath;
