@@ -86,6 +86,8 @@ add_library(ghostty-union-core STATIC
     src/SavedCommandsDialog.h
     src/SessionState.cpp
     src/SessionState.h
+    src/SystemTrayController.cpp
+    src/SystemTrayController.h
     src/ShellIntegrationScripts.cpp
     src/ShellIntegrationScripts.h
     src/ShellLauncher.cpp
@@ -246,6 +248,7 @@ endfunction()
 
 ghostty_union_add_qt_test(ghostty-union-tests tests/smoke_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-config-tests tests/config_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-system-tray-tests tests/system_tray_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-keybinds-tests tests/keybinds_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-config-ui-tests tests/config_ui_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-config-reload-tests tests/config_reload_test.cpp)
@@ -318,6 +321,7 @@ function(ghostty_union_add_test test_name target_name)
 endfunction()
 
 ghostty_union_add_test(ghostty_union_config_tests ghostty-union-config-tests)
+ghostty_union_add_test(ghostty_union_system_tray_tests ghostty-union-system-tray-tests)
 ghostty_union_add_test(ghostty_union_keybinds_tests ghostty-union-keybinds-tests)
 ghostty_union_add_test(ghostty_union_config_ui_tests ghostty-union-config-ui-tests)
 ghostty_union_add_test(ghostty_union_config_reload_tests ghostty-union-config-reload-tests)

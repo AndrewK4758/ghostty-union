@@ -5,6 +5,7 @@
 #include "PaneHistory.h"
 #include "SessionState.h"
 #include "ShellProfile.h"
+#include "SystemTrayController.h"
 #include "Theme.h"
 #include "WorkspaceRegistry.h"
 
@@ -15,6 +16,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTextStream>
 #include <cstdio>
@@ -174,12 +176,33 @@ int main(int argc, char *argv[]) {
     auto *workspaceRegistry = new GhosttyUnionWorkspace::WorkspaceRegistry(QString(), &app);
     auto *handoffController = new GhosttyUnionHandoff::MobileHandoffController({}, {}, {}, false, &app);
     handoffController->applyConfig(cfgResult.config);
+
+    auto makeNewWindow = [&app, &appIcon, &cliOverrides, configWatcher, workspaceRegistry, handoffController]() -> MainWindow * {
+        const auto liveCfg = configWatcher->lastKnownGood()
+                                 ? configWatcher->lastKnownGood()
+                                 : GhosttyUnionConfig::AppConfig::defaults();
+        auto *win = new MainWindow(QDir::homePath(), nullptr, cliOverrides.themeOverride,
+                                   std::nullopt, liveCfg, cliOverrides, {},
+                                   configWatcher, workspaceRegistry, handoffController);
+        win->setAttribute(Qt::WA_DeleteOnClose);
+        win->setWindowIcon(appIcon);
+        win->show();
+        return win;
+    };
+    auto *trayController = new SystemTrayController(
+        cfgResult.config, configWatcher, workspaceRegistry, handoffController,
+        makeNewWindow, std::nullopt, detectTrayDesktopEnv(), &app);
+    MainWindow::setGlobalTrayController(trayController);
+    const auto clearTrayGuard = qScopeGuard([]() {
+        MainWindow::setGlobalTrayController(nullptr);
+    });
+
     configWatcher->configure(cfgResult.resolvedPath,
                              cfgResult.config->config.autoReload,
                              cfgResult.contentSha256,
                              cfgResult.config);
     QObject::connect(configWatcher, &GhosttyUnionConfig::AppConfigWatcher::autoReloadTriggered,
-                     &app, [configWatcher](const GhosttyUnionConfig::ConfigLoadResult &res, uint64_t epoch) {
+                     &app, [configWatcher, trayController](const GhosttyUnionConfig::ConfigLoadResult &res, uint64_t epoch) {
                          const QList<MainWindow *> wins = MainWindow::openWindows();
                          if (res.fatalError) {
                              for (MainWindow *mw : wins) {
@@ -197,6 +220,7 @@ int main(int argc, char *argv[]) {
                                                   res.config->config.autoReload,
                                                   res.contentSha256,
                                                   res.config);
+                         trayController->applyConfig(res.config);
                          for (MainWindow *mw : wins) {
                              if (mw) {
                                  mw->applyConfig(res.config, res.diagnostics);
@@ -253,13 +277,14 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    MainWindow win(parser.value(cwdOpt), nullptr, themeOverride, cliProfile.profile,
-                   cfgResult.config, cliOverrides, cfgResult.diagnostics, configWatcher, workspaceRegistry,
-                   handoffController);
-    win.setWindowIcon(appIcon);
-    win.show();
+    auto *win = new MainWindow(parser.value(cwdOpt), nullptr, themeOverride, cliProfile.profile,
+                               cfgResult.config, cliOverrides, cfgResult.diagnostics, configWatcher,
+                               workspaceRegistry, handoffController);
+    win->setAttribute(Qt::WA_DeleteOnClose);
+    win->setWindowIcon(appIcon);
+    win->show();
     if (cfgResult.config->updates.checkOnStartup) {
-        win.scheduleStartupUpdateCheck();
+        win->scheduleStartupUpdateCheck();
     }
     return QApplication::exec();
 }
