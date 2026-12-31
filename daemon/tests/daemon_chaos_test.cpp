@@ -369,13 +369,74 @@ void testRelayBridgeOnDemandRolloverNoiseSecurityAndRevocation() {
     bridge.tick();
     DAEMON_CHECK_EQ(bridge.openConnectionCount(), 0u);
 
-    // Restart handoff, verify 30m idle cutoff disconnects cleanly.
+    // Restart handoff, verify 30m idle cutoff enters standby so mobile can wake it back up.
     bridge.stopHandoff();
     DAEMON_CHECK(bridge.startHandoff("dev-b").ok());
     DAEMON_CHECK_EQ(bridge.openConnectionCount(), 1u);
+    int stopped_callbacks = 0;
+    int ready_callbacks = 0;
+    bridge.setHandoffStoppedCallback([&](std::string_view) { ++stopped_callbacks; });
+    bridge.setPeerReadyCallback([&](const std::string &) { ++ready_callbacks; });
+    bridge.subscribeDeviceToPane("dev-b", std::string(kTestPaneUuid1), true);
+    DAEMON_CHECK_EQ(bridge.subscribersForPane(std::string(kTestPaneUuid1)).size(), 1u);
+
     fake_now += 30 * 60;
     bridge.tick();
     DAEMON_CHECK(!bridge.isHandoffActive());
+    DAEMON_CHECK(bridge.isStandby());
+    DAEMON_CHECK_EQ(bridge.openConnectionCount(), 1u);
+    DAEMON_CHECK_EQ(stopped_callbacks, 1);
+    DAEMON_CHECK(bridge.subscribersForPane(std::string(kTestPaneUuid1)).empty());
+
+    // Zero outbound traffic streamed while in standby.
+    auto sb_ws = ws_created.back();
+    sb_ws->outbound.clear();
+    bridge.broadcastFrame(proto::WorkspaceStateFrame{});
+    bridge.broadcastToPaneSubscribers(std::string(kTestPaneUuid1), proto::PongFrame{1});
+    DAEMON_CHECK(sb_ws->outbound.empty());
+
+    // Standby survives transient drop and epoch rollover without sending unsolicited RotatePrepare.
+    sb_ws->injectClosed(kWsCloseNormal, 0, false);
+    bridge.tick();
+    fake_now += 2;
+    bridge.tick();
+    DAEMON_CHECK(bridge.isStandby());
+    DAEMON_CHECK_EQ(bridge.openConnectionCount(), 1u);
+    const uint64_t sb_ep = bridge.currentEpochForDevice("dev-b");
+    fake_now = static_cast<int64_t>((sb_ep + 1) * proto::kRoomEpochSeconds - 30);
+    bridge.tick();
+    DAEMON_CHECK_EQ(bridge.openConnectionCount(), 2u);
+    fake_now = static_cast<int64_t>((sb_ep + 1) * proto::kRoomEpochSeconds);
+    bridge.tick();
+    DAEMON_CHECK_EQ(bridge.currentEpochForDevice("dev-b"), sb_ep + 1);
+    DAEMON_CHECK_EQ(bridge.openConnectionCount(), 1u);
+    DAEMON_CHECK(bridge.isStandby());
+
+    // Mobile-initiated authenticated Noise_IK + confirming NOISE_TRANSPORT Ping wakes standby.
+    proto::NoisePeerSession wake_mob(proto::NoiseRole::Initiator, dev_b_kp);
+    auto wake_ws = ws_created.back();
+    wake_ws->outbound.clear();
+    wake_ws->injectBinary(wake_mob.startIK(host_kp.public_key).value());
+    bridge.tick();
+    // Unconfirmed Msg 1 must NOT wake standby yet (waits for confirming NOISE_TRANSPORT).
+    DAEMON_CHECK(bridge.isStandby());
+    DAEMON_CHECK(!bridge.isHandoffActive());
+    DAEMON_CHECK(!wake_ws->outbound.empty());
+    auto wake_m2 = wake_mob.handleOuterMessage(wake_ws->outbound.front());
+    wake_ws->outbound.pop_front();
+    DAEMON_CHECK(wake_m2.ok() && wake_m2.value().handshake_completed);
+    auto wake_ping = proto::encodeFrame(proto::PingFrame{42}).value();
+    wake_ws->injectBinary(wake_mob.encryptTransport(wake_ping).value());
+    bridge.tick();
+    DAEMON_CHECK(bridge.isHandoffActive());
+    DAEMON_CHECK(!bridge.isStandby());
+    DAEMON_CHECK_EQ(ready_callbacks, 1);
+    DAEMON_CHECK(!wake_ws->outbound.empty());
+
+    // Explicit stopHandoff closes standby/active sockets completely.
+    bridge.stopHandoff();
+    DAEMON_CHECK(!bridge.isHandoffActive());
+    DAEMON_CHECK(!bridge.isStandby());
     DAEMON_CHECK_EQ(bridge.openConnectionCount(), 0u);
 }
 

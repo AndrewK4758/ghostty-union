@@ -38,6 +38,7 @@ internal class SessionSlot(
     val isPairing: Boolean,
     var isOverlap: Boolean,
     val openedAtEpoch: Long = epoch,
+    val openedAtUtcSec: Long = 0L,
     var pingNonce: Long = 0L,
     var didOpen: Boolean = false,
     var handshakeDone: Boolean = false,

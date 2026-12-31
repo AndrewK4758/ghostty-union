@@ -290,10 +290,8 @@ class SessionStateMachine(
         }
         // Pre-bind slot and deferred socket handle BEFORE connect() so fast/synchronous callbacks never race.
         val deferredSocket = DeferredRelaySocketHandle()
-        val slot = SessionSlot(
-            deferredSocket, noise, epoch, isPairing, isOverlap,
-            openedAtEpoch = RoomDerivation.roomEpochForUtc(clockUtcSec())
-        )
+        val nowUtc = clockUtcSec()
+        val slot = SessionSlot(deferredSocket, noise, epoch, isPairing, isOverlap, RoomDerivation.roomEpochForUtc(nowUtc), nowUtc)
         if (isOverlap) {
             overlap?.let { closeSlot(it) }
             overlap = slot
