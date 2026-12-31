@@ -67,6 +67,14 @@ void RelayBridge::dispatchDecryptedInner(const std::string &device_id,
     if (std::holds_alternative<proto::PongFrame>(decoded.value())) {
         return;
     }
+    if (!std::holds_alternative<proto::PaneAttachFrame>(decoded.value()) &&
+        !std::holds_alternative<proto::PaneInputFrame>(decoded.value()) &&
+        !std::holds_alternative<proto::LeaseAcquireFrame>(decoded.value()) &&
+        !std::holds_alternative<proto::LeaseReleaseFrame>(decoded.value())) {
+        return;
+    }
+    handoff_active_ = true;
+    standby_ = false;
     last_activity_utc_s_ = nowUtcSeconds();
     if (remote_cb_) remote_cb_(device_id, decoded.value());
 }
@@ -89,7 +97,7 @@ void RelayBridge::handleDisconnectPolicy(DeviceSlot &slot, const WsEvent &ev) {
         slot.next_retry_utc_s = 0;
         return;
     }
-    if (handoff_active_ && !slot.retry_blocked) {
+    if ((handoff_active_ || standby_) && !slot.retry_blocked) {
         const int64_t now = nowUtcSeconds();
         slot.next_retry_utc_s = now + slot.backoff_s;
         slot.backoff_s = std::min(slot.backoff_s * 2, kMaxReconnectBackoffSeconds);
@@ -173,6 +181,7 @@ void RelayBridge::processPairingEvents() {
                 promoted.primary = std::move(done.conn);
                 device_slots_.insert_or_assign(dev_id, std::move(promoted));
                 handoff_active_ = true;
+                standby_ = false;
                 last_activity_utc_s_ = nowUtcSeconds();
             } else if (done.conn.ws) {
                 done.conn.ws->close();
@@ -264,6 +273,9 @@ void RelayBridge::processRoomEvents(const std::string &device_id, bool is_overla
             (void)rc->ws->sendBinary(*hr.value().outbound_outer_frame);
         }
         if (hr.value().handshake_completed || hr.value().promoted_pending_transport) {
+            const bool was_standby = standby_;
+            handoff_active_ = true;
+            standby_ = false;
             last_activity_utc_s_ = nowUtcSeconds();
             if (on_overlap) {
                 promoteOverlap(*slot);
@@ -274,6 +286,9 @@ void RelayBridge::processRoomEvents(const std::string &device_id, bool is_overla
                 if (!slot) return;
                 rc = &slot->primary;
                 if (!rc->ws || !rc->noise) return;
+            }
+            if (was_standby && logger_) {
+                logger_->emitInfo("relay.standby_woken", dev_id);
             }
         }
         // Only dispatch inner frames from confirmed NOISE_TRANSPORT (never unconfirmed Noise_IK Msg 1).
@@ -290,9 +305,7 @@ void RelayBridge::tick() {
     const int64_t now = nowUtcSeconds();
     const int64_t idle_limit_s = static_cast<int64_t>(cfg_.idle_timeout_minutes) * 60;
     if (handoff_active_ && (now - last_activity_utc_s_) >= idle_limit_s) {
-        if (logger_) logger_->emitInfo("relay.idle_timeout_disconnected", "idle_cutoff");
-        stopHandoff();
-        return;
+        enterStandby();
     }
 
     std::vector<std::string> ids;
@@ -312,8 +325,8 @@ void RelayBridge::tick() {
         if (it == device_slots_.end()) continue;
         DeviceSlot &slot = it->second;
 
-        // Reconnect primary on transient drops / WS 1000 / 1001 / 4002 while handoff active.
-        if (handoff_active_ && !slot.retry_blocked && !slot.primary.ws &&
+        // Reconnect primary on transient drops / WS 1000 / 1001 / 4002 while active or in standby.
+        if ((handoff_active_ || standby_) && !slot.retry_blocked && !slot.primary.ws &&
             slot.next_retry_utc_s > 0 && now >= slot.next_retry_utc_s) {
             const uint64_t epoch =
                 proto::roomEpochForUtc(static_cast<uint64_t>(std::max<int64_t>(0, now)));
@@ -328,8 +341,8 @@ void RelayBridge::tick() {
             }
         }
 
-        // Proactive 3300s epoch rollover with <= 60s dual-slot overlap.
-        if (handoff_active_ && slot.primary.ws &&
+        // Proactive 3300s epoch rollover with <= 60s dual-slot overlap (also keeps standby listening).
+        if ((handoff_active_ || standby_) && slot.primary.ws &&
             slot.primary.ws->state() == WsConnState::Open) {
             const uint64_t now_u = static_cast<uint64_t>(std::max<int64_t>(0, now));
             if (!slot.overlap.has_value() &&
@@ -344,7 +357,8 @@ void RelayBridge::tick() {
                                           {slot.device.static_pubkey}, false);
                     if (r) {
                         slot.overlap.emplace(std::move(next_rc));
-                        if (slot.primary.noise && slot.primary.noise->hasActiveTransport()) {
+                        if (handoff_active_ && slot.primary.noise &&
+                            slot.primary.noise->hasActiveTransport()) {
                             slot.rotate_sent = sendEncryptedFrame(
                                 *slot.primary.noise, *slot.primary.ws, rot.value());
                         }
@@ -352,7 +366,7 @@ void RelayBridge::tick() {
                 }
             }
             if (slot.overlap.has_value()) {
-                if (!slot.rotate_sent && slot.primary.noise &&
+                if (handoff_active_ && !slot.rotate_sent && slot.primary.noise &&
                     slot.primary.noise->hasActiveTransport()) {
                     auto rot = proto::buildRotatePrepare(
                         slot.device.room_derivation_secret, slot.primary.epoch);
