@@ -285,8 +285,8 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $buildDir "Release\ghostty-union.exe"))) {
             throw "Expected ghostty-union.exe missing."
           }
-          if (-not (Test-Path -LiteralPath (Join-Path $buildDir "daemon\Release\ghostty-uniond.exe"))) {
-            throw "Expected ghostty-uniond.exe missing."
+          if (-not (Test-Path -LiteralPath (Join-Path $buildDir "daemon\Release\ghostty-union-daemon-lib.lib"))) {
+            throw "Expected ghostty-union-daemon-lib.lib missing."
           }
           ctest --test-dir $buildDir -C Release `
             --timeout 120 `
