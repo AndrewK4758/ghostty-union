@@ -51,7 +51,7 @@ QString sectionSummaryFor(const QString &header) {
         {"[colors]",    "Per-slot #RRGGBB color overrides layered over the active theme."},
         {"[terminal]",  "Scrollback, cursor, bell, clipboard policy, Kitty graphics, opacity, and padding."},
         {"[links]",     "External editor argv template for clickable links and Open Config."},
-        {"[window]",    "Initial window size and tab/session close confirmation prompts."},
+        {"[window]",    "Initial window size, close confirmation prompts, and system tray behavior."},
         {"[session]",   "Automatic session restore and per-pane shell history retention."},
         {"[telemetry]", "Top telemetry bar visibility, public IP polling, and VPN interface pin."},
         {"[shells]",    "Default shell profile override and custom profiles.json path."},

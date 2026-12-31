@@ -102,6 +102,9 @@ QByteArray generateStarterConfigTemplate() {
 # height = 780                      # Initial height for new non-restored windows
 # confirm_tab_close = true
 # confirm_window_close_session = true
+# tray_icon = true
+# close_to_tray = false
+# tray_icon_style = "auto"          # "auto" | "color" | "monochrome"
 
 [session]
 # auto_restore = true

@@ -12,6 +12,7 @@
 #include "ShellLauncher.h"
 #include "ShellProfile.h"
 #include "StatsBarWidget.h"
+#include "SystemTrayController.h"
 #include "TerminalLinkLauncher.h"
 #include "TerminalTabPane.h"
 #include "TerminalWidget.h"
@@ -1500,6 +1501,7 @@ private:
 namespace {
 
 bool g_multiWindowLayoutSavedThisSession = false;
+QPointer<SystemTrayController> g_trayController;
 
 class ModalSessionBadge final : public QWidget {
 public:
@@ -2846,6 +2848,9 @@ MainWindow::~MainWindow() {
     if (qApp) {
         qApp->removeEventFilter(this);
     }
+    if (g_trayController) {
+        g_trayController->notifyWindowsChanged();
+    }
 }
 
 void MainWindow::initWindowChrome() {
@@ -3204,6 +3209,10 @@ GhosttyUnionSession::SessionWindowState MainWindow::captureSessionState() const 
         }
     }
     return winState;
+}
+
+void MainWindow::setGlobalTrayController(SystemTrayController *tray) {
+    g_trayController = tray;
 }
 
 QList<MainWindow *> MainWindow::openWindows() {
@@ -4526,7 +4535,8 @@ void MainWindow::dispatchAction(GhosttyUnionKeybinds::ActionId action) {
         const QString cwd = currentPane() ? currentPane()->liveWorkingDirectory() : QDir::homePath();
         const auto prof = currentPane() ? currentPane()->activeShellProfile() : std::nullopt;
         auto *win = new MainWindow(cwd, nullptr, m_cliOverrides.themeOverride, prof, m_config, m_cliOverrides,
-                                   m_diagnostics, m_configWatcher.data(), m_workspaceRegistry.data());
+                                   m_diagnostics, m_configWatcher.data(), m_workspaceRegistry.data(),
+                                   m_handoffController.data());
         if (m_themeId != win->terminalTheme()) {
             win->setTerminalTheme(m_themeId, /*persist=*/false);
         }
@@ -4649,12 +4659,24 @@ void MainWindow::dispatchAction(GhosttyUnionKeybinds::ActionId action) {
 
 void MainWindow::changeEvent(QEvent *event) {
     QMainWindow::changeEvent(event);
-    if (event->type() == QEvent::WindowStateChange && m_statsBar) {
-        m_statsBar->setSensorsEnabled(m_telemetryVisible && !isMinimized() && isVisible());
+    if (event->type() == QEvent::WindowStateChange) {
+        if (m_statsBar) {
+            m_statsBar->setSensorsEnabled(m_telemetryVisible && !isMinimized() && isVisible());
+        }
+        if (g_trayController) {
+            g_trayController->notifyWindowsChanged();
+        }
     }
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+    if (!m_forceQuitFromTray && event && event->spontaneous() &&
+        g_trayController && g_trayController->shouldHideWindowOnClose(this)) {
+        hide();
+        event->ignore();
+        g_trayController->notifyWindowsChanged();
+        return;
+    }
     const bool confirmClose = !m_config || m_config->window.confirmWindowCloseSession;
     if (confirmClose && !m_bypassSavePrompt && event && event->spontaneous() && m_tabs && m_tabs->count() > 0) {
         requestCloseWithSessionPrompt();
@@ -4671,12 +4693,18 @@ void MainWindow::hideEvent(QHideEvent *event) {
     if (m_statsBar) {
         m_statsBar->setSensorsEnabled(false);
     }
+    if (g_trayController) {
+        g_trayController->notifyWindowsChanged();
+    }
 }
 
 void MainWindow::showEvent(QShowEvent *event) {
     QMainWindow::showEvent(event);
     if (m_statsBar) {
         m_statsBar->setSensorsEnabled(m_telemetryVisible && !isMinimized());
+    }
+    if (g_trayController) {
+        g_trayController->notifyWindowsChanged();
     }
 }
 

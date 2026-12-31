@@ -32,6 +32,7 @@ public:
 
     [[nodiscard]] uint64_t reloadEpoch() const { return m_reloadEpoch; }
     [[nodiscard]] QByteArray lastContentSha256() const { return m_lastContentSha256; }
+    [[nodiscard]] std::shared_ptr<const AppConfig> lastKnownGood() const { return m_lastKnownGood; }
     [[nodiscard]] bool isActive() const { return m_enabled && m_watching; }
 
     void stop();
