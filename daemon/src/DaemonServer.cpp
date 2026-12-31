@@ -6,6 +6,9 @@
 #ifndef _WIN32
 #include <cerrno>
 #include <poll.h>
+#else
+#include <algorithm>
+#include <winsock2.h>
 #endif
 
 namespace ghostty_union::daemon {
@@ -370,7 +373,26 @@ void DaemonServer::runOnce(int poll_timeout_ms) {
         }
     }
 #else
-    (void)poll_timeout_ms;
+    std::vector<RelayPollEntry> relay_entries;
+    if (relay_) relay_entries = relay_->pollEntries();
+    if (!relay_entries.empty()) {
+        fd_set rfds, wfds;
+        FD_ZERO(&rfds);
+        FD_ZERO(&wfds);
+        int active = 0;
+        for (const auto &e : relay_entries) {
+            if (e.fd < 0) continue;
+            const auto sock = static_cast<SOCKET>(e.fd);
+            if (e.want_read) { FD_SET(sock, &rfds); ++active; }
+            if (e.want_write) { FD_SET(sock, &wfds); ++active; }
+        }
+        if (active > 0) {
+            struct timeval tv { 0, 0 };
+            (void)::select(0, &rfds, &wfds, nullptr, &tv);
+        }
+    }
+    const int wait_ms = relay_entries.empty() ? poll_timeout_ms : std::min(poll_timeout_ms, 10);
+    ipc_.serviceWindows(wait_ms);
 #endif
     sessions_.flushAllPtyWrites();
     fanOutPtyOutputs();
