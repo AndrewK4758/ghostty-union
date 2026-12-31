@@ -254,6 +254,7 @@ proto::Result<void> RelayBridge::startHandoffInternal(std::string_view target_de
     const int64_t now = nowUtcSeconds();
     const uint64_t epoch = proto::roomEpochForUtc(static_cast<uint64_t>(std::max<int64_t>(0, now)));
     handoff_active_ = true;
+    standby_ = false;
     last_activity_utc_s_ = now;
     for (const auto &dev : paired_devices_.devices) {
         if (!target_device_id.empty() && dev.device_id != target_device_id) continue;
@@ -283,10 +284,22 @@ proto::Result<void> RelayBridge::startHandoffInternal(std::string_view target_de
     return {};
 }
 
+void RelayBridge::enterStandby() {
+    if (!handoff_active_) return;
+    handoff_active_ = false;
+    standby_ = !device_slots_.empty();
+    for (auto &[id, slot] : device_slots_) {
+        slot.subscribed_panes.clear();
+    }
+    if (logger_) logger_->emitInfo("relay.idle_timeout_standby", "standby_listening");
+    if (handoff_stopped_cb_) handoff_stopped_cb_({});
+}
+
 void RelayBridge::stopHandoff(std::string_view target_device_id) {
     if (target_device_id.empty()) {
-        const bool had_active = handoff_active_ || !device_slots_.empty();
+        const bool had_active = handoff_active_ || standby_ || !device_slots_.empty();
         handoff_active_ = false;
+        standby_ = false;
         for (auto &[id, slot] : device_slots_) {
             if (slot.primary.ws) slot.primary.ws->close();
             if (slot.overlap && slot.overlap->ws) slot.overlap->ws->close();
@@ -300,7 +313,10 @@ void RelayBridge::stopHandoff(std::string_view target_device_id) {
         if (it->second.overlap && it->second.overlap->ws) it->second.overlap->ws->close();
         device_slots_.erase(it);
     }
-    if (device_slots_.empty()) handoff_active_ = false;
+    if (device_slots_.empty()) {
+        handoff_active_ = false;
+        standby_ = false;
+    }
     if (handoff_stopped_cb_) handoff_stopped_cb_(target_device_id);
 }
 
@@ -308,11 +324,12 @@ bool RelayBridge::sendFrameToDevice(std::string_view device_id, const proto::Fra
     auto it = device_slots_.find(std::string(device_id));
     if (it == device_slots_.end() || !it->second.primary.ws || !it->second.primary.noise) return false;
     const bool ok = sendEncrypted(*it->second.primary.noise, *it->second.primary.ws, frame);
-    if (ok) last_activity_utc_s_ = nowUtcSeconds();
+    if (ok && handoff_active_) last_activity_utc_s_ = nowUtcSeconds();
     return ok;
 }
 
 void RelayBridge::broadcastFrame(const proto::FrameVariant &frame) {
+    if (!handoff_active_) return;
     for (auto &[id, slot] : device_slots_) {
         if (slot.primary.ws && slot.primary.noise &&
             sendEncrypted(*slot.primary.noise, *slot.primary.ws, frame)) {
@@ -322,6 +339,7 @@ void RelayBridge::broadcastFrame(const proto::FrameVariant &frame) {
 }
 
 void RelayBridge::broadcastToPaneSubscribers(std::string_view pane_id, const proto::FrameVariant &frame) {
+    if (!handoff_active_) return;
     const std::string pid(pane_id);
     for (auto &[id, slot] : device_slots_) {
         if (slot.subscribed_panes.contains(pid) && slot.primary.ws && slot.primary.noise &&

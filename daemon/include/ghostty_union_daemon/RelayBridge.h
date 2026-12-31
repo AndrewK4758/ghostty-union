@@ -93,6 +93,7 @@ public:
     [[nodiscard]] std::vector<RelayPollEntry> pollEntries() const;
 
     [[nodiscard]] bool isHandoffActive() const noexcept { return handoff_active_; }
+    [[nodiscard]] bool isStandby() const noexcept { return standby_; }
     [[nodiscard]] bool isPairingActive() const noexcept { return pairing_slot_.has_value(); }
     [[nodiscard]] size_t openConnectionCount() const noexcept;
     [[nodiscard]] size_t readyConnectionCount() const noexcept;
@@ -170,6 +171,7 @@ private:
                                 const std::vector<uint8_t> &inner_bytes);
     void handleDisconnectPolicy(DeviceSlot &slot, const WsEvent &ev);
     void promoteOverlap(DeviceSlot &slot);
+    void enterStandby();
     proto::Result<void> startHandoffInternal(std::string_view target_device_id,
                                              bool reset_retry_block);
     std::string resolveEffectiveRelayUrl(std::string_view override_url = {}) const;
@@ -190,6 +192,7 @@ private:
     std::unordered_map<std::string, DeviceSlot> device_slots_;
     std::optional<PairingSlot> pairing_slot_;
     bool handoff_active_{false};
+    bool standby_{false};
     int64_t last_activity_utc_s_{0};
 };
 

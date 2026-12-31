@@ -117,6 +117,47 @@ class OkHttpRelayTransport(
     }
 }
 
+internal class NetworkValidationTracker {
+    private var activeHandle: Long = -1L
+    private var validatedHandle: Long = -1L
+
+    @Synchronized
+    fun onAvailable(handle: Long) {
+        if (activeHandle != handle) {
+            activeHandle = handle
+            if (validatedHandle != handle) validatedHandle = -1L
+        }
+    }
+
+    /** Returns true only on a false->true validation transition for [handle]. */
+    @Synchronized
+    fun onCapabilitiesChanged(handle: Long, validated: Boolean): Boolean {
+        if (validated) {
+            activeHandle = handle
+            if (validatedHandle == handle) return false
+            validatedHandle = handle
+            return true
+        }
+        if (validatedHandle == handle) validatedHandle = -1L
+        return false
+    }
+
+    /** Returns replacement handle, 0L when offline, or null when a stale network was lost. */
+    @Synchronized
+    fun onLost(handle: Long, replacementHandle: Long?): Long? {
+        if (validatedHandle == handle) validatedHandle = -1L
+        if (activeHandle != -1L && handle != activeHandle) return null
+        return if (replacementHandle != null && replacementHandle != handle) {
+            activeHandle = replacementHandle
+            if (validatedHandle != replacementHandle) validatedHandle = -1L
+            replacementHandle
+        } else {
+            activeHandle = -1L
+            0L
+        }
+    }
+}
+
 class AndroidNetworkAndScreenMonitor(
     private val context: Context,
     private val onNetworkChanged: (Long) -> Unit,
@@ -127,35 +168,30 @@ class AndroidNetworkAndScreenMonitor(
     private val connectivity =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private var registered = false
-    @Volatile
-    private var activeHandle: Long = -1L
+    private val validationTracker = NetworkValidationTracker()
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            activeHandle = network.networkHandle
-            onNetworkChanged(network.networkHandle)
+            val h = network.networkHandle
+            validationTracker.onAvailable(h)
+            onNetworkChanged(h)
         }
 
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            if (validated) {
-                activeHandle = network.networkHandle
-                onNetworkValidated(network.networkHandle)
+            val h = network.networkHandle
+            if (validationTracker.onCapabilitiesChanged(h, validated)) {
+                onNetworkValidated(h)
             }
         }
 
         override fun onLost(network: Network) {
-            val prev = activeHandle
-            if (prev != -1L && network.networkHandle != prev) return
-            val replacement = connectivity.activeNetwork
-            if (replacement != null && replacement.networkHandle != network.networkHandle) {
-                activeHandle = replacement.networkHandle
-                onNetworkChanged(replacement.networkHandle)
-            } else {
-                activeHandle = -1L
-                onNetworkChanged(0L)
-            }
+            val next = validationTracker.onLost(
+                network.networkHandle,
+                connectivity.activeNetwork?.networkHandle
+            )
+            if (next != null) onNetworkChanged(next)
         }
     }
 
