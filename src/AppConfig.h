@@ -123,6 +123,12 @@ struct WindowConfig {
 struct SessionConfig {
     bool autoRestore = true;
     int paneHistoryRetentionHours = 24;
+    bool daemonEnabled = false;
+};
+
+struct MobileConfig {
+    QString relayUrl;
+    int idleTimeoutMinutes = 30;
 };
 
 struct TelemetryConfig {
@@ -150,6 +156,7 @@ struct AppConfig {
     LinksConfig links;
     WindowConfig window;
     SessionConfig session;
+    MobileConfig mobile;
     TelemetryConfig telemetry;
     ShellsConfig shells;
     UpdatesConfig updates;
