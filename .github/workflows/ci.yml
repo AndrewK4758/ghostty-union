@@ -192,6 +192,12 @@ jobs:
           arch: win64_msvc2022_64
           cache: true
 
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: vcpkg-win-x64-libsodium-zlib-openssl-v1
+
       - name: Install libsodium, zlib, and openssl via vcpkg
         shell: pwsh
         run: |
@@ -200,6 +206,9 @@ jobs:
           if (-not $vcpkgRoot -or -not (Test-Path -LiteralPath (Join-Path $vcpkgRoot "vcpkg.exe"))) {
             throw "VCPKG_INSTALLATION_ROOT is not available on runner."
           }
+          $bc = Join-Path $env:RUNNER_TEMP "vcpkg-bincache"
+          New-Item -ItemType Directory -Force -Path $bc | Out-Null
+          $env:VCPKG_BINARY_SOURCES = "clear;files,$bc,readwrite"
           & (Join-Path $vcpkgRoot "vcpkg.exe") install libsodium:x64-windows zlib:x64-windows openssl:x64-windows
           if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed (exit=$LASTEXITCODE)" }
           $vcpkgInstalled = Join-Path $vcpkgRoot "installed\x64-windows"
