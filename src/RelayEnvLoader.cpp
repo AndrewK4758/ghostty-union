@@ -19,6 +19,10 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#else
+#include <windows.h>
+#include <sddl.h>
+#include <vector>
 #endif
 
 namespace GhosttyUnionHandoff {
@@ -262,6 +266,26 @@ QString resolveDaemonSocketPath(const QString &overridePath) {
     if (!overridePath.trimmed().isEmpty()) return overridePath.trimmed();
     if (const QString env = qEnvironmentVariable("GHOSTTY_UNION_DAEMON_SOCKET").trimmed(); !env.isEmpty()) return env;
 #ifdef Q_OS_WIN
+    HANDLE token = nullptr;
+    if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        DWORD needed = 0;
+        ::GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+        if (needed > 0) {
+            std::vector<quint8> buf(needed);
+            if (::GetTokenInformation(token, TokenUser, buf.data(), needed, &needed)) {
+                auto *tu = reinterpret_cast<TOKEN_USER *>(buf.data());
+                LPSTR sidStr = nullptr;
+                if (::ConvertSidToStringSidA(tu->User.Sid, &sidStr) && sidStr) {
+                    const QString pipe =
+                        QStringLiteral("\\\\.\\pipe\\ghostty-union-") + QString::fromLatin1(sidStr);
+                    ::LocalFree(sidStr);
+                    ::CloseHandle(token);
+                    return pipe;
+                }
+            }
+        }
+        ::CloseHandle(token);
+    }
     return QStringLiteral("\\\\.\\pipe\\ghostty-union-local");
 #else
     if (QString xdg = qEnvironmentVariable("XDG_RUNTIME_DIR").trimmed(); !xdg.isEmpty()) {

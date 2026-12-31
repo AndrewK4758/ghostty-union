@@ -295,26 +295,34 @@ private Q_SLOTS:
                                            "wss://relay.example.com", pub, sec});
 
         QTRY_VERIFY_WITH_TIMEOUT(ctrl.isHandoffActive(), 2000);
-        QTest::qWait(80);
-
-        const auto frames = drainDecodedFrames(serverRx);
+        std::vector<FrameVariant> frames;
         QMap<QString, int> spawnPos;
         QList<LocalSpawnPaneFrame> spawns;
         int layoutPos = -1;
         LocalWorkspaceLayoutFrame layoutFrame;
-        for (int i = 0; i < static_cast<int>(frames.size()); ++i) {
-            if (const auto *sp = std::get_if<LocalSpawnPaneFrame>(&frames[static_cast<size_t>(i)])) {
-                const QString pid = QString::fromStdString(sp->pane_id);
-                QVERIFY2(!spawnPos.contains(pid), "duplicate LocalSpawnPane for same pane");
-                spawnPos.insert(pid, i);
-                spawns.append(*sp);
-            } else if (const auto *ly = std::get_if<LocalWorkspaceLayoutFrame>(&frames[static_cast<size_t>(i)])) {
-                if (layoutPos < 0 && ly->tabs.size() == 3) {
-                    layoutPos = i;
-                    layoutFrame = *ly;
+        auto ingestFrames = [&]() -> bool {
+            for (auto &f : drainDecodedFrames(serverRx)) {
+                const int idx = static_cast<int>(frames.size());
+                if (const auto *sp = std::get_if<LocalSpawnPaneFrame>(&f)) {
+                    const QString pid = QString::fromStdString(sp->pane_id);
+                    if (spawnPos.contains(pid)) {
+                        QTest::qFail("duplicate LocalSpawnPane for same pane", __FILE__, __LINE__);
+                        return false;
+                    }
+                    spawnPos.insert(pid, idx);
+                    spawns.append(*sp);
+                } else if (const auto *ly = std::get_if<LocalWorkspaceLayoutFrame>(&f)) {
+                    if (layoutPos < 0 && ly->tabs.size() == 3) {
+                        layoutPos = idx;
+                        layoutFrame = *ly;
+                    }
                 }
+                frames.push_back(std::move(f));
             }
-        }
+            return true;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(ingestFrames() && layoutPos >= 0, 3000);
+        QVERIFY(ingestFrames());
 
         QCOMPARE(spawns.size(), 3);
         QVERIFY(spawnPos.contains(p0a) && spawnPos.contains(p0b) && spawnPos.contains(p1));
@@ -342,16 +350,22 @@ private Q_SLOTS:
         tabs->setCurrentIndex(0);
         QTest::qWait(80);
         tabs->setCurrentIndex(1);
-        QTest::qWait(80);
         bool sawTab1Resize = false;
-        for (const auto &f : drainDecodedFrames(serverRx)) {
-            QVERIFY(!std::holds_alternative<LocalSpawnPaneFrame>(f));
-            if (const auto *acq = std::get_if<LeaseAcquireFrame>(&f)) {
-                if (QString::fromStdString(acq->pane_id) == p1 && acq->cols > 100) {
-                    sawTab1Resize = true;
+        bool sawDupSpawn = false;
+        auto pollTabSwitchFrames = [&]() {
+            for (const auto &f : drainDecodedFrames(serverRx)) {
+                if (std::holds_alternative<LocalSpawnPaneFrame>(f)) {
+                    sawDupSpawn = true;
+                }
+                if (const auto *acq = std::get_if<LeaseAcquireFrame>(&f)) {
+                    if (QString::fromStdString(acq->pane_id) == p1 && acq->cols > 100) {
+                        sawTab1Resize = true;
+                    }
                 }
             }
-        }
+        };
+        QTRY_VERIFY_WITH_TIMEOUT((pollTabSwitchFrames(), sawDupSpawn || sawTab1Resize), 3000);
+        QVERIFY(!sawDupSpawn);
         QVERIFY(sawTab1Resize);
 
         QLocalServer::removeServer(fakeSock);
