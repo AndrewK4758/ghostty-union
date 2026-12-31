@@ -94,6 +94,13 @@ class MobileUiPreferences(
         store.putFloat(KEY_FONT_SIZE_DP, clampFontSizeDp(sizeDp))
     }
 
+    fun bufferedPromptMode(): Boolean =
+        store.getBoolean(KEY_BUFFERED_PROMPT_MODE, DEFAULT_BUFFERED_PROMPT_MODE)
+
+    fun setBufferedPromptMode(enabled: Boolean) {
+        store.putBoolean(KEY_BUFFERED_PROMPT_MODE, enabled)
+    }
+
     fun displaySettings(): TerminalDisplaySettings = TerminalDisplaySettings(
         fitWidth = fitWidth(),
         minColumns = minColumns(),
@@ -116,6 +123,9 @@ class MobileUiPreferences(
         const val DEFAULT_FONT_SIZE_DP = 11f
         const val MIN_FONT_SIZE_DP = 6f
         const val MAX_FONT_SIZE_DP = 20f
+
+        const val KEY_BUFFERED_PROMPT_MODE = "input_buffered_prompt_mode"
+        const val DEFAULT_BUFFERED_PROMPT_MODE = true
 
         fun sanitizeMinColumns(cols: Int): Int =
             if (cols in MIN_COLUMN_OPTIONS) cols else DEFAULT_MIN_COLUMNS

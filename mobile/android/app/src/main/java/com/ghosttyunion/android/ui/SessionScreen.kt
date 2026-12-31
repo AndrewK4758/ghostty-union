@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import com.ghosttyunion.android.input.AccessoryKey
 import com.ghosttyunion.android.input.DirectInputAction
 import com.ghosttyunion.android.input.DirectInputProcessor
+import com.ghosttyunion.android.input.PromptInputController
 import com.ghosttyunion.android.input.StickyCtrlState
 import com.ghosttyunion.android.model.ConnectionStatus
 import com.ghosttyunion.android.model.LeaseHolder
@@ -53,6 +54,12 @@ import com.ghosttyunion.android.model.activeTopBarLabel
 import com.ghosttyunion.android.model.groupPanesByTab
 import com.ghosttyunion.android.network.SessionUiSnapshot
 import com.ghosttyunion.android.storage.TerminalDisplaySettings
+
+internal fun shouldShowRetryAction(status: ConnectionStatus): Boolean =
+    status == ConnectionStatus.CONNECTING ||
+        status == ConnectionStatus.RECONNECTING ||
+        status == ConnectionStatus.ROAMING ||
+        status == ConnectionStatus.ROLE_REPLACED
 
 @Composable
 fun SessionScreen(
@@ -77,10 +84,12 @@ fun SessionScreen(
     onScrollToBottom: () -> Unit = {},
     onViewportDimensionsMeasured: (Int, Int) -> Unit = { _, _ -> },
     onDebouncedResize: (Int, Int) -> Unit,
+    onReconnect: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    bufferedPromptMode: Boolean = true,
+    onBufferedPromptModeChange: (Boolean) -> Unit = {},
     onDisconnect: () -> Unit
 ) {
-    var showComposer by remember { mutableStateOf(false) }
     var composerText by remember { mutableStateOf("") }
     var directInputValue by remember { mutableStateOf(DirectInputProcessor.initialValue()) }
     var workspaceSheetOpen by remember { mutableStateOf(false) }
@@ -95,7 +104,7 @@ fun SessionScreen(
     LaunchedEffect(composerDraft) {
         if (composerDraft != null) {
             composerText = composerDraft
-            showComposer = true
+            if (!bufferedPromptMode) onBufferedPromptModeChange(true)
             onComposerDraftConsumed()
         }
     }
@@ -124,6 +133,7 @@ fun SessionScreen(
                 workspaceSheetOpen = true
             },
             onTakeControl = onTakeControl,
+            onReconnect = onReconnect,
             onOpenSettings = onOpenSettings,
             onDisconnect = onDisconnect
         )
@@ -138,6 +148,7 @@ fun SessionScreen(
                 displaySettings = displaySettings,
                 zoomFactor = zoomFactor,
                 isConnected = snapshot.status == ConnectionStatus.CONNECTED,
+                hasPanes = snapshot.panes.isNotEmpty(),
                 activePaneId = snapshot.activePaneId,
                 onZoomFactorChange = onZoomFactorChange,
                 onFontSizeDpChange = onFontSizeDpChange,
@@ -161,27 +172,34 @@ fun SessionScreen(
             }
         }
 
-        if (showComposer) {
-            MultilinePromptComposer(
+        val paneAlive = activePane?.alive ?: true
+        val isDesktopLease = activePane?.leaseHolder == LeaseHolder.DESKTOP
+        val inputPlaceholder = PromptInputController.placeholder(bufferedPromptMode, paneAlive, isDesktopLease)
+        if (bufferedPromptMode) {
+            val canSend = PromptInputController.canSend(composerText, paneAlive)
+            InlinePromptBar(
                 text = composerText,
+                placeholder = inputPlaceholder,
+                canSend = canSend,
                 focusRequester = inputFocusRequester,
-                onTextChange = { composerText = it },
-                onSend = {
-                    onSubmitComposer(composerText)
-                    composerText = ""
+                onTextChange = { next ->
+                    val change = PromptInputController.onDraftChanged(composerText, next, ctrlState)
+                    composerText = change.draft
+                    change.immediateControlChar?.let(onQuickText)
                 },
-                onClear = { composerText = "" }
+                onSend = {
+                    if (PromptInputController.canSend(composerText, paneAlive)) {
+                        onSubmitComposer(composerText)
+                        composerText = ""
+                    }
+                },
+                onClear = { composerText = "" },
+                onToggleMode = { onBufferedPromptModeChange(false) }
             )
         } else {
-            val directInputPlaceholder = when {
-                activePane != null && !activePane.alive -> "Pane exited (read-only)"
-                activePane?.leaseHolder == LeaseHolder.DESKTOP ->
-                    "Read-only — tap Take Control or start typing"
-                else -> "Type command or tap Compose for multiline IME..."
-            }
             DirectInputStrip(
                 value = directInputValue,
-                placeholder = directInputPlaceholder,
+                placeholder = inputPlaceholder,
                 focusRequester = inputFocusRequester,
                 onValueChange = { next ->
                     val result = DirectInputProcessor.process(next)
@@ -192,17 +210,16 @@ fun SessionScreen(
                         DirectInputAction.None -> Unit
                     }
                 },
-                onAccessoryKey = onAccessoryKey
+                onAccessoryKey = onAccessoryKey,
+                onToggleMode = { onBufferedPromptModeChange(true) }
             )
         }
 
         ThumbAccessoryBar(
             ctrlState = ctrlState,
-            composerOpen = showComposer,
             onTapCtrl = onTapCtrl,
             onAccessoryKey = onAccessoryKey,
             onPasteClipboard = onPasteClipboard,
-            onToggleComposer = { showComposer = !showComposer },
             onToggleKeyboard = focusAndShowKeyboard
         )
     }
@@ -226,6 +243,7 @@ private fun TopStatusAndTabsBar(
     onOpenWorkspaceSheet: () -> Unit,
     onOpenTabSheet: (String) -> Unit,
     onTakeControl: () -> Unit,
+    onReconnect: () -> Unit,
     onOpenSettings: () -> Unit,
     onDisconnect: () -> Unit
 ) {
@@ -276,6 +294,24 @@ private fun TopStatusAndTabsBar(
                                 modifier = Modifier.size(14.dp)
                             )
                         }
+                    }
+                }
+                if (shouldShowRetryAction(snapshot.status)) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        color = Color(0xFF28344B),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color(0xFF47608E)),
+                        modifier = Modifier.clickable(onClick = onReconnect)
+                    ) {
+                        Text(
+                            text = "Retry",
+                            color = Color(0xFF93C5FD),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
                     }
                 }
                 if (activePane != null && activePane.alive && activePane.leaseHolder == LeaseHolder.DESKTOP) {

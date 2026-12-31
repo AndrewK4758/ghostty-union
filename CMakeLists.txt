@@ -260,6 +260,9 @@ ghostty_union_add_qt_test(ghostty-union-transient-prompt-tests tests/transient_p
 ghostty_union_add_qt_test(ghostty-union-shell-integration-tests tests/shell_integration_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-command-save-ui-tests tests/command_save_ui_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-update-packaging-tests tests/update_packaging_test.cpp)
+target_compile_definitions(ghostty-union-update-packaging-tests PRIVATE
+    GHOSTTY_UNION_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
 
 include(GNUInstallDirs)
 

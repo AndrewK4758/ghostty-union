@@ -6,9 +6,14 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDir>
+#include <QFile>
 #include <QLabel>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QtTest/QtTest>
 
 using namespace GhosttyUnionUpdate;
@@ -165,6 +170,139 @@ private Q_SLOTS:
 
         QTest::mouseClick(laterBtn, Qt::LeftButton);
         QVERIFY(!win.isUpdateModalVisible());
+#endif
+    }
+
+    static void testWingetManifestGeneratorAndValidatorRejectRedundantDisplayVersion() {
+        const QString sourceRoot = QStringLiteral(GHOSTTY_UNION_SOURCE_DIR);
+        const QString scriptPath = QDir(sourceRoot).filePath(
+            QStringLiteral("packaging/windows/generate-winget-manifests.ps1"));
+        const QString verifyScriptPath = QDir(sourceRoot).filePath(
+            QStringLiteral("packaging/repo/verify-linux-packages.sh"));
+
+        QFile scriptFile(scriptPath);
+        QVERIFY2(scriptFile.open(QIODevice::ReadOnly | QIODevice::Text),
+                 qPrintable(scriptFile.errorString()));
+        const QString scriptText = QString::fromUtf8(scriptFile.readAll());
+        QVERIFY(scriptText.contains(QLatin1String("redundant_display_version")));
+
+        const QRegularExpression installerTemplateRe(
+            QStringLiteral(R"(\$installerYaml\s*=\s*@\"\r?\n(.*?)\r?\n\"@)"),
+            QRegularExpression::DotMatchesEverythingOption);
+        const QRegularExpressionMatch match = installerTemplateRe.match(scriptText);
+        QVERIFY(match.hasMatch());
+
+        const QString version = QStringLiteral("1.7.3");
+        const QString sha256 = QString(64, QLatin1Char('A'));
+        const QString url = QStringLiteral(
+            "https://github.com/AndrewK4758/ghostty-union/releases/download/v1.7.3/"
+            "ghostty-union-1.7.3-windows-x64-setup.exe");
+        QString rendered = match.captured(1);
+        rendered.replace(QLatin1String("$pkgId"), QLatin1String("AndrewK4758.GhosttyUnion"));
+        rendered.replace(QLatin1String("$Version"), version);
+        rendered.replace(QLatin1String("$productCode"),
+                         QLatin1String("{7B4F8D2E-5C3A-4E91-9A6B-1F8E2C4D7A39}_is1"));
+        rendered.replace(QLatin1String("$InstallerUrl"), url);
+        rendered.replace(QLatin1String("$sha256"), sha256);
+        rendered.replace(QLatin1String("`$schema="), QLatin1String("$schema="));
+        rendered.append(QLatin1Char('\n'));
+
+        QVERIFY(rendered.contains(QLatin1String("AppsAndFeaturesEntries:")));
+        QVERIFY(!rendered.contains(QRegularExpression(
+            QStringLiteral(R"((?m)^\s*DisplayVersion:\s*1\.7\.3\s*$)"))));
+
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const auto writeTemp = [&](const QString &name, const QByteArray &data) -> QString {
+            const QString p = tempDir.filePath(name);
+            QFile f(p);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return {};
+            f.write(data);
+            return p;
+        };
+
+        const QString validPath = writeTemp(QStringLiteral("valid.installer.yaml"), rendered.toUtf8());
+        QVERIFY(!validPath.isEmpty());
+
+        QString redundant = rendered;
+        redundant.replace(QLatin1String("  - DisplayName: Ghostty Union\n"),
+                          QLatin1String("  - DisplayName: Ghostty Union\n    DisplayVersion: 1.7.3\n"));
+        const QString redundantPath =
+            writeTemp(QStringLiteral("redundant.installer.yaml"), redundant.toUtf8());
+        QVERIFY(!redundantPath.isEmpty());
+
+        QString distinct = rendered;
+        distinct.replace(QLatin1String("  - DisplayName: Ghostty Union\n"),
+                         QLatin1String("  - DisplayName: Ghostty Union\n    DisplayVersion: 1.7.3.0\n"));
+        const QString distinctPath =
+            writeTemp(QStringLiteral("distinct.installer.yaml"), distinct.toUtf8());
+        QVERIFY(!distinctPath.isEmpty());
+
+        QString badSha = rendered;
+        badSha.replace(sha256, QLatin1String("NOT_A_SHA"));
+        const QString badShaPath =
+            writeTemp(QStringLiteral("badsha.installer.yaml"), badSha.toUtf8());
+        QVERIFY(!badShaPath.isEmpty());
+
+        // When PowerShell is available (e.g., Windows CI), execute the real generator script.
+        QString pwsh = QStandardPaths::findExecutable(QStringLiteral("pwsh"));
+        if (pwsh.isEmpty()) pwsh = QStandardPaths::findExecutable(QStringLiteral("powershell"));
+        if (!pwsh.isEmpty()) {
+            const QString dummyExe = writeTemp(QStringLiteral("setup.exe"), QByteArray("winget-test"));
+            QVERIFY(!dummyExe.isEmpty());
+            const QString outDir = tempDir.filePath(QStringLiteral("out"));
+            QProcess proc;
+            proc.start(pwsh, {QStringLiteral("-NoProfile"), QStringLiteral("-File"), scriptPath,
+                              QStringLiteral("-InstallerPath"), dummyExe,
+                              QStringLiteral("-OutputDir"), outDir,
+                              QStringLiteral("-Version"), version,
+                              QStringLiteral("-InstallerUrl"), url});
+            QVERIFY(proc.waitForFinished(15000));
+            QCOMPARE(proc.exitCode(), 0);
+            QVERIFY(QFile::exists(QDir(outDir).filePath(QStringLiteral("AndrewK4758.GhosttyUnion.yaml"))));
+            QVERIFY(QFile::exists(QDir(outDir).filePath(QStringLiteral("AndrewK4758.GhosttyUnion.locale.en-US.yaml"))));
+            QFile genInst(QDir(outDir).filePath(QStringLiteral("AndrewK4758.GhosttyUnion.installer.yaml")));
+            QVERIFY(genInst.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QString genText = QString::fromUtf8(genInst.readAll());
+            QVERIFY(genText.contains(QLatin1String("AppsAndFeaturesEntries:")));
+            QVERIFY(!genText.contains(QRegularExpression(
+                QStringLiteral(R"((?m)^\s*DisplayVersion:\s*1\.7\.3\s*$)"))));
+        }
+
+#ifdef Q_OS_UNIX
+        const QString bash = QStandardPaths::findExecutable(QStringLiteral("bash"));
+        const QString py = QStandardPaths::findExecutable(QStringLiteral("python3"));
+        if (!bash.isEmpty() && !py.isEmpty()) {
+            QProcess yamlCheck;
+            yamlCheck.start(py, {QStringLiteral("-c"), QStringLiteral("import yaml")});
+            if (yamlCheck.waitForFinished(5000) && yamlCheck.exitCode() == 0) {
+                const auto runValidator = [&](const QString &manifestPath) -> QPair<int, QString> {
+                    QProcess p;
+                    p.start(bash, {verifyScriptPath, QStringLiteral("--check-winget-manifest"), manifestPath});
+                    if (!p.waitForFinished(10000)) return {-1, QStringLiteral("timeout")};
+                    return {p.exitCode(), QString::fromUtf8(p.readAllStandardError())};
+                };
+
+                const auto okRes = runValidator(validPath);
+                QVERIFY2(okRes.first == 0, qPrintable(okRes.second));
+
+                const auto dupRes = runValidator(redundantPath);
+                QVERIFY(dupRes.first != 0);
+                QVERIFY2(dupRes.second.contains(QLatin1String("DisplayVersion")),
+                         qPrintable(dupRes.second));
+
+                const auto distRes = runValidator(distinctPath);
+                QVERIFY2(distRes.first == 0, qPrintable(distRes.second));
+
+                const auto shaRes = runValidator(badShaPath);
+                QVERIFY(shaRes.first != 0);
+
+                const QString linkPath = tempDir.filePath(QStringLiteral("link.installer.yaml"));
+                QVERIFY(QFile::link(validPath, linkPath));
+                const auto linkRes = runValidator(linkPath);
+                QVERIFY(linkRes.first != 0);
+            }
+        }
 #endif
     }
 };

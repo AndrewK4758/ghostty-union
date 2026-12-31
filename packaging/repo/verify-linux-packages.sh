@@ -7,6 +7,7 @@ set -euo pipefail
 ARTIFACTS_DIR=""
 REPO_DIR=""
 CHECK_DESKTOP=""
+CHECK_WINGET_MANIFEST=""
 CONTAINER_SMOKE=0
 REQUIRE_CHECKSUMS=0
 CHECKSUMS_ONLY=0
@@ -29,9 +30,10 @@ usage() {
 Usage: $(basename "$0") [OPTIONS]
 
 Options:
-  --artifacts-dir <dir>  Inspect *.pkg.tar.zst, *.deb, and/or *.rpm for path leaks
-  --check-desktop <file> Standalone desktop entry hygiene check
-  --repo-dir <dir>       Verify GPG signatures & zero-symlink layout
+  --artifacts-dir <dir>         Inspect *.pkg.tar.zst, *.deb, and/or *.rpm for path leaks
+  --check-desktop <file>        Standalone desktop entry hygiene check
+  --check-winget-manifest <f>   Standalone winget installer YAML validation
+  --repo-dir <dir>              Verify GPG signatures & zero-symlink layout
   --require-checksums    Fail if SHA256SUMS or SHA256SUMS.asc is absent (requires --repo-dir)
   --checksums-only       Verify SHA256SUMS{,.asc} via ghostty-union.asc without repo subdirs
   --container-smoke      Run fresh Arch/Debian/Fedora Docker install & runtime checks
@@ -42,7 +44,8 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --artifacts-dir)     [[ $# -ge 2 ]] || { usage >&2; exit 2; }; ARTIFACTS_DIR="$2"; shift 2 ;;
         --repo-dir)          [[ $# -ge 2 ]] || { usage >&2; exit 2; }; REPO_DIR="$2"; shift 2 ;;
-        --check-desktop)     [[ $# -ge 2 ]] || { usage >&2; exit 2; }; CHECK_DESKTOP="$2"; shift 2 ;;
+        --check-desktop)         [[ $# -ge 2 ]] || { usage >&2; exit 2; }; CHECK_DESKTOP="$2"; shift 2 ;;
+        --check-winget-manifest) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; CHECK_WINGET_MANIFEST="$2"; shift 2 ;;
         --require-checksums) REQUIRE_CHECKSUMS=1; shift ;;
         --checksums-only)    CHECKSUMS_ONLY=1; shift ;;
         --container-smoke)   CONTAINER_SMOKE=1; shift ;;
@@ -85,6 +88,50 @@ check_filelist() {
     if grep -qE "$bad_re" "$list_file"; then
         fail_leak "Forbidden path or self-updater in $label: $(grep -E "$bad_re" "$list_file" | head -n 5)"
     fi
+}
+
+check_winget_manifest() {
+    local manifest="$1"
+    python3 - "$manifest" <<'PY' || fail_sig "winget installer manifest validation failed"
+import pathlib, re, sys, yaml
+ALLOWED_TAGS = {"tag:yaml.org,2002:map": yaml.MappingNode, "tag:yaml.org,2002:seq": yaml.SequenceNode, "tag:yaml.org,2002:str": yaml.ScalarNode}
+class StrictLoader(yaml.SafeLoader):
+    def compose_node(self, parent, index):
+        ev = self.peek_event()
+        if isinstance(ev, yaml.AliasEvent) or getattr(ev, "anchor", None) is not None: raise SystemExit("YAML anchors/aliases forbidden")
+        node = super().compose_node(parent, index)
+        if node is None or node.tag not in ALLOWED_TAGS or not isinstance(node, ALLOWED_TAGS[node.tag]): raise SystemExit("Forbidden YAML tag or node shape")
+        return node
+    def construct_mapping(self, node, deep=False):
+        if not isinstance(node, yaml.MappingNode): raise SystemExit("Expected mapping node")
+        out = {}
+        for kn, vn in node.value:
+            k = self.construct_object(kn, deep=True)
+            if not isinstance(k, str) or k == "<<" or k in out: raise SystemExit(f"Invalid/duplicate key ({type(k).__name__})")
+            out[k] = self.construct_object(vn, deep=True)
+        return out
+path = pathlib.Path(sys.argv[1])
+if path.is_symlink(): raise SystemExit("Refusing symlinked winget installer manifest")
+if not path.is_file(): raise SystemExit(f"winget installer manifest not found: {path}")
+try: doc = yaml.load(path.read_text(encoding="utf-8"), Loader=StrictLoader)
+except (yaml.YAMLError, RecursionError, UnicodeDecodeError, ValueError, KeyError, IndexError): raise SystemExit("Invalid winget YAML")
+if not isinstance(doc, dict): raise SystemExit("winget YAML root must be a mapping")
+pkg_id = doc.get("PackageIdentifier")
+pkg_ver = doc.get("PackageVersion")
+if not isinstance(pkg_id, str) or not pkg_id: raise SystemExit("Invalid PackageIdentifier")
+if not isinstance(pkg_ver, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", pkg_ver): raise SystemExit("Invalid PackageVersion")
+if doc.get("ManifestType") != "installer": raise SystemExit("Expected ManifestType: installer")
+insts = doc.get("Installers")
+sha = insts[0].get("InstallerSha256") if isinstance(insts, list) and len(insts) == 1 and isinstance(insts[0], dict) else None
+if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", sha): raise SystemExit("Invalid InstallerSha256")
+entries = doc.get("AppsAndFeaturesEntries")
+if entries is not None:
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise SystemExit("AppsAndFeaturesEntries must be a list of mappings")
+    for e in entries:
+        if e.get("DisplayVersion") == pkg_ver:
+            raise SystemExit(f"Redundant AppsAndFeaturesEntries.DisplayVersion matches PackageVersion ({pkg_ver})")
+PY
 }
 
 verify_artifacts() {
@@ -255,6 +302,9 @@ verify_repo_signatures() {
         [[ -f "$ARTIFACTS_DIR/SHA256SUMS.asc" ]] || fail_sig "Missing SHA256SUMS.asc"
         gpg --homedir "$gpghome" --batch --verify "$ARTIFACTS_DIR/SHA256SUMS.asc" "$ARTIFACTS_DIR/SHA256SUMS" \
             || fail_sig "Invalid SHA256SUMS.asc"
+        if [[ -e "$ARTIFACTS_DIR/AndrewK4758.GhosttyUnion.installer.yaml" || -L "$ARTIFACTS_DIR/AndrewK4758.GhosttyUnion.installer.yaml" ]]; then
+            check_winget_manifest "$ARTIFACTS_DIR/AndrewK4758.GhosttyUnion.installer.yaml"
+        fi
         python3 - "$ARTIFACTS_DIR" <<'PY' || fail_sig "SHA256SUMS path or Windows installer parity check failed"
 import pathlib, re, sys, yaml
 ALLOWED_TAGS = {"tag:yaml.org,2002:map": yaml.MappingNode, "tag:yaml.org,2002:seq": yaml.SequenceNode, "tag:yaml.org,2002:str": yaml.ScalarNode}
@@ -381,6 +431,9 @@ REPO
 if [[ -n "$CHECK_DESKTOP" ]]; then
     [[ -f "$CHECK_DESKTOP" ]] || fail_leak "Desktop file not found: $CHECK_DESKTOP"
     check_desktop_content "$CHECK_DESKTOP" "$CHECK_DESKTOP"
+fi
+if [[ -n "$CHECK_WINGET_MANIFEST" ]]; then
+    check_winget_manifest "$CHECK_WINGET_MANIFEST"
 fi
 if [[ "$REQUIRE_CHECKSUMS" -eq 1 && -z "$REPO_DIR" ]]; then fail_sig "--require-checksums requires --repo-dir containing ghostty-union.asc"; fi
 if [[ "$CHECKSUMS_ONLY" -eq 1 ]]; then

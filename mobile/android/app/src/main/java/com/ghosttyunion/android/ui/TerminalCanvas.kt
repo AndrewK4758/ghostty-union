@@ -49,6 +49,7 @@ fun TerminalCanvas(
     displaySettings: TerminalDisplaySettings = TerminalDisplaySettings(),
     zoomFactor: Float = 1f,
     isConnected: Boolean,
+    hasPanes: Boolean = true,
     activePaneId: String?,
     onZoomFactorChange: (Float) -> Unit = {},
     onFontSizeDpChange: (Float) -> Unit = {},
@@ -68,6 +69,9 @@ fun TerminalCanvas(
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var previousCanvasHeight by remember { mutableIntStateOf(0) }
+    var previousCanvasWidth by remember { mutableIntStateOf(0) }
+    var maxCanvasHeightForWidth by remember { mutableIntStateOf(0) }
+    var lastCanvasWidth by remember { mutableIntStateOf(0) }
     var panXPx by remember { mutableFloatStateOf(0f) }
     var flingJob by remember { mutableStateOf<Job?>(null) }
 
@@ -160,23 +164,49 @@ fun TerminalCanvas(
         SideEffect { panXPx = clampedPanX }
     }
 
-    val viewportOffsetY = computeCursorViewportOffsetPx(
+    val stableHeightPx = stablePtyCanvasHeightPx(canvasSize.height, maxCanvasHeightForWidth)
+    val ptyLayout = remember(
+        canvasSize.width,
+        stableHeightPx,
+        density.density,
+        charAspectRatio,
+        lineHeightRatio,
+        displaySettings
+    ) {
+        TerminalLayoutPolicy.solve(
+            viewportWidthPx = canvasSize.width.toFloat(),
+            viewportHeightPx = stableHeightPx.toFloat(),
+            density = density.density,
+            charAspectRatio = charAspectRatio,
+            lineHeightRatio = lineHeightRatio,
+            fitWidth = displaySettings.fitWidth,
+            minColumns = displaySettings.minColumns,
+            fontSizeDp = displaySettings.fontSizeDp,
+            zoomFactor = 1f
+        )
+    }
+
+    val lastContentRow = remember(frame.cells) { lastRenderedContentRow(frame) }
+    val viewportOffsetY = computeViewportOffsetPx(
         canvasHeightPx = canvasSize.height.toFloat(),
         cellHeightPx = cellHeightPx,
         frameRows = frame.rows,
         cursorRow = frame.cursorY,
-        cursorVisible = frame.cursorVisible
+        cursorVisible = frame.cursorVisible,
+        lastContentRow = lastContentRow,
+        pinBottomWhenHiddenCursor = true,
+        pinBottomToContent = true
     )
 
     var lastMeasuredCols by remember { mutableIntStateOf(0) }
     var lastMeasuredRows by remember { mutableIntStateOf(0) }
     SideEffect {
-        if (canvasSize.width > 0 && canvasSize.height > 0 &&
-            (layout.targetCols != lastMeasuredCols || layout.targetRows != lastMeasuredRows)
+        if (canvasSize.width > 0 && stableHeightPx > 0 &&
+            (ptyLayout.targetCols != lastMeasuredCols || ptyLayout.targetRows != lastMeasuredRows)
         ) {
-            lastMeasuredCols = layout.targetCols
-            lastMeasuredRows = layout.targetRows
-            onViewportDimensionsMeasured(layout.targetCols, layout.targetRows)
+            lastMeasuredCols = ptyLayout.targetCols
+            lastMeasuredRows = ptyLayout.targetRows
+            onViewportDimensionsMeasured(ptyLayout.targetCols, ptyLayout.targetRows)
         }
     }
 
@@ -188,15 +218,17 @@ fun TerminalCanvas(
         lastEmittedCols = 0
         lastEmittedRows = 0
     }
-    LaunchedEffect(layout.targetCols, layout.targetRows, isConnected, activePaneId) {
-        if (!isConnected || activePaneId == null || canvasSize.width == 0 || canvasSize.height == 0) {
+    LaunchedEffect(ptyLayout.targetCols, ptyLayout.targetRows, isConnected, hasPanes, activePaneId) {
+        if (!isConnected || !hasPanes || activePaneId == null ||
+            canvasSize.width == 0 || stableHeightPx == 0
+        ) {
             return@LaunchedEffect
         }
         delay(120L)
-        if (layout.targetCols != lastEmittedCols || layout.targetRows != lastEmittedRows) {
-            lastEmittedCols = layout.targetCols
-            lastEmittedRows = layout.targetRows
-            onDebouncedGridResize(layout.targetCols, layout.targetRows)
+        if (ptyLayout.targetCols != lastEmittedCols || ptyLayout.targetRows != lastEmittedRows) {
+            lastEmittedCols = ptyLayout.targetCols
+            lastEmittedRows = ptyLayout.targetRows
+            onDebouncedGridResize(ptyLayout.targetCols, ptyLayout.targetRows)
         }
     }
 
@@ -252,9 +284,19 @@ fun TerminalCanvas(
                 .clipToBounds()
                 .onSizeChanged { nextSize ->
                     val prevHeight = previousCanvasHeight
+                    val prevWidth = previousCanvasWidth
+                    if (nextSize.width != lastCanvasWidth) {
+                        lastCanvasWidth = nextSize.width
+                        maxCanvasHeightForWidth = nextSize.height
+                    } else if (nextSize.height > maxCanvasHeightForWidth) {
+                        maxCanvasHeightForWidth = nextSize.height
+                    }
                     if (nextSize.height > 0) previousCanvasHeight = nextSize.height
+                    if (nextSize.width > 0) previousCanvasWidth = nextSize.width
                     canvasSize = nextSize
-                    if (prevHeight > 0 && nextSize.height in 1 until prevHeight && latestIsConnected) {
+                    if (prevHeight > 0 && nextSize.height > 0 && nextSize.width > 0 &&
+                        (nextSize.height != prevHeight || nextSize.width != prevWidth) && latestIsConnected
+                    ) {
                         latestOnScrollToBottom()
                     }
                 }
