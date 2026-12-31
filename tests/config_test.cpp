@@ -248,7 +248,7 @@ private Q_SLOTS:
             "[colors.palette]\n0 = \"#102030\"\n"
             "[terminal]\nkitty_image_mediums = [\"direct\", \"file\"]\n"
             "terminfo = \"%1\"\npadding_x = 10\nunfocused_split_opacity = 0.75\n"
-            "[window]\nconfirm_tab_close = false\nunknown_option = true\n"
+            "[window]\nconfirm_tab_close = false\ntray_icon = false\nclose_to_tray = true\ntray_icon_style = \"monochrome\"\nunknown_option = true\n"
             "[updates]\nmin_interval_hours = 12\n")
             .arg(QString(140, QLatin1Char('x'))).toUtf8();
         QVERIFY(writeFileBytes(path, body));
@@ -272,7 +272,20 @@ private Q_SLOTS:
         QCOMPARE(res.config->terminal.paddingX, 10);
         QCOMPARE(res.config->terminal.unfocusedSplitOpacity, 0.75);
         QCOMPARE(res.config->window.confirmTabClose, false);
+        QCOMPARE(res.config->window.trayIcon, false);
+        QCOMPARE(res.config->window.closeToTray, true);
+        QCOMPARE(res.config->window.trayIconStyle, TrayIconStyle::Monochrome);
         QCOMPARE(res.config->updates.minIntervalHours, 12);
+
+        // Invalid tray_icon_style emits config.field.invalid and falls back to Auto.
+        const QString badTrayPath = m_tempDir.filePath(QStringLiteral("bad-tray.toml"));
+        QVERIFY(writeFileBytes(badTrayPath, "[window]\ntray_icon_style = \"invalid\"\n"));
+        CliConfigOverrides badTrayCli;
+        badTrayCli.configPath = badTrayPath;
+        const ConfigLoadResult badTrayRes = loadAppConfig(badTrayCli, nullptr, TargetOs::Linux, {}, {});
+        QVERIFY(!badTrayRes.fatalError);
+        QVERIFY(hasDiag(badTrayRes.diagnostics, QStringLiteral("config.field.invalid"), DiagnosticSeverity::Warning));
+        QCOMPARE(badTrayRes.config->window.trayIconStyle, TrayIconStyle::Auto);
 
         const auto pal = resolvePalette(GhosttyUnionTheme::TerminalThemeId::SolarForge, res.config->theme.colors);
         QCOMPARE(pal.cursor.r, static_cast<uint8_t>(0x00));

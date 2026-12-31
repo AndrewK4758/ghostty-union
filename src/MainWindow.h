@@ -23,6 +23,7 @@ class QTabWidget;
 class QToolButton;
 class SavedCommandsDialog;
 class StatsBarWidget;
+class SystemTrayController;
 class TerminalTabPane;
 class WorkspaceSetupDialog;
 
@@ -116,6 +117,8 @@ public:
     void checkForUpdatesNow();
     void showUpdatePrompt(const GhosttyUnionUpdate::ReleaseInfo &info);
     [[nodiscard]] bool isUpdateModalVisible() const;
+    void setForceQuitFromTray(bool force) noexcept { m_forceQuitFromTray = force; }
+    static void setGlobalTrayController(SystemTrayController *tray);
     [[nodiscard]] static QList<MainWindow *> openWindows();
     static void resetMultiWindowSessionSavedFlagForTesting();
 
@@ -219,6 +222,7 @@ private:
     std::optional<QString> m_sessionDefaultProfileOverride;
     bool m_telemetryVisible = true;
     bool m_bypassSavePrompt = false;
+    bool m_forceQuitFromTray = false;
     bool m_manualUpdateCheckPending = false;
     bool m_helpDocked = false;
     int m_helpDockWidth = 420;
