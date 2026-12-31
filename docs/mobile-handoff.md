@@ -135,7 +135,16 @@ Store desktop credentials outside version control in `~/.config/ghostty-union/re
 
 ## Android Companion App
 
-The Android client lives under `mobile/android/` (Play Store `applicationId` `io.github.andrewk4758.ghosttyunion`, Gradle `namespace` `com.ghosttyunion.android`, `minSdk 26`, `targetSdk 36`, `arm64-v8a` and `x86_64`, Kotlin/Compose + C++20 JNI). See [`play-store-release.md`](play-store-release.md) for signed App Bundle (`.aab`) release builds and Play Console publishing, and [`../PRIVACY.md`](../PRIVACY.md) for the public Android privacy policy.
+The Android client lives under `mobile/android/` (Play Store `applicationId` `io.github.andrewk4758.ghosttyunion`, Gradle `namespace` `com.ghosttyunion.android`, `minSdk 26`, `targetSdk 36`, `arm64-v8a` and `x86_64`, Kotlin/Compose + C++20 JNI). See [`play-store-release.md`](play-store-release.md) for signed App Bundle (`.aab`) and GitHub Release APK builds, and [`../PRIVACY.md`](../PRIVACY.md) for the public Android privacy policy.
+
+### Download & Install from GitHub Releases
+
+1. Download `ghostty-union-<version>-android.apk` and `ghostty-union-<version>-android.apk.sha256` from [`github.com/AndrewK4758/ghostty-union/releases/latest`](https://github.com/AndrewK4758/ghostty-union/releases/latest).
+2. *(Optional)* Verify the download integrity: `sha256sum -c ghostty-union-<version>-android.apk.sha256`.
+3. On Android, open the APK, allow **Install unknown apps** for your browser or file manager if prompted, and tap **Install**.
+4. Pair with your desktop via QR code. If you previously installed a local debug build, uninstall it once before installing a release-signed APK (future release APKs upgrade cleanly in place).
+
+> **Idle timeout & mobile reconnect:** After `[mobile].idle_timeout_minutes` without mobile activity, the daemon releases active mobile leases and stops streaming terminal deltas, while staying in authenticated **standby** on the relay room (surviving transient drops and 3300s epoch rollovers). Opening the Android app initiates a fresh `Noise_IK` handshake to wake handoff back up automatically. Explicitly choosing **Pull Back All from Mobile** or revoking the device closes the relay connection immediately.
 
 ### Build Native Dependencies & APK
 
