@@ -2,10 +2,12 @@ package com.ghosttyunion.android
 
 import com.ghosttyunion.android.model.RenderCell
 import com.ghosttyunion.android.model.TerminalRenderFrame
+import com.ghosttyunion.android.ui.TerminalLayoutPolicy
 import com.ghosttyunion.android.ui.computeCursorViewportOffsetPx
 import com.ghosttyunion.android.ui.computeViewportOffsetPx
 import com.ghosttyunion.android.ui.isCanvasImeShrunk
 import com.ghosttyunion.android.ui.lastRenderedContentRow
+import com.ghosttyunion.android.ui.stablePtyCanvasHeightPx
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -177,7 +179,65 @@ class TerminalViewportScrollTest {
         // Visible cursor ignores lastContentRow whether lower or higher.
         assertEquals(480f, computeViewportOffsetPx(600f, 30f, 40, 35, true, 5, true), 0.001f)
         assertEquals(0f, computeViewportOffsetPx(600f, 30f, 40, 5, true, 38, true), 0.001f)
-        // Scrolled-up viewport disables hidden-cursor bottom pinning.
+        // Scrolled-up viewport disables hidden-cursor bottom pinning when pinBottomToContent is false.
         assertEquals(0f, computeViewportOffsetPx(600f, 30f, 40, 0, false, 38, false), 0.001f)
+    }
+
+    @Test
+    fun pinBottomToContentAlwaysPegsTuiAcrossAnyResizeWhileProtectingTopCursor() {
+        // Small 5% shrink (e.g., prompt box growing 1 -> 2 lines: 1140px on 1200px TUI) pegs row 39.
+        assertEquals(60f, computeViewportOffsetPx(1140f, 30f, 40, 0, false, 39, true, pinBottomToContent = true), 0.001f)
+
+        // Hidden-cursor TUI (agy) stays pegged continuously through IME & prompt transitions.
+        val heights = listOf(1200f, 1140f, 900f, 600f, 540f, 600f, 1200f)
+        val expected = listOf(0f, 30f, 270f, 570f, 630f, 570f, 0f)
+        for ((h, exp) in heights.zip(expected)) {
+            assertEquals(
+                "height=$h",
+                exp,
+                computeViewportOffsetPx(h, 30f, 40, 0, false, 38, true, pinBottomToContent = true),
+                0.001f
+            )
+        }
+
+        // Visible cursor near bottom with TUI footer below it pegs the footer row so both stay visible.
+        assertEquals(570f, computeViewportOffsetPx(600f, 30f, 40, 35, true, 38, true, pinBottomToContent = true), 0.001f)
+
+        // Visible cursor near top (e.g., vim editing row 5) keeps cursor visible instead of clipping it off top.
+        assertEquals(0f, computeViewportOffsetPx(600f, 30f, 40, 5, true, 38, true, pinBottomToContent = true), 0.001f)
+
+        // Sparse fresh shell stays at top (0f).
+        assertEquals(0f, computeViewportOffsetPx(600f, 30f, 40, 0, false, 0, true, pinBottomToContent = true), 0.001f)
+    }
+
+    @Test
+    fun stablePtyCanvasHeightSuppressesSigwinchOnImePromptAndZoom() {
+        assertEquals(1800, stablePtyCanvasHeightPx(currentHeightPx = 1100, maxHeightForWidthPx = 1800))
+        assertEquals(1800, stablePtyCanvasHeightPx(currentHeightPx = 1720, maxHeightForWidthPx = 1800))
+        assertEquals(1950, stablePtyCanvasHeightPx(currentHeightPx = 1950, maxHeightForWidthPx = 1800))
+        assertEquals(0, stablePtyCanvasHeightPx(currentHeightPx = -10, maxHeightForWidthPx = 0))
+
+        val base = TerminalLayoutPolicy.solve(
+            viewportWidthPx = 1080f,
+            viewportHeightPx = stablePtyCanvasHeightPx(1800, 1800).toFloat(),
+            density = 2.75f,
+            zoomFactor = 1f
+        )
+        val withImeAndZoom = TerminalLayoutPolicy.solve(
+            viewportWidthPx = 1080f,
+            viewportHeightPx = stablePtyCanvasHeightPx(950, 1800).toFloat(),
+            density = 2.75f,
+            zoomFactor = 1f
+        )
+        val withPromptGrow = TerminalLayoutPolicy.solve(
+            viewportWidthPx = 1080f,
+            viewportHeightPx = stablePtyCanvasHeightPx(1650, 1800).toFloat(),
+            density = 2.75f,
+            zoomFactor = 1f
+        )
+        assertEquals(base.targetCols, withImeAndZoom.targetCols)
+        assertEquals(base.targetRows, withImeAndZoom.targetRows)
+        assertEquals(base.targetCols, withPromptGrow.targetCols)
+        assertEquals(base.targetRows, withPromptGrow.targetRows)
     }
 }

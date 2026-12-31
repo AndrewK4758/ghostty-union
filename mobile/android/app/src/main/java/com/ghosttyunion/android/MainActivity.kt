@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
     private val composerDraft = MutableStateFlow<String?>(null)
     private val allowScreenshots = MutableStateFlow(MobileUiPreferences.DEFAULT_ALLOW_SCREENSHOTS)
     private val displaySettings = MutableStateFlow(TerminalDisplaySettings())
+    private val bufferedPromptMode = MutableStateFlow(MobileUiPreferences.DEFAULT_BUFFERED_PROMPT_MODE)
     private val zoomFactor = MutableStateFlow(1f)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,6 +76,7 @@ class MainActivity : ComponentActivity() {
         val initialAllowScreenshots = uiPrefs.allowScreenshots()
         allowScreenshots.value = initialAllowScreenshots
         displaySettings.value = uiPrefs.displaySettings()
+        bufferedPromptMode.value = uiPrefs.bufferedPromptMode()
         MobileUiPreferences.applyScreenshotPolicy(window, initialAllowScreenshots)
 
         NativeBridge.ensureLoaded()
@@ -191,6 +193,7 @@ class MainActivity : ComponentActivity() {
                 val draft by composerDraft.collectAsState()
                 val allowShots by allowScreenshots.collectAsState()
                 val dispSettings by displaySettings.collectAsState()
+                val promptMode by bufferedPromptMode.collectAsState()
                 val zoom by zoomFactor.collectAsState()
                 var showSettings by remember { mutableStateOf(false) }
 
@@ -246,6 +249,8 @@ class MainActivity : ComponentActivity() {
                         onDebouncedResize = { c, r -> sessionMachine.onDebouncedResize(c, r) },
                         onReconnect = { sessionMachine.reconnect() },
                         onOpenSettings = { showSettings = true },
+                        bufferedPromptMode = promptMode,
+                        onBufferedPromptModeChange = ::handleBufferedPromptModeChanged,
                         onDisconnect = { sessionMachine.disconnect() }
                     )
                 }
@@ -286,6 +291,11 @@ class MainActivity : ComponentActivity() {
     private fun handleFontSizeDpChanged(sizeDp: Float) {
         uiPrefs.setFontSizeDp(sizeDp)
         displaySettings.value = uiPrefs.displaySettings()
+    }
+
+    private fun handleBufferedPromptModeChanged(enabled: Boolean) {
+        uiPrefs.setBufferedPromptMode(enabled)
+        bufferedPromptMode.value = enabled
     }
 
     private fun handlePairUri(rawUri: String) {
