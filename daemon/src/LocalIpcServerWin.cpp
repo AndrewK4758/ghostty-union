@@ -3,8 +3,8 @@
 #include "ghostty_union_daemon/DaemonPaths.h"
 
 #ifdef _WIN32
-#include <sddl.h>
 #include <windows.h>
+#include <sddl.h>
 #endif
 
 namespace ghostty_union::daemon {
