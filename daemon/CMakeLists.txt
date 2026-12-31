@@ -93,18 +93,22 @@ else()
 endif()
 target_compile_options(ghostty-union-daemon-lib PRIVATE ${DAEMON_WARN_FLAGS})
 
-add_executable(ghostty-uniond src/main.cpp)
-set_target_properties(ghostty-uniond PROPERTIES
-    AUTOMOC OFF
-    AUTOUIC OFF
-    AUTORCC OFF
-)
-target_link_libraries(ghostty-uniond PRIVATE ghostty-union-daemon-lib)
-target_compile_options(ghostty-uniond PRIVATE ${DAEMON_WARN_FLAGS})
+# LocalIpcServer implementation and daemon IPC test harnesses are POSIX-only;
+# Windows currently compiles ghostty-union-daemon-lib (ConPTY + Named Pipe seam helper).
+if(UNIX)
+    add_executable(ghostty-uniond src/main.cpp)
+    set_target_properties(ghostty-uniond PROPERTIES
+        AUTOMOC OFF
+        AUTOUIC OFF
+        AUTORCC OFF
+    )
+    target_link_libraries(ghostty-uniond PRIVATE ghostty-union-daemon-lib)
+    target_compile_options(ghostty-uniond PRIVATE ${DAEMON_WARN_FLAGS})
+endif()
 
 option(GHOSTTY_UNION_DAEMON_BUILD_TESTS "Build session daemon test suites" ON)
 
-if(GHOSTTY_UNION_DAEMON_BUILD_TESTS)
+if(UNIX AND GHOSTTY_UNION_DAEMON_BUILD_TESTS)
     string(MD5 _gu_bin_hash "${CMAKE_CURRENT_BINARY_DIR}")
     string(SUBSTRING "${_gu_bin_hash}" 0 8 _gu_hash8)
 

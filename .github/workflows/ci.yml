@@ -1,0 +1,418 @@
+name: Cross-OS CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - 'product/develop'
+      - 'product/main'
+  pull_request:
+    branches:
+      - main
+      - develop
+      - 'product/develop'
+      - 'product/main'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-unpackaged:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm \
+            cmake \
+            git \
+            libghostty-vt \
+            libsodium \
+            ninja \
+            openssl \
+            pkgconf \
+            qt6-base \
+            ttf-dejavu \
+            zlib
+
+      - name: Configure, build, and run full CTest suite (unpackaged)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGHOSTTY_UNION_ENABLE_KSYSGUARD=OFF \
+            -DGHOSTTY_UNION_PACKAGED=OFF \
+            -DGHOSTTY_UNION_BUILD_PROTO=ON \
+            -DGHOSTTY_UNION_BUILD_DAEMON=ON \
+            -DGHOSTTY_UNION_BUILD_RELAY=ON
+          cmake --build build -j"$(nproc)"
+          test -x build/ghostty-union
+          test -x build/daemon/ghostty-uniond
+          test -x build/relay/ghostty-union-relay
+          QT_QPA_PLATFORM=offscreen ctest --test-dir build \
+            --timeout 120 \
+            --output-on-failure \
+            --test-output-size-failed 1048576
+
+  macos-unpackaged:
+    runs-on: macos-15
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build prerequisites
+        run: |
+          brew update
+          brew install cmake ninja qt libsodium openssl@3 pkg-config
+
+      - name: Build pinned libghostty-vt, configure, build, and run full CTest suite (unpackaged)
+        run: |
+          set -euo pipefail
+          source packaging/libghostty-vt.env
+
+          ARCH="$(uname -m)"
+          case "$ARCH" in
+            arm64)
+              ZIG_URL="$ZIG_AARCH64_MACOS_URL"
+              ZIG_SHA="$ZIG_AARCH64_MACOS_SHA256"
+              ;;
+            x86_64)
+              ZIG_URL="$ZIG_X86_64_MACOS_URL"
+              ZIG_SHA="$ZIG_X86_64_MACOS_SHA256"
+              ;;
+            *)
+              echo "Error: Unsupported macOS architecture: $ARCH" >&2
+              exit 1
+              ;;
+          esac
+
+          WORK="${RUNNER_TEMP}/gu-macos-unpackaged"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          trap 'rm -rf "$WORK"' EXIT
+
+          ZIG_TARBALL="${WORK}/zig-${ZIG_VERSION}-${ARCH}-macos.tar.xz"
+          ZIG_DIR="${WORK}/zig-toolchain"
+          VT_PREFIX="${WORK}/libghostty-vt-prefix"
+          GHOSTTY_SRC="${WORK}/ghostty"
+          BUILD_DIR="${WORK}/build"
+
+          curl -fsSL "$ZIG_URL" -o "$ZIG_TARBALL"
+          ACTUAL_ZIG_SHA="$(shasum -a 256 "$ZIG_TARBALL" | awk '{print $1}')"
+          if [[ "$ACTUAL_ZIG_SHA" != "$ZIG_SHA" ]]; then
+            echo "Error: Zig SHA-256 mismatch! Expected $ZIG_SHA, got $ACTUAL_ZIG_SHA" >&2
+            exit 1
+          fi
+          mkdir -p "$ZIG_DIR"
+          tar -xf "$ZIG_TARBALL" --strip-components=1 -C "$ZIG_DIR"
+          ZIG_BIN="${ZIG_DIR}/zig"
+
+          git init -q "$GHOSTTY_SRC"
+          git -C "$GHOSTTY_SRC" remote add origin https://github.com/ghostty-org/ghostty.git
+          git -C "$GHOSTTY_SRC" fetch --depth 1 origin "$GHOSTTY_COMMIT_SHA"
+          git -C "$GHOSTTY_SRC" checkout -q --detach FETCH_HEAD
+          ACTUAL_COMMIT="$(git -C "$GHOSTTY_SRC" rev-parse HEAD)"
+          if [[ "$ACTUAL_COMMIT" != "$GHOSTTY_COMMIT_SHA" ]]; then
+            echo "Error: ghostty commit mismatch! Expected $GHOSTTY_COMMIT_SHA, got $ACTUAL_COMMIT" >&2
+            exit 1
+          fi
+
+          (
+            cd "$GHOSTTY_SRC"
+            "$ZIG_BIN" build \
+              -Demit-lib-vt \
+              -Doptimize=ReleaseFast \
+              -Dcpu=baseline \
+              -Dsimd=false \
+              -Dlib-version-string="$LIBGHOSTTY_VT_VERSION" \
+              --prefix "$VT_PREFIX"
+          )
+
+          QT_PREFIX="$(brew --prefix qt)"
+          SODIUM_PREFIX="$(brew --prefix libsodium)"
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          export LIBSODIUM_PREFIX="$SODIUM_PREFIX"
+          export PKG_CONFIG_PATH="${SODIUM_PREFIX}/lib/pkgconfig:${OPENSSL_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+
+          cmake -S "$PWD" -B "$BUILD_DIR" \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${QT_PREFIX};${VT_PREFIX};${SODIUM_PREFIX};${OPENSSL_PREFIX}" \
+            -DCMAKE_BUILD_RPATH="${VT_PREFIX}/lib;${QT_PREFIX}/lib;${SODIUM_PREFIX}/lib;${OPENSSL_PREFIX}/lib" \
+            -DQt6_DIR="${QT_PREFIX}/lib/cmake/Qt6" \
+            -DOPENSSL_ROOT_DIR="$OPENSSL_PREFIX" \
+            -DGHOSTTY_UNION_PACKAGED=OFF \
+            -DGHOSTTY_UNION_BUILD_PROTO=ON \
+            -DGHOSTTY_UNION_BUILD_DAEMON=ON \
+            -DGHOSTTY_UNION_BUILD_RELAY=ON
+          cmake --build "$BUILD_DIR" -j"$(sysctl -n hw.ncpu)"
+          test -x "${BUILD_DIR}/ghostty-union"
+          test -x "${BUILD_DIR}/daemon/ghostty-uniond"
+          test -x "${BUILD_DIR}/relay/ghostty-union-relay"
+          ctest --test-dir "$BUILD_DIR" \
+            --timeout 120 \
+            --output-on-failure \
+            --test-output-size-failed 1048576
+
+  windows-unpackaged:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+
+      - name: Install Qt 6.8.3 (MSVC 2022 x64)
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: vcpkg-win-x64-libsodium-zlib-openssl-v1
+
+      - name: Install libsodium, zlib, and openssl via vcpkg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
+          if (-not $vcpkgRoot -or -not (Test-Path -LiteralPath (Join-Path $vcpkgRoot "vcpkg.exe"))) {
+            throw "VCPKG_INSTALLATION_ROOT is not available on runner."
+          }
+          $bc = Join-Path $env:RUNNER_TEMP "vcpkg-bincache"
+          New-Item -ItemType Directory -Force -Path $bc | Out-Null
+          $env:VCPKG_BINARY_SOURCES = "clear;files,$bc,readwrite"
+          & (Join-Path $vcpkgRoot "vcpkg.exe") install libsodium:x64-windows zlib:x64-windows openssl:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed (exit=$LASTEXITCODE)" }
+          $vcpkgInstalled = Join-Path $vcpkgRoot "installed\x64-windows"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "VCPKG_INSTALLED=$vcpkgInstalled"
+
+      - name: Build pinned libghostty-vt, configure, build, and run full CTest suite (unpackaged)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pins = @{}
+          foreach ($line in Get-Content -LiteralPath "packaging\libghostty-vt.env") {
+            if ($line -match '^\s*([A-Z0-9_]+)="([^"]*)"\s*$') { $pins[$Matches[1]] = $Matches[2] }
+          }
+          $work = Join-Path $env:RUNNER_TEMP "gu-win-unpackaged"
+          if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+          $zigZip = Join-Path $work "zig-x86_64-windows-$($pins['ZIG_VERSION']).zip"
+          $zigDir = Join-Path $work "zig-$($pins['ZIG_VERSION'])"
+          Invoke-WebRequest -Uri $pins['ZIG_X86_64_WINDOWS_URL'] -OutFile $zigZip -UseBasicParsing
+          $actualZigSha = (Get-FileHash -LiteralPath $zigZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualZigSha -ne $pins['ZIG_X86_64_WINDOWS_SHA256'].ToLowerInvariant()) {
+            throw "Zig SHA-256 mismatch: expected $($pins['ZIG_X86_64_WINDOWS_SHA256']), got $actualZigSha"
+          }
+          $zigTmp = Join-Path $work "zig-extract"
+          Expand-Archive -LiteralPath $zigZip -DestinationPath $zigTmp -Force
+          $inner = Get-ChildItem -LiteralPath $zigTmp -Directory | Select-Object -First 1
+          if ($inner -and (Test-Path (Join-Path $inner.FullName "zig.exe"))) {
+            Move-Item -LiteralPath $inner.FullName -Destination $zigDir
+          } else {
+            Move-Item -LiteralPath $zigTmp -Destination $zigDir
+          }
+          $zigExe = Join-Path $zigDir "zig.exe"
+
+          $vtPrefix = Join-Path $work "libghostty-vt-prefix"
+          $ghosttySrc = Join-Path $work "ghostty"
+          git init -q $ghosttySrc
+          git -C $ghosttySrc remote add origin https://github.com/ghostty-org/ghostty.git
+          git -C $ghosttySrc fetch --depth 1 origin $pins['GHOSTTY_COMMIT_SHA']
+          if ($LASTEXITCODE -ne 0) { throw "Failed to fetch ghostty commit." }
+          git -C $ghosttySrc checkout -q --detach FETCH_HEAD
+          $actualCommit = (git -C $ghosttySrc rev-parse HEAD).Trim()
+          if ($actualCommit -ne $pins['GHOSTTY_COMMIT_SHA']) {
+            throw "ghostty commit mismatch: expected $($pins['GHOSTTY_COMMIT_SHA']), got $actualCommit"
+          }
+          Push-Location $ghosttySrc
+          try {
+            & $zigExe build -Demit-lib-vt -Doptimize=ReleaseFast -Dcpu=baseline -Dsimd=false "-Dlib-version-string=$($pins['LIBGHOSTTY_VT_VERSION'])" --prefix $vtPrefix
+            if ($LASTEXITCODE -ne 0) { throw "zig build libghostty-vt failed." }
+          } finally { Pop-Location }
+
+          $vcpkgInc = Join-Path $env:VCPKG_INSTALLED "include"
+          $vcpkgLib = Join-Path $env:VCPKG_INSTALLED "lib"
+          $vcpkgBin = Join-Path $env:VCPKG_INSTALLED "bin"
+          $env:LIBSODIUM_PREFIX = $env:VCPKG_INSTALLED
+          $env:Path = "$(Join-Path $env:QT_ROOT_DIR 'bin');$(Join-Path $vtPrefix 'bin');$(Join-Path $vtPrefix 'lib');$vcpkgBin;$env:Path"
+
+          $buildDir = Join-Path $work "build"
+          $prefixPath = "$($env:QT_ROOT_DIR);$vtPrefix;$($env:VCPKG_INSTALLED)"
+          cmake -S $PWD.Path -B $buildDir `
+            -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_PREFIX_PATH=$prefixPath" `
+            "-DZLIB_ROOT=$($env:VCPKG_INSTALLED)" `
+            "-DOPENSSL_ROOT_DIR=$($env:VCPKG_INSTALLED)" `
+            "-DLIBSODIUM_INCLUDE_DIR=$vcpkgInc" `
+            "-DLIBSODIUM_LIBRARY=$vcpkgLib\libsodium.lib" `
+            -DGHOSTTY_UNION_PACKAGED=OFF `
+            -DGHOSTTY_UNION_BUILD_PROTO=ON `
+            -DGHOSTTY_UNION_BUILD_DAEMON=ON `
+            -DGHOSTTY_UNION_BUILD_RELAY=OFF
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed (exit=$LASTEXITCODE)" }
+          cmake --build $buildDir --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "CMake build failed (exit=$LASTEXITCODE)" }
+          if (-not (Test-Path -LiteralPath (Join-Path $buildDir "Release\ghostty-union.exe"))) {
+            throw "Expected ghostty-union.exe missing."
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $buildDir "daemon\Release\ghostty-union-daemon-lib.lib"))) {
+            throw "Expected ghostty-union-daemon-lib.lib missing."
+          }
+          ctest --test-dir $buildDir -C Release `
+            --timeout 120 `
+            --output-on-failure `
+            --test-output-size-failed 1048576
+
+  relay-docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build relay container image and smoke-test fail-closed + healthz
+        run: |
+          set -euo pipefail
+          docker build -f relay/Dockerfile -t ghostty-union-relay:ci .
+
+          set +e
+          MISSING_OUT="$(docker run --rm ghostty-union-relay:ci 2>&1)"
+          MISSING_RC=$?
+          set -e
+          if [[ "$MISSING_RC" -eq 0 ]]; then
+            echo "Error: relay container unexpectedly exited 0 without RELAY_ADMISSION_KEY" >&2
+            exit 1
+          fi
+          grep -q "invalid_admission_key_env" <<< "$MISSING_OUT"
+
+          CID=""
+          cleanup() {
+            if [[ -n "$CID" ]]; then
+              docker rm -f "$CID" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+
+          DUMMY_KEY="$(printf '0%.0s' {1..64})"
+          CID="$(docker run -d -p 127.0.0.1:18080:8080 -e "RELAY_ADMISSION_KEY=${DUMMY_KEY}" ghostty-union-relay:ci)"
+          OK=0
+          for _ in $(seq 1 20); do
+            BODY="$(curl -fsS http://127.0.0.1:18080/healthz 2>/dev/null || true)"
+            if [[ "$BODY" == '{"status":"ok"}' ]]; then
+              OK=1
+              break
+            fi
+            sleep 0.25
+          done
+          if [[ "$OK" -ne 1 ]]; then
+            echo "Error: relay /healthz check failed. Logs:" >&2
+            docker logs "$CID" >&2 || true
+            exit 1
+          fi
+          echo "Relay container smoke check passed: /healthz -> $BODY"
+
+  android-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install host prerequisites and configure JDK 21
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            cmake \
+            curl \
+            g++ \
+            libsodium-dev \
+            ninja-build \
+            pkg-config \
+            unzip \
+            xz-utils \
+            zlib1g-dev
+          if [[ -n "${JAVA_HOME_21_X64:-}" && -x "${JAVA_HOME_21_X64}/bin/java" ]]; then
+            echo "JAVA_HOME=${JAVA_HOME_21_X64}" >> "$GITHUB_ENV"
+            echo "${JAVA_HOME_21_X64}/bin" >> "$GITHUB_PATH"
+          else
+            sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless
+            JAVA_DIR="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
+            echo "JAVA_HOME=${JAVA_DIR}" >> "$GITHUB_ENV"
+          fi
+          SDK_DIR="${ANDROID_HOME:-$HOME/Android/Sdk}"
+          mkdir -p "$SDK_DIR"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "GHOSTTY_UNION_CACHE_DIR=${RUNNER_TEMP}/gu-cache" >> "$GITHUB_ENV"
+
+      - name: Build Android native dependencies
+        run: |
+          set -euo pipefail
+          bash mobile/android/scripts/build-native-deps.sh
+
+      - name: Build host libghostty-vt and run host C++ CTest
+        run: |
+          set -euo pipefail
+          source packaging/libghostty-vt.env
+          ZIG_BIN="${GHOSTTY_UNION_CACHE_DIR}/zig-${ZIG_VERSION}/zig"
+          GHOSTTY_SRC="${GHOSTTY_UNION_CACHE_DIR}/ghostty-${GHOSTTY_COMMIT_SHA:0:12}"
+          HOST_VT="${RUNNER_TEMP}/host-libghostty-vt"
+          HOST_BUILD="${RUNNER_TEMP}/android-host-cpp"
+
+          (
+            cd "$GHOSTTY_SRC"
+            "$ZIG_BIN" build \
+              -Demit-lib-vt \
+              -Doptimize=ReleaseFast \
+              -Dcpu=baseline \
+              -Dsimd=false \
+              -Dlib-version-string="$LIBGHOSTTY_VT_VERSION" \
+              --prefix "$HOST_VT"
+          )
+
+          cmake -S mobile/android/app/src/main/cpp -B "$HOST_BUILD" \
+            -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$HOST_VT" \
+            -DCMAKE_BUILD_RPATH="${HOST_VT}/lib"
+          cmake --build "$HOST_BUILD" -j"$(nproc)"
+          ctest --test-dir "$HOST_BUILD" --output-on-failure
+
+      - name: Run Android Gradle unit tests
+        working-directory: mobile/android
+        run: |
+          set -euo pipefail
+          ./gradlew --rerun-tasks testDebugUnitTest --no-daemon
