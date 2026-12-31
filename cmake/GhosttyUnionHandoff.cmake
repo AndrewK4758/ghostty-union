@@ -45,7 +45,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_handoff_ui_test.cpp")
     ghostty_union_add_test(ghostty_union_desktop_handoff_ui_tests ghostty-union-desktop-handoff-ui-tests)
 endif()
 
-if(NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND TARGET ghostty-uniond AND
+if(UNIX AND NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND TARGET ghostty-uniond AND
    EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_tabs_layout_test.cpp")
     ghostty_union_add_qt_test(ghostty-union-desktop-tabs-layout-tests tests/desktop_tabs_layout_test.cpp)
     target_link_libraries(ghostty-union-desktop-tabs-layout-tests PRIVATE ghostty-union-proto)
@@ -64,7 +64,7 @@ if(NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND TARGET ghostty-
         "GHOSTTY_UNION_RELAY_URL=")
 endif()
 
-if(NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND TARGET ghostty-uniond AND
+if(UNIX AND NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND TARGET ghostty-uniond AND
    EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_send_tabs_test.cpp")
     ghostty_union_add_qt_test(ghostty-union-desktop-send-tabs-tests tests/desktop_send_tabs_test.cpp)
     target_link_libraries(ghostty-union-desktop-send-tabs-tests PRIVATE ghostty-union-proto)
@@ -100,7 +100,7 @@ if(NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND
         "GHOSTTY_UNION_RELAY_URL=")
 endif()
 
-if(NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND TARGET ghostty-uniond AND
+if(UNIX AND NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND TARGET ghostty-uniond AND
    EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_handoff_ipc_test.cpp")
     ghostty_union_add_qt_test(ghostty-union-desktop-handoff-ipc-tests tests/desktop_handoff_ipc_test.cpp)
     target_link_libraries(ghostty-union-desktop-handoff-ipc-tests PRIVATE ghostty-union-proto)
