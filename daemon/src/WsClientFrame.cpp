@@ -153,7 +153,7 @@ WsClientFrameDecoder::Decoded WsClientFrameDecoder::drainNext() {
             return {StepKind::Close, code, {}};
         }
         if (op == 0x9) return {StepKind::Ping, 0, std::move(body_copy)};
-        if (op == 0xA) continue;
+        if (op == 0xA) return {StepKind::Pong, 0, std::move(body_copy)};
 
         if (op == 0x0) {
             if (!in_fragment_) return {StepKind::ProtocolError, kWsCloseProtocolError, {}};

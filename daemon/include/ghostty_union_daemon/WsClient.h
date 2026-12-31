@@ -41,6 +41,7 @@ struct WsEvent {
     enum class Kind : uint8_t {
         Opened,
         BinaryMessage,
+        Pong,
         Closed,
     };
     Kind kind{Kind::Closed};
@@ -57,6 +58,7 @@ public:
 
     virtual proto::Result<void> connect(WsConnectParams params) = 0;
     virtual bool sendBinary(std::span<const uint8_t> payload) = 0;
+    virtual bool sendPing(std::span<const uint8_t> payload = {}) = 0;
     virtual void close(uint16_t code = kWsCloseNormal, std::string_view reason = {}) = 0;
     virtual void step() = 0;
     virtual std::vector<WsEvent> drainEvents() = 0;
