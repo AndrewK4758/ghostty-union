@@ -227,6 +227,7 @@ proto::Result<void> TerminalBridge::resize(uint16_t cols, uint16_t rows) {
     }
     cols_ = cols;
     rows_ = rows;
+    (void)scrollToBottom();
     return {};
 }
 

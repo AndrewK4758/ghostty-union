@@ -322,6 +322,40 @@ void testModeFlagsAndMouseEncoder() {
     CHECK(off_again.ok() && off_again.value().empty());
 }
 
+void testResizeKeepsViewportPeggedToBottom() {
+    constexpr uint16_t kViewportScrolledUp = 0x0010u;
+    auto feedStr = [](TerminalBridge &tb, std::string_view s) {
+        return tb.feedVtBytes({reinterpret_cast<const uint8_t *>(s.data()), s.size()}).ok();
+    };
+    TerminalBridge tb;
+    CHECK(tb.initialize(80, 24).ok());
+    std::string lines;
+    for (int i = 1; i <= 60; ++i) {
+        lines += "LINE_" + std::to_string(i) + "\r\n";
+    }
+    CHECK(feedStr(tb, lines));
+
+    // Scroll up, then grow viewport -> must snap back to bottom and show LINE_60.
+    CHECK(tb.scrollViewportDelta(-10).ok());
+    const auto scrolled_up = tb.packRenderFrame().value();
+    CHECK((readU16Le(scrolled_up, 22) & kViewportScrolledUp) != 0u);
+
+    CHECK(tb.resize(80, 40).ok());
+    const auto grown = tb.packRenderFrame().value();
+    CHECK((readU16Le(grown, 22) & kViewportScrolledUp) == 0u);
+    CHECK(extractRenderedText(grown).find("LINE_60") != std::string::npos);
+
+    // Scroll up again, then shrink viewport -> must snap back to bottom and show LINE_60.
+    CHECK(tb.scrollViewportDelta(-5).ok());
+    const auto scrolled_again = tb.packRenderFrame().value();
+    CHECK((readU16Le(scrolled_again, 22) & kViewportScrolledUp) != 0u);
+
+    CHECK(tb.resize(80, 18).ok());
+    const auto shrunk = tb.packRenderFrame().value();
+    CHECK((readU16Le(shrunk, 22) & kViewportScrolledUp) == 0u);
+    CHECK(extractRenderedText(shrunk).find("LINE_60") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -330,6 +364,7 @@ int main() {
     testZlibCeilingsAndSnapshotAssembler();
     testTerminalBridgeVtQueriesSnapshotFallbackAndPaste();
     testModeFlagsAndMouseEncoder();
+    testResizeKeepsViewportPeggedToBottom();
     if (g_failures > 0) {
         std::cerr << "android_bridge_test FAILED (" << g_failures << " failures)\n";
         return 1;

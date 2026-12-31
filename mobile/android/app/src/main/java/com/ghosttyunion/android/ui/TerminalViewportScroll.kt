@@ -38,8 +38,33 @@ fun computeViewportOffsetPx(
     cursorRow: Int,
     cursorVisible: Boolean,
     lastContentRow: Int,
-    pinBottomWhenHiddenCursor: Boolean
+    pinBottomWhenHiddenCursor: Boolean,
+    pinBottomToContent: Boolean = false
 ): Float {
+    if (pinBottomToContent && lastContentRow >= 0) {
+        val bottomRow = if (cursorVisible && cursorRow >= 0) {
+            maxOf(cursorRow, lastContentRow)
+        } else {
+            lastContentRow
+        }
+        val bottomOffset = computeCursorViewportOffsetPx(
+            canvasHeightPx = canvasHeightPx,
+            cellHeightPx = cellHeightPx,
+            frameRows = frameRows,
+            cursorRow = bottomRow,
+            cursorVisible = true
+        )
+        if (cursorVisible && cursorRow >= 0 && cursorRow * cellHeightPx < bottomOffset) {
+            return computeCursorViewportOffsetPx(
+                canvasHeightPx = canvasHeightPx,
+                cellHeightPx = cellHeightPx,
+                frameRows = frameRows,
+                cursorRow = cursorRow,
+                cursorVisible = true
+            )
+        }
+        return bottomOffset
+    }
     if (cursorVisible) {
         return computeCursorViewportOffsetPx(
             canvasHeightPx = canvasHeightPx,
@@ -58,6 +83,9 @@ fun computeViewportOffsetPx(
         cursorVisible = true
     )
 }
+
+fun stablePtyCanvasHeightPx(currentHeightPx: Int, maxHeightForWidthPx: Int): Int =
+    maxOf(currentHeightPx, maxHeightForWidthPx).coerceAtLeast(0)
 
 fun isCanvasImeShrunk(currentHeightPx: Int, maxHeightForWidthPx: Int): Boolean =
     currentHeightPx > 0 && maxHeightForWidthPx > 0 &&

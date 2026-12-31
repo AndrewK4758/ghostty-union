@@ -225,15 +225,13 @@ class SessionStateMachine(
         desiredCols = cols
         desiredRows = rows
         terminalSink.resize(cols, rows)
+        terminalSink.scrollToBottom()
+        publishUi()
         val slot = primary ?: return
         val paneId = activePaneId ?: return
         val pane = panes.find { it.paneId == paneId } ?: return
-        if (pane.leaseHolder == LeaseHolder.MOBILE && pane.cols == cols && pane.rows == rows) {
-            return
-        }
-        if (status == ConnectionStatus.CONNECTED && pane.alive) {
-            requestLease(slot, pane, cols, rows, force = false)
-        }
+        if (pane.leaseHolder == LeaseHolder.MOBILE && pane.cols == cols && pane.rows == rows) return
+        if (status == ConnectionStatus.CONNECTED && pane.alive) requestLease(slot, pane, cols, rows, force = false)
     }
 
     @Synchronized
