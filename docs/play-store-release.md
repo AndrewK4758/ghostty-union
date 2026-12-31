@@ -98,15 +98,17 @@ Key release outputs:
 - R8 deobfuscation mapping (also bundled inside the `.aab`): `mobile/android/app/build/outputs/mapping/release/mapping.txt`
 - Native debug symbol table (also bundled inside the `.aab`): `mobile/android/app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip`
 
-### Optional Manual GitHub Actions Workflow
+### GitHub Actions Workflow (Play Store Artifacts & GitHub Release APK)
 
-`.github/workflows/release-android.yml` is triggered manually via **Actions -> Release Android (Play Store) -> Run workflow** with inputs:
+`.github/workflows/release-android.yml` supports both manual dispatch (**Actions -> Release Android (Play Store) -> Run workflow**) and automated `v*.*.*` tag publishing (gated by repository variable `ANDROID_RELEASE_PUBLISH=true`):
 
 - `version_code`: positive integer (for example `1`)
-- `version_name`: semantic version (blank defaults to top-level `CMakeLists.txt`)
-- `sign_release`: `true` to require signing with repository secrets, or `false` for unsigned verification builds
+- `version_name`: semantic version (blank defaults to the tag or top-level `CMakeLists.txt`)
+- `sign_release`: `true` to require signing with repository secrets (fail-closed), or `false` for unsigned verification builds
+- `publish_to_release`: `true` (with `sign_release=true`) to upload `ghostty-union-<version>-android.apk` and `.sha256` directly to the GitHub Release
+- `release_tag`: target `vX.Y.Z` GitHub Release tag (defaults to the pushed tag on tag events)
 
-To enable signed CI builds, add these four repository secrets (encode the keystore with `base64 -w 0 upload-keystore.p12`):
+To enable signed CI builds and automatic APK publishing on every `v*.*.*` tag, add these four repository secrets (encode the keystore with `base64 -w 0 upload-keystore.p12`) and set the repository variable `ANDROID_RELEASE_PUBLISH=true`:
 
 - `ANDROID_KEYSTORE_BASE64`
 - `ANDROID_KEYSTORE_PASSWORD`

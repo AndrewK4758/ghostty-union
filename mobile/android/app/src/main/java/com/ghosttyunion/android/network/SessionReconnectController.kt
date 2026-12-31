@@ -73,19 +73,22 @@ internal class SessionReconnectController(
     }
 
     fun onNetworkValidated(networkHandle: Long) {
+        val prevHandle = lastNetworkHandle
         lastNetworkHandle = networkHandle
         isOffline = false
         val profile = sm.activeProfile ?: return
         if (sm.pausedForScreenOff) return
-        val hungPreOpen = sm.primary?.let { !it.didOpen && !it.isPairing } ?: false
-        if (hungPreOpen) {
+        val primary = sm.primary
+        if (primary != null) {
+            if (primary.didOpen || primary.isPairing) return
+            val elapsedSec = sm.currentUtcSec() - primary.openedAtUtcSec
+            if (prevHandle == networkHandle && elapsedSec < HUNG_PRE_OPEN_SEC) return
             cancelAndReset()
             sm.status = ConnectionStatus.ROAMING
             sm.statusDetail = "Reconnecting..."
             sm.reconnectNow(profile)
             return
         }
-        if (sm.primary != null) return
         if (sm.status == ConnectionStatus.RECONNECTING || sm.status == ConnectionStatus.ROAMING) {
             cancelAndReset()
             sm.status = ConnectionStatus.ROAMING
@@ -179,5 +182,6 @@ internal class SessionReconnectController(
 
     companion object {
         const val HANDSHAKE_PROBE_INTERVAL_MS: Long = 3_000L
+        const val HUNG_PRE_OPEN_SEC: Long = 5L
     }
 }
