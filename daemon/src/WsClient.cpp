@@ -1,7 +1,10 @@
 #include "ghostty_union_daemon/WsClient.h"
 #include "WsClientCodec.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <climits>
+#include <cstddef>
 #include <deque>
 
 #include <openssl/ssl.h>
@@ -18,6 +21,7 @@
 #endif
 #else
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #endif
 
 namespace ghostty_union::daemon {
@@ -90,7 +94,6 @@ public:
                 if (errno != EINTR) failClosed(0, 0, false, "tcp_poll_error");
                 return;
             }
-#endif
             int err = 0;
             socklen_t len = sizeof(err);
             if (::getsockopt(fd_, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&err), &len) != 0 ||
@@ -98,6 +101,29 @@ public:
                 failClosed(0, 0, false, "tcp_connect_error");
                 return;
             }
+#else
+            fd_set wfds;
+            fd_set efds;
+            FD_ZERO(&wfds);
+            FD_ZERO(&efds);
+            const auto sock = static_cast<SOCKET>(fd_);
+            FD_SET(sock, &wfds);
+            FD_SET(sock, &efds);
+            struct timeval tv { 0, 0 };
+            const int src = ::select(0, nullptr, &wfds, &efds, &tv);
+            if (src == 0) { want_read_ = false; want_write_ = true; return; }
+            if (src == SOCKET_ERROR) {
+                if (::WSAGetLastError() != WSAEINTR) failClosed(0, 0, false, "tcp_poll_error");
+                return;
+            }
+            int err = 0;
+            socklen_t len = sizeof(err);
+            if (::getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&err), &len) != 0 ||
+                err != 0) {
+                failClosed(0, 0, false, "tcp_connect_error");
+                return;
+            }
+#endif
             if (!enterPostTcpPhase()) return;
         }
         if (phase_ == Phase::TlsHandshake) {
@@ -124,8 +150,8 @@ public:
         }
         if (phase_ == Phase::HttpSend) {
             while (upgrade_tx_off_ < upgrade_tx_.size()) {
-                const ssize_t w = transportWrite(upgrade_tx_.data() + upgrade_tx_off_,
-                                                 upgrade_tx_.size() - upgrade_tx_off_);
+                const IoSize w = transportWrite(upgrade_tx_.data() + upgrade_tx_off_,
+                                                upgrade_tx_.size() - upgrade_tx_off_);
                 if (w > 0) { upgrade_tx_off_ += static_cast<size_t>(w); continue; }
                 if (w == kIoWantRead || w == kIoWantWrite) return;
                 failClosed(0, 0, false, "http_upgrade_write_failed");
@@ -139,7 +165,7 @@ public:
         if (phase_ == Phase::HttpRecv) {
             uint8_t buf[4096];
             for (;;) {
-                const ssize_t r = transportRead(buf, sizeof(buf));
+                const IoSize r = transportRead(buf, sizeof(buf));
                 if (r > 0) {
                     http_rx_.insert(http_rx_.end(), buf, buf + r);
                     auto pr = ws_detail::parseHttpUpgradeResponse(http_rx_, expected_accept_);
@@ -188,8 +214,13 @@ public:
 
 private:
     enum class Phase : uint8_t { Idle, TcpConnect, TlsHandshake, HttpSend, HttpRecv, Open };
-    static constexpr ssize_t kIoWantRead = -2;
-    static constexpr ssize_t kIoWantWrite = -3;
+#ifdef _WIN32
+    using IoSize = ptrdiff_t;
+#else
+    using IoSize = ssize_t;
+#endif
+    static constexpr IoSize kIoWantRead = -2;
+    static constexpr IoSize kIoWantWrite = -3;
 
     bool enterPostTcpPhase() {
         if (!ep_.use_tls) { phase_ = Phase::HttpSend; return true; }
@@ -201,7 +232,7 @@ private:
         return true;
     }
 
-    ssize_t transportWrite(const uint8_t *data, size_t len) {
+    IoSize transportWrite(const uint8_t *data, size_t len) {
         if (ssl_) {
             const int w = SSL_write(ssl_, data, static_cast<int>(len));
             if (w > 0) return w;
@@ -210,14 +241,24 @@ private:
             if (err == SSL_ERROR_WANT_WRITE) { want_read_ = false; want_write_ = true; return kIoWantWrite; }
             return -1;
         }
-        const ssize_t w = ::send(fd_, reinterpret_cast<const char *>(data), len, MSG_NOSIGNAL);
+#ifdef _WIN32
+        const int chunk = static_cast<int>(std::min<size_t>(len, static_cast<size_t>(INT_MAX)));
+        const int w = ::send(static_cast<SOCKET>(fd_), reinterpret_cast<const char *>(data), chunk, 0);
+        if (w > 0) return w;
+        const int werr = ::WSAGetLastError();
+        if (w == SOCKET_ERROR && werr == WSAEINTR) return kIoWantWrite;
+        if (w == SOCKET_ERROR && werr == WSAEWOULDBLOCK) { want_write_ = true; return kIoWantWrite; }
+        return -1;
+#else
+        const IoSize w = ::send(fd_, reinterpret_cast<const char *>(data), len, MSG_NOSIGNAL);
         if (w > 0) return w;
         if (w < 0 && errno == EINTR) return kIoWantWrite;
         if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { want_write_ = true; return kIoWantWrite; }
         return -1;
+#endif
     }
 
-    ssize_t transportRead(uint8_t *buf, size_t len) {
+    IoSize transportRead(uint8_t *buf, size_t len) {
         if (ssl_) {
             const int r = SSL_read(ssl_, buf, static_cast<int>(len));
             if (r > 0) return r;
@@ -230,7 +271,21 @@ private:
             if (err == SSL_ERROR_WANT_WRITE) { want_write_ = true; return kIoWantWrite; }
             return -1;
         }
-        const ssize_t r = ::recv(fd_, reinterpret_cast<char *>(buf), len, 0);
+#ifdef _WIN32
+        const int chunk = static_cast<int>(std::min<size_t>(len, static_cast<size_t>(INT_MAX)));
+        const int r = ::recv(static_cast<SOCKET>(fd_), reinterpret_cast<char *>(buf), chunk, 0);
+        if (r > 0) return r;
+        if (r == 0) return -1;
+        const int werr = ::WSAGetLastError();
+        if (werr == WSAEINTR) return kIoWantRead;
+        if (werr == WSAEWOULDBLOCK) {
+            want_read_ = true;
+            if (tx_queue_.empty()) want_write_ = false;
+            return kIoWantRead;
+        }
+        return -1;
+#else
+        const IoSize r = ::recv(fd_, reinterpret_cast<char *>(buf), len, 0);
         if (r > 0) return r;
         if (r == 0) return -1;
         if (errno == EINTR) return kIoWantRead;
@@ -240,6 +295,7 @@ private:
             return kIoWantRead;
         }
         return -1;
+#endif
     }
 
     bool queueFrame(std::vector<uint8_t> raw) {
@@ -256,8 +312,8 @@ private:
     void flushTxQueue() {
         while (!tx_queue_.empty() && state_ == WsConnState::Open) {
             const auto &front = tx_queue_.front();
-            const ssize_t w = transportWrite(front.data() + tx_front_off_,
-                                             front.size() - tx_front_off_);
+            const IoSize w = transportWrite(front.data() + tx_front_off_,
+                                            front.size() - tx_front_off_);
             if (w > 0) {
                 tx_front_off_ += static_cast<size_t>(w);
                 tx_queued_bytes_ -= static_cast<size_t>(w);
@@ -275,7 +331,7 @@ private:
     void readWsFrames() {
         uint8_t buf[16384];
         for (int turn = 0; turn < 8 && state_ == WsConnState::Open; ++turn) {
-            const ssize_t r = transportRead(buf, sizeof(buf));
+            const IoSize r = transportRead(buf, sizeof(buf));
             if (r > 0) decoder_.append(std::span<const uint8_t>(buf, static_cast<size_t>(r)));
             else if (r == kIoWantRead || r == kIoWantWrite) break;
             else { failClosed(0, 0, false, "ws_peer_eof"); return; }
