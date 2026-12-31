@@ -49,6 +49,7 @@ fun TerminalCanvas(
     displaySettings: TerminalDisplaySettings = TerminalDisplaySettings(),
     zoomFactor: Float = 1f,
     isConnected: Boolean,
+    hasPanes: Boolean = true,
     activePaneId: String?,
     onZoomFactorChange: (Float) -> Unit = {},
     onFontSizeDpChange: (Float) -> Unit = {},
@@ -68,6 +69,8 @@ fun TerminalCanvas(
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var previousCanvasHeight by remember { mutableIntStateOf(0) }
+    var maxCanvasHeightForWidth by remember { mutableIntStateOf(0) }
+    var lastCanvasWidth by remember { mutableIntStateOf(0) }
     var panXPx by remember { mutableFloatStateOf(0f) }
     var flingJob by remember { mutableStateOf<Job?>(null) }
 
@@ -160,12 +163,16 @@ fun TerminalCanvas(
         SideEffect { panXPx = clampedPanX }
     }
 
-    val viewportOffsetY = computeCursorViewportOffsetPx(
+    val lastContentRow = remember(frame.cells) { lastRenderedContentRow(frame) }
+    val imeShrunk = isCanvasImeShrunk(canvasSize.height, maxCanvasHeightForWidth)
+    val viewportOffsetY = computeViewportOffsetPx(
         canvasHeightPx = canvasSize.height.toFloat(),
         cellHeightPx = cellHeightPx,
         frameRows = frame.rows,
         cursorRow = frame.cursorY,
-        cursorVisible = frame.cursorVisible
+        cursorVisible = frame.cursorVisible,
+        lastContentRow = lastContentRow,
+        pinBottomWhenHiddenCursor = imeShrunk && !frame.isViewportScrolledUp
     )
 
     var lastMeasuredCols by remember { mutableIntStateOf(0) }
@@ -188,8 +195,10 @@ fun TerminalCanvas(
         lastEmittedCols = 0
         lastEmittedRows = 0
     }
-    LaunchedEffect(layout.targetCols, layout.targetRows, isConnected, activePaneId) {
-        if (!isConnected || activePaneId == null || canvasSize.width == 0 || canvasSize.height == 0) {
+    LaunchedEffect(layout.targetCols, layout.targetRows, isConnected, hasPanes, activePaneId) {
+        if (!isConnected || !hasPanes || activePaneId == null ||
+            canvasSize.width == 0 || canvasSize.height == 0
+        ) {
             return@LaunchedEffect
         }
         delay(120L)
@@ -252,6 +261,12 @@ fun TerminalCanvas(
                 .clipToBounds()
                 .onSizeChanged { nextSize ->
                     val prevHeight = previousCanvasHeight
+                    if (nextSize.width != lastCanvasWidth) {
+                        lastCanvasWidth = nextSize.width
+                        maxCanvasHeightForWidth = nextSize.height
+                    } else if (nextSize.height > maxCanvasHeightForWidth) {
+                        maxCanvasHeightForWidth = nextSize.height
+                    }
                     if (nextSize.height > 0) previousCanvasHeight = nextSize.height
                     canvasSize = nextSize
                     if (prevHeight > 0 && nextSize.height in 1 until prevHeight && latestIsConnected) {

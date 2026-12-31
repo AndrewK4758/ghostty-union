@@ -1,5 +1,7 @@
 package com.ghosttyunion.android.ui
 
+import com.ghosttyunion.android.model.TerminalRenderFrame
+
 /**
  * Computes the vertical pixel shift needed to keep the terminal cursor row
  * visible above the soft keyboard from the first IME frame before remote PTY
@@ -23,3 +25,43 @@ fun computeCursorViewportOffsetPx(
     val maxFrameOffsetPx = maxOf(0f, frameRows * cellHeightPx - canvasHeightPx)
     return minOf(cursorBottomPx - canvasHeightPx, maxFrameOffsetPx).coerceAtLeast(0f)
 }
+
+/**
+ * Viewport offset helper that preserves [computeCursorViewportOffsetPx] when the
+ * hardware cursor is visible and also keeps bottom-aligned TUI prompts (such as
+ * CLIs that hide the hardware cursor) visible above an open soft keyboard.
+ */
+fun computeViewportOffsetPx(
+    canvasHeightPx: Float,
+    cellHeightPx: Float,
+    frameRows: Int,
+    cursorRow: Int,
+    cursorVisible: Boolean,
+    lastContentRow: Int,
+    pinBottomWhenHiddenCursor: Boolean
+): Float {
+    if (cursorVisible) {
+        return computeCursorViewportOffsetPx(
+            canvasHeightPx = canvasHeightPx,
+            cellHeightPx = cellHeightPx,
+            frameRows = frameRows,
+            cursorRow = cursorRow,
+            cursorVisible = true
+        )
+    }
+    if (!pinBottomWhenHiddenCursor || lastContentRow < 0) return 0f
+    return computeCursorViewportOffsetPx(
+        canvasHeightPx = canvasHeightPx,
+        cellHeightPx = cellHeightPx,
+        frameRows = frameRows,
+        cursorRow = maxOf(cursorRow, lastContentRow),
+        cursorVisible = true
+    )
+}
+
+fun isCanvasImeShrunk(currentHeightPx: Int, maxHeightForWidthPx: Int): Boolean =
+    currentHeightPx > 0 && maxHeightForWidthPx > 0 &&
+        currentHeightPx < (maxHeightForWidthPx * 0.85f).toInt()
+
+fun lastRenderedContentRow(frame: TerminalRenderFrame): Int =
+    frame.cells.maxOfOrNull { it.row } ?: -1

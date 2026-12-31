@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import com.ghosttyunion.android.crypto.PairingUriValidator
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
@@ -120,19 +121,41 @@ class AndroidNetworkAndScreenMonitor(
     private val context: Context,
     private val onNetworkChanged: (Long) -> Unit,
     private val onScreenOff: () -> Unit,
-    private val onScreenOn: () -> Unit
+    private val onScreenOn: () -> Unit,
+    private val onNetworkValidated: (Long) -> Unit = {}
 ) {
     private val connectivity =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private var registered = false
+    @Volatile
+    private var activeHandle: Long = -1L
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            activeHandle = network.networkHandle
             onNetworkChanged(network.networkHandle)
         }
 
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (validated) {
+                activeHandle = network.networkHandle
+                onNetworkValidated(network.networkHandle)
+            }
+        }
+
         override fun onLost(network: Network) {
-            onNetworkChanged(0L)
+            val prev = activeHandle
+            if (prev != -1L && network.networkHandle != prev) return
+            val replacement = connectivity.activeNetwork
+            if (replacement != null && replacement.networkHandle != network.networkHandle) {
+                activeHandle = replacement.networkHandle
+                onNetworkChanged(replacement.networkHandle)
+            } else {
+                activeHandle = -1L
+                onNetworkChanged(0L)
+            }
         }
     }
 
