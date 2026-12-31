@@ -11,6 +11,9 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#else
+#include <windows.h>
+#include <sddl.h>
 #endif
 
 namespace ghostty_union::daemon {
@@ -25,6 +28,35 @@ std::string getEnvString(const char *name) {
 bool hasEmbeddedNul(std::string_view s) noexcept {
     return s.find('\0') != std::string_view::npos;
 }
+
+#ifdef _WIN32
+std::string queryCurrentUserWindowsSid() {
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return {};
+    }
+    DWORD needed = 0;
+    ::GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+    if (needed == 0) {
+        ::CloseHandle(token);
+        return {};
+    }
+    std::vector<uint8_t> buf(needed);
+    if (!::GetTokenInformation(token, TokenUser, buf.data(), needed, &needed)) {
+        ::CloseHandle(token);
+        return {};
+    }
+    ::CloseHandle(token);
+    auto *tu = reinterpret_cast<TOKEN_USER *>(buf.data());
+    LPSTR sid_str = nullptr;
+    if (!::ConvertSidToStringSidA(tu->User.Sid, &sid_str) || !sid_str) {
+        return {};
+    }
+    std::string out(sid_str);
+    ::LocalFree(sid_str);
+    return out;
+}
+#endif
 
 #ifndef _WIN32
 proto::Result<void> verifyDirMode0700(const std::string &path) {
@@ -85,8 +117,10 @@ proto::Result<std::string> resolveSocketPath(std::string_view explicit_override)
         chosen = std::move(env_sock);
     } else {
 #ifdef _WIN32
-        return proto::Result<std::string>(proto::ErrorCode::InvalidArgument,
-                                          "Windows pipe requires explicit SID name");
+        const std::string sid = queryCurrentUserWindowsSid();
+        auto pipe_res = buildWindowsPipeNameForSid(sid);
+        if (!pipe_res) return pipe_res.error();
+        chosen = std::move(pipe_res.value());
 #else
         if (auto xdg = getEnvString("XDG_RUNTIME_DIR"); !xdg.empty()) {
             while (xdg.size() > 1 && xdg.back() == '/') xdg.pop_back();
@@ -104,6 +138,20 @@ proto::Result<std::string> resolveSocketPath(std::string_view explicit_override)
 }
 
 proto::Result<std::string> resolveConfigDir() {
+#ifdef _WIN32
+    if (auto local = getEnvString("LOCALAPPDATA"); !local.empty()) {
+        while (local.size() > 1 && (local.back() == '\\' || local.back() == '/')) local.pop_back();
+        return local + "\\ghostty-union";
+    }
+    if (auto appdata = getEnvString("APPDATA"); !appdata.empty()) {
+        while (appdata.size() > 1 && (appdata.back() == '\\' || appdata.back() == '/')) appdata.pop_back();
+        return appdata + "\\ghostty-union";
+    }
+    if (auto prof = getEnvString("USERPROFILE"); !prof.empty()) {
+        while (prof.size() > 1 && (prof.back() == '\\' || prof.back() == '/')) prof.pop_back();
+        return prof + "\\.config\\ghostty-union";
+    }
+#endif
     if (auto xdg = getEnvString("XDG_CONFIG_HOME"); !xdg.empty()) {
         while (xdg.size() > 1 && xdg.back() == '/') xdg.pop_back();
         return xdg + "/ghostty-union";

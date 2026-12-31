@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -44,7 +45,12 @@ public:
     proto::Result<void> listen(std::string_view endpoint_path);
     void close() noexcept;
 
+#ifdef _WIN32
+    [[nodiscard]] bool isListening() const noexcept;
+    void serviceWindows(int timeout_ms);
+#else
     [[nodiscard]] bool isListening() const noexcept { return listen_fd_ >= 0; }
+#endif
     [[nodiscard]] const std::string &socketPath() const noexcept { return socket_path_; }
     [[nodiscard]] std::vector<LocalIpcPollEntry> pollEntries() const;
     [[nodiscard]] size_t clientCount() const noexcept { return clients_.size(); }
@@ -93,6 +99,10 @@ private:
     bool owns_socket_file_{false};
     uint64_t next_client_id_{1};
     std::unordered_map<uint64_t, ClientConn> clients_;
+#ifdef _WIN32
+    struct WinState;
+    std::unique_ptr<WinState> win_;
+#endif
 };
 
 // Compile-safe Windows Named Pipe server seam helpers.
