@@ -102,6 +102,11 @@ set_target_properties(ghostty-uniond PROPERTIES
 target_link_libraries(ghostty-uniond PRIVATE ghostty-union-daemon-lib)
 target_compile_options(ghostty-uniond PRIVATE ${DAEMON_WARN_FLAGS})
 
+include(GNUInstallDirs)
+if(NOT GHOSTTY_UNION_PACKAGED)
+    install(TARGETS ghostty-uniond RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
+
 option(GHOSTTY_UNION_DAEMON_BUILD_TESTS "Build session daemon test suites" ON)
 
 if(WIN32 AND GHOSTTY_UNION_DAEMON_BUILD_TESTS)

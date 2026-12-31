@@ -113,11 +113,20 @@ struct LinksConfig {
     QStringList argsWithLineColumn;
 };
 
+enum class TrayIconStyle : uint8_t {
+    Auto,
+    Color,
+    Monochrome,
+};
+
 struct WindowConfig {
     int width = 1220;
     int height = 780;
     bool confirmTabClose = true;
     bool confirmWindowCloseSession = true;
+    bool trayIcon = true;
+    bool closeToTray = false;
+    TrayIconStyle trayIconStyle = TrayIconStyle::Auto;
 };
 
 struct SessionConfig {
@@ -221,6 +230,7 @@ void emitFieldWarning(QList<ConfigDiagnostic> &diags,
 [[nodiscard]] std::optional<CursorStyle> parseCursorStyle(const QString &raw);
 [[nodiscard]] std::optional<BellMode> parseBellMode(const QString &raw);
 [[nodiscard]] std::optional<ClipboardPolicy> parseClipboardPolicy(const QString &raw);
+[[nodiscard]] std::optional<TrayIconStyle> parseTrayIconStyle(const QString &raw);
 [[nodiscard]] bool isValidTerminfoName(const QString &raw);
 [[nodiscard]] bool parseKittyMediumToken(const QString &raw, bool &file, bool &temp, bool &shm);
 

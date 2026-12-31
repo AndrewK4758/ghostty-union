@@ -359,11 +359,16 @@ bool parseTomlConfigBytes(const QByteArray &rawBytes,
     }
     if (const auto *t = sec("window")) {
         warnUnknown(ctx, *t, QStringLiteral("window"),
-                    {"width", "height", "confirm_tab_close", "confirm_window_close_session"});
+                    {"width", "height", "confirm_tab_close", "confirm_window_close_session",
+                     "tray_icon", "close_to_tray", "tray_icon_style"});
         readInt(ctx, *t, "width", ioConfig.window.width, 320, 7680, "window");
         readInt(ctx, *t, "height", ioConfig.window.height, 240, 4320, "window");
         readBool(ctx, *t, "confirm_tab_close", ioConfig.window.confirmTabClose, "window");
         readBool(ctx, *t, "confirm_window_close_session", ioConfig.window.confirmWindowCloseSession, "window");
+        readBool(ctx, *t, "tray_icon", ioConfig.window.trayIcon, "window");
+        readBool(ctx, *t, "close_to_tray", ioConfig.window.closeToTray, "window");
+        readEnum(ctx, *t, "tray_icon_style", ioConfig.window.trayIconStyle,
+                 parseTrayIconStyle, "window", "auto|color|monochrome");
     }
     if (const auto *t = sec("session")) parseSessionSection(*t, sourcePath, ioConfig.session, ioDiagnostics);
     if (const auto *t = sec("mobile")) parseMobileSection(*t, sourcePath, ioConfig.mobile, ioDiagnostics);
