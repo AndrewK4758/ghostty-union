@@ -160,4 +160,21 @@ class MobileSettingsTest {
         uiPrefs.setFontSizeDp(Float.NaN)
         assertEquals(11f, uiPrefs.fontSizeDp(), 0.001f)
     }
+
+    @Test
+    fun bufferedPromptModeDefaultsTrueAndPersistsAcrossRestarts() {
+        val rawPrefs = InMemorySharedPreferences()
+        val uiPrefs = MobileUiPreferences(rawPrefs)
+
+        assertEquals("input_buffered_prompt_mode", MobileUiPreferences.KEY_BUFFERED_PROMPT_MODE)
+        assertTrue(MobileUiPreferences.DEFAULT_BUFFERED_PROMPT_MODE)
+        assertTrue(uiPrefs.bufferedPromptMode())
+
+        uiPrefs.setBufferedPromptMode(false)
+        assertEquals(false, rawPrefs.values["input_buffered_prompt_mode"])
+        assertFalse(MobileUiPreferences(rawPrefs).bufferedPromptMode())
+
+        MobileUiPreferences(rawPrefs).setBufferedPromptMode(true)
+        assertTrue(MobileUiPreferences(rawPrefs).bufferedPromptMode())
+    }
 }
