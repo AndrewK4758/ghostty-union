@@ -14,7 +14,7 @@ val defaultAppVersionName = rootProject.file("../../CMakeLists.txt")
     ?.useLines { lines ->
         lines.mapNotNull { cmakeVersionRegex.find(it.trim())?.groupValues?.get(1) }.firstOrNull()
     }
-    ?: "1.8.0"
+    ?: "1.8.1"
 
 val gradleVersionCodeProp = providers.gradleProperty("versionCode").orNull
 val rawVersionCode = gradleVersionCodeProp?.trim()
