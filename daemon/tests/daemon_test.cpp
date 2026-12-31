@@ -71,7 +71,12 @@ void testPtyHostSafeExecAndDelayedReap() {
         if (final_st.exited) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }
+#if !defined(__APPLE__)
+    // Linux pts raises immediate EIO when slave fds close before child exit; Darwin XNU PTY
+    // may return EAGAIN until the session leader exits, so macOS still asserts waitpid exit 42.
     DAEMON_CHECK(saw_eof_before_exit);
+#endif
+    (void)saw_eof_before_exit;
     DAEMON_CHECK(final_st.exited);
     DAEMON_CHECK_EQ(final_st.exit_code, 42);
     // Closed fd must fail closed returning true for isEchoOffCanonical().
