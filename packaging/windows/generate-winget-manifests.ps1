@@ -124,9 +124,36 @@ if ($Validate) {
     if (-not $winget) {
         Fail-Manifest -Reason "winget_validate_failed" -Message "winget.exe not found on runner."
     }
-    & $winget.Source validate --manifest $OutputDir
-    if ($LASTEXITCODE -ne 0) {
-        Fail-Manifest -Reason "winget_validate_failed" -Message "winget validate failed with exit code $LASTEXITCODE"
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $validateOutput = (& $winget.Source validate --manifest $OutputDir 2>&1 | Out-String)
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if (-not [string]::IsNullOrWhiteSpace($validateOutput)) {
+        Write-Host $validateOutput.TrimEnd()
+    }
+    if ($exitCode -eq -1978335192) {
+        # 0x8A150038 (APPINSTALLER_CLI_ERROR_MANIFEST_VALIDATION_WARNING):
+        # Fail-closed: allow ONLY when validation succeeded and every warning is strictly
+        # the older-runner schema-header-URL regex warning for schema 1.28.0.
+        $lines = $validateOutput -split "\r?\n"
+        $hasSuccessHeader = @($lines | Where-Object {
+            $_ -match '^\s*Manifest validation succeeded with warnings\.\s*$'
+        }).Count -gt 0
+        $warningLines = @($lines | Where-Object { $_ -match '^\s*Manifest Warning:' })
+        $unexpectedWarnings = @($warningLines | Where-Object {
+            $_ -notmatch 'The schema header URL does not match the expected pattern\..*winget-manifest\.(version|installer|defaultLocale)\.1\.28\.0\.schema\.json'
+        })
+        if ($hasSuccessHeader -and $warningLines.Count -gt 0 -and $unexpectedWarnings.Count -eq 0) {
+            Write-Host "[winget] Validation succeeded (accepted known runner schema-header URL warning for 1.28.0)."
+        } else {
+            Fail-Manifest -Reason "winget_validate_failed" -Message "winget validate returned unexpected warnings (exit code $exitCode)"
+        }
+    } elseif ($exitCode -ne 0) {
+        Fail-Manifest -Reason "winget_validate_failed" -Message "winget validate failed with exit code $exitCode"
     }
 }
 
