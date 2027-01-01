@@ -1,4 +1,5 @@
 #include "AppConfig.h"
+#include "GhosttyThemeLoader.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -42,6 +43,22 @@ void applyEnvAndCliOverrides(AppConfig &cfg, const CliConfigOverrides &cliOverri
     }
     if (cliOverrides.themeOverride.has_value()) {
         cfg.theme.name = *cliOverrides.themeOverride;
+        cfg.theme.customThemeName.clear();
+        cfg.theme.customPalette.reset();
+    }
+}
+
+void applySavedCustomTheme(AppConfig &cfg) {
+    if (cfg.themePinnedInToml) {
+        return;
+    }
+    const QString saved = GhosttyUnionTheme::loadSavedCustomThemeName();
+    if (saved.isEmpty()) {
+        return;
+    }
+    if (const auto custom = GhosttyUnionTheme::loadCustomThemeByName(saved)) {
+        cfg.theme.customThemeName = custom->name;
+        cfg.theme.customPalette = custom->palette;
     }
 }
 
@@ -55,6 +72,7 @@ std::shared_ptr<const AppConfig> makeFallbackConfig(const CliConfigOverrides &cl
     }
     auto cfg = std::make_shared<AppConfig>();
     cfg->theme.name = GhosttyUnionTheme::loadSavedTerminalTheme();
+    applySavedCustomTheme(*cfg);
     const auto preset = GhosttyUnionKeybinds::detectDesktopPreset(
         targetOs, xdgCurrentDesktop, xdgSessionDesktop);
     cfg->keybinds = GhosttyUnionKeybinds::KeybindRegistry::forPreset(preset, targetOs);
@@ -107,6 +125,25 @@ GhosttyUnionTheme::TerminalPalette resolvePalette(GhosttyUnionTheme::TerminalThe
     return pal;
 }
 
+GhosttyUnionTheme::TerminalPalette resolvePalette(const ThemeConfig &themeConfig) {
+    GhosttyUnionTheme::TerminalPalette pal = themeConfig.customPalette.has_value()
+                                                 ? *themeConfig.customPalette
+                                                 : GhosttyUnionTheme::terminalPaletteFor(themeConfig.name);
+    const ColorOverrides &overrides = themeConfig.colors;
+    if (overrides.background.has_value()) pal.background = *overrides.background;
+    if (overrides.foreground.has_value()) pal.foreground = *overrides.foreground;
+    if (overrides.cursor.has_value()) pal.cursor = *overrides.cursor;
+    if (overrides.cursorText.has_value()) pal.cursorText = *overrides.cursorText;
+    if (overrides.selectionBg.has_value()) pal.selectionBg = *overrides.selectionBg;
+    if (overrides.selectionFg.has_value()) pal.selectionFg = *overrides.selectionFg;
+    for (size_t i = 0; i < pal.ansi16.size(); ++i) {
+        if (overrides.palette[i].has_value()) {
+            pal.ansi16[i] = *overrides.palette[i];
+        }
+    }
+    return pal;
+}
+
 GhosttyUnionShell::ShellDiscoveryContext buildShellDiscoveryContext(
     const AppConfig &config,
     const std::optional<QString> &sessionDefaultProfileOverride) {
@@ -145,6 +182,7 @@ ConfigLoadResult loadAppConfig(const CliConfigOverrides &cliOverrides,
         const auto preset = GhosttyUnionKeybinds::detectDesktopPreset(
             targetOs, xdgCurrentDesktop, xdgSessionDesktop);
         cfg->keybinds = GhosttyUnionKeybinds::KeybindRegistry::forPreset(preset, targetOs);
+        applySavedCustomTheme(*cfg);
         applyEnvAndCliOverrides(*cfg, cliOverrides);
         result.config = std::move(cfg);
         return result;
@@ -222,6 +260,7 @@ ConfigLoadResult loadAppConfig(const CliConfigOverrides &cliOverrides,
             mapKeybindSeverity(kd.severity), kd.code, kd.message, kd.line, kd.column});
     }
 
+    applySavedCustomTheme(*cfg);
     applyEnvAndCliOverrides(*cfg, cliOverrides);
     result.config = std::move(cfg);
     return result;

@@ -117,7 +117,12 @@ public:
     void toggleZoom();
     void focusActive();
     void setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id);
+    void setCustomTerminalTheme(const QString &name, const GhosttyUnionTheme::TerminalPalette &palette);
     [[nodiscard]] GhosttyUnionTheme::TerminalThemeId terminalTheme() const { return m_themeId; }
+    [[nodiscard]] QString customThemeName() const { return m_customThemeName; }
+    [[nodiscard]] bool isBroadcastInputEnabled() const { return m_broadcastInput; }
+    void setBroadcastInputEnabled(bool enabled);
+    void toggleBroadcastInput();
 
     DropZone previewDropZoneForTesting(TerminalWidget *source, const QPoint &globalPos) const;
 
@@ -128,6 +133,8 @@ Q_SIGNALS:
     void detachToNewTabRequested(TerminalWidget *term);
     void renameTabRequested(TerminalTabPane *self);
     void terminalThemeRequested(GhosttyUnionTheme::TerminalThemeId id);
+    void customTerminalThemeRequested(const QString &name, const GhosttyUnionTheme::TerminalPalette &palette);
+    void broadcastInputChanged(bool enabled);
     void checkForUpdatesRequested();
     void openConfigRequested();
     void reloadConfigRequested();
@@ -174,6 +181,7 @@ private:
     static void collectTerminals(const QSplitter *root, QList<TerminalWidget *> &out);
     void setSplitTreeVisibility(QWidget *node, bool unzoomed);
     void updateSplitDimming() const;
+    void syncBroadcastState() const;
     bool computeDropTarget(TerminalWidget *source,
                            const QPoint &globalPos,
                            TerminalWidget *&targetOut,
@@ -189,10 +197,13 @@ private:
     QList<QPointer<TerminalWidget>> m_focusHistory;
     bool m_suppressFocusTracking = false;
     bool m_zoomed = false;
+    bool m_broadcastInput = false;
     QList<PreZoomSplitterEntry> m_preZoomRatios;
     QString m_tabId;
     QString m_customTitle;
     GhosttyUnionTheme::TerminalThemeId m_themeId = GhosttyUnionTheme::TerminalThemeId::SolarForge;
+    QString m_customThemeName;
+    std::optional<GhosttyUnionTheme::TerminalPalette> m_customPalette;
     std::shared_ptr<const GhosttyUnionConfig::AppConfig> m_config;
     QPointer<GhosttyUnionWorkspace::WorkspaceRegistry> m_workspaceRegistry;
     QPointer<GhosttyUnionHandoff::MobileHandoffController> m_handoffController;

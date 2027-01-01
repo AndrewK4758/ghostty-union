@@ -64,6 +64,9 @@ enum class ActionId : uint8_t {
     ZoomOut,
     ZoomReset,
     WordErase,
+    Find,
+    CommandPalette,
+    ToggleBroadcastInput,
     Count
 };
 

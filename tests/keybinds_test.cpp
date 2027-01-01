@@ -86,7 +86,7 @@ private Q_SLOTS:
                  DesktopPreset::MacOS);
 
         const auto &cat = KeybindRegistry::catalog();
-        QCOMPARE(cat.size(), 47);
+        QCOMPARE(cat.size(), 50);
         QSet<QString> names;
         for (const ActionMetadata &meta : cat) {
             const QString name = QString::fromLatin1(meta.name);
@@ -110,7 +110,7 @@ private Q_SLOTS:
             const KeybindRegistry reg = KeybindRegistry::resolve(ov, pair.second, {}, {}, &diags);
             QCOMPARE(reg.activePreset(), pair.first);
             QVERIFY2(diags.isEmpty(), qPrintable(diags.isEmpty() ? QString() : diags.first().message));
-            QCOMPARE(presetChordStrings(pair.first).size(), 47);
+            QCOMPARE(presetChordStrings(pair.first).size(), 50);
             for (const ActionMetadata &meta : cat) {
                 const auto chords = reg.bindingsFor(meta.id);
                 if (pair.first == DesktopPreset::MacOS && meta.id == ActionId::WordErase) {
