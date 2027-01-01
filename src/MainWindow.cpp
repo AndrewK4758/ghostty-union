@@ -3220,7 +3220,7 @@ QList<MainWindow *> MainWindow::openWindows() {
     const QWidgetList topLevels = QApplication::topLevelWidgets();
     for (QWidget *w : topLevels) {
         auto *mw = qobject_cast<MainWindow *>(w);
-        if (mw && mw->m_tabs && mw->m_tabs->count() > 0) {
+        if (mw && !mw->m_isClosing && mw->m_tabs && mw->m_tabs->count() > 0) {
             result.append(mw);
         }
     }
@@ -4683,9 +4683,13 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         event->ignore();
         return;
     }
+    m_isClosing = true;
     terminateAllDaemonPanesOnClose();
     teardownHelpHost();
     QMainWindow::closeEvent(event);
+    if (g_trayController) {
+        g_trayController->notifyWindowClosing(this);
+    }
 }
 
 void MainWindow::hideEvent(QHideEvent *event) {
