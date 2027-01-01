@@ -16,6 +16,8 @@
 class MainWindow;
 class QMenu;
 class QSystemTrayIcon;
+class QTimer;
+class VpnManager;
 
 namespace GhosttyUnionConfig {
 class AppConfigWatcher;
@@ -92,6 +94,8 @@ public:
     void notifyWindowsChanged();
     void notifyWindowClosing(const MainWindow *closingWin);
     void setQuitFunctionForTest(QuitFn fn);
+    void setVpnManager(VpnManager *manager);
+    [[nodiscard]] VpnManager *vpnManager() const noexcept;
 
     [[nodiscard]] TrayPlatformPolicy platformPolicy() const noexcept { return m_policy; }
     [[nodiscard]] bool isPlatformTrayAvailable() const;
@@ -109,6 +113,10 @@ public:
 
 private:
     void syncTrayPresenceAndQuitPolicy();
+    void onVpnProfilesChanged();
+    void rebuildMenuIfClosed();
+    void rebuildMenuInternal(bool allowInitialVpnRefresh);
+    [[nodiscard]] VpnManager *effectiveVpnManager() const;
     [[nodiscard]] MainWindow *targetWindow(bool createIfMissing, bool bringToFront);
     [[nodiscard]] bool anyWindowVisible() const;
     [[nodiscard]] bool anyPaneMobileLeased() const;
@@ -119,6 +127,8 @@ private:
     QPointer<GhosttyUnionConfig::AppConfigWatcher> m_configWatcher;
     QPointer<GhosttyUnionWorkspace::WorkspaceRegistry> m_workspaceRegistry;
     QPointer<GhosttyUnionHandoff::MobileHandoffController> m_handoffController;
+    QPointer<VpnManager> m_vpnManager;
+    QPointer<VpnManager> m_connectedVpnManager;
     CreateWindowFn m_createWindowFn;
     QuitFn m_quitFn;
     std::optional<bool> m_trayAvailableOverrideForTest;
@@ -126,6 +136,8 @@ private:
     TrayPlatformPolicy m_policy;
     QSystemTrayIcon *m_tray = nullptr;
     QMenu *m_menu = nullptr;
+    QTimer *m_tooltipTimer = nullptr;
+    bool m_vpnInitialRefreshed = false;
     bool m_quitting = false;
     bool m_quitScheduled = false;
     bool m_rebuildingMenu = false;

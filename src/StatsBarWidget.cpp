@@ -3314,15 +3314,43 @@ void StatsBarWidget::connectVpnManagerSignals() {
     });
 }
 
-void StatsBarWidget::setVpnManagerForTesting(VpnManager *manager) {
-    if (m_vpnManager && m_vpnManager != manager) {
-        disconnect(m_vpnManager, nullptr, this, nullptr);
+VpnManager *StatsBarWidget::vpnManager() const {
+    return m_vpnManager.data();
+}
+
+void StatsBarWidget::setVpnManager(VpnManager *manager) {
+    if (m_vpnManager == manager) {
+        return;
+    }
+    VpnManager *old = m_vpnManager.data();
+    if (old) {
+        disconnect(old, nullptr, this, nullptr);
     }
     m_vpnManager = manager;
     if (m_vpnPopup) {
         m_vpnPopup->setManager(manager);
     }
+    if (old && old->parent() == this) {
+        old->deleteLater();
+    }
     connectVpnManagerSignals();
+    if (!m_testingVpnOverride) {
+        syncVpnCardFromState(queryActiveVpns(m_configuredVpnInterface));
+    }
+}
+
+void StatsBarWidget::setVpnManagerForTesting(VpnManager *manager) {
+    setVpnManager(manager);
+}
+
+StatsBarWidget::TelemetrySnapshot StatsBarWidget::telemetrySnapshot() const {
+    TelemetrySnapshot snap;
+    snap.cpuText = m_cpuCard ? m_cpuCard->summaryText() : QString();
+    snap.ramText = m_ramCard ? m_ramCard->summaryText() : QString();
+    snap.privateIp = m_lastPrivateIp;
+    snap.publicIp = m_lastPublicIp;
+    snap.vpnSummary = m_vpnCard ? m_vpnCard->summaryText() : QString();
+    return snap;
 }
 
 void StatsBarWidget::setVpnTunnelsForTesting(const QList<VpnCardTunnelRow> &tunnels) {

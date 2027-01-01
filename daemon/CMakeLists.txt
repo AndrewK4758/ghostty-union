@@ -21,6 +21,7 @@ find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 
 set(DAEMON_SOURCES
+    src/DaemonAutostart.cpp
     src/DaemonLog.cpp
     src/DaemonPaths.cpp
     src/PairedDevicesJson.cpp

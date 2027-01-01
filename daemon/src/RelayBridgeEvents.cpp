@@ -347,12 +347,68 @@ void RelayBridge::processRoomEvents(const std::string &device_id, bool is_overla
     }
 }
 
+void RelayBridge::handleSystemWake() {
+    const int64_t now = nowUtcSeconds();
+    last_tick_wall_s_ = now;
+    last_tick_steady_s_ = nowSteadySeconds();
+    if ((!handoff_active_ && !standby_) || device_slots_.empty()) {
+        return;
+    }
+    if (logger_) {
+        logger_->emitInfo("relay.system_wake_reconnect", "reconnecting_slots");
+    }
+    const uint64_t cur_epoch =
+        proto::roomEpochForUtc(static_cast<uint64_t>(std::max<int64_t>(0, now)));
+    for (auto &[id, slot] : device_slots_) {
+        if (slot.retry_blocked) {
+            continue;
+        }
+        if (slot.primary.ws) {
+            slot.primary.ws->close(kWsCloseGoingAway, "system_wake");
+            slot.primary.ws.reset();
+            slot.primary.noise.reset();
+        }
+        if (slot.overlap.has_value()) {
+            if (slot.overlap->ws) {
+                slot.overlap->ws->close(kWsCloseGoingAway, "system_wake");
+            }
+            slot.overlap.reset();
+        }
+        slot.rotate_sent = false;
+        slot.backoff_s = kMinReconnectBackoffSeconds;
+        slot.next_retry_utc_s = 0;
+        auto r = openRoomConn(slot.primary, slot.device.relay_url,
+                              slot.device.room_derivation_secret, cur_epoch,
+                              {slot.device.static_pubkey}, false);
+        if (!r) {
+            slot.next_retry_utc_s = now + slot.backoff_s;
+        }
+    }
+}
+
 void RelayBridge::tick() {
     processPairingEvents();
     const int64_t now = nowUtcSeconds();
+    const int64_t steady_now = nowSteadySeconds();
     const int64_t idle_limit_s = static_cast<int64_t>(cfg_.idle_timeout_minutes) * 60;
     if (handoff_active_ && (now - last_activity_utc_s_) >= idle_limit_s) {
         enterStandby();
+    }
+
+    if (auto_wake_detect_enabled_ && last_tick_wall_s_ > 0) {
+        const int64_t wall_delta = now - last_tick_wall_s_;
+        const int64_t steady_delta = steady_now - last_tick_steady_s_;
+        if (wall_delta < 0) {
+            last_tick_wall_s_ = now;
+            last_tick_steady_s_ = steady_now;
+        } else if (wall_delta >= kSleepWakeJumpThresholdSeconds ||
+                   (wall_delta - steady_delta) >= kSleepWakeJumpThresholdSeconds) {
+            handleSystemWake();
+            if (wake_cb_) wake_cb_();
+        } else {
+            last_tick_wall_s_ = now;
+            last_tick_steady_s_ = steady_now;
+        }
     }
 
     std::vector<std::string> ids;
@@ -409,9 +465,33 @@ void RelayBridge::tick() {
         }
 
         // Proactive 3300s epoch rollover with <= 60s dual-slot overlap (also keeps standby listening).
-        if ((handoff_active_ || standby_) && slot.primary.ws &&
+        if ((handoff_active_ || standby_) && !slot.retry_blocked && slot.primary.ws &&
             slot.primary.ws->state() == WsConnState::Open) {
             const uint64_t now_u = static_cast<uint64_t>(std::max<int64_t>(0, now));
+            const uint64_t cur_epoch = proto::roomEpochForUtc(now_u);
+            if (cur_epoch > slot.primary.epoch &&
+                (!slot.overlap.has_value() || slot.overlap->epoch != cur_epoch)) {
+                slot.primary.ws->close(kWsCloseGoingAway, "epoch_jump");
+                slot.primary.ws.reset();
+                slot.primary.noise.reset();
+                if (slot.overlap.has_value()) {
+                    if (slot.overlap->ws) {
+                        slot.overlap->ws->close(kWsCloseGoingAway, "epoch_jump");
+                    }
+                    slot.overlap.reset();
+                }
+                slot.rotate_sent = false;
+                slot.backoff_s = kMinReconnectBackoffSeconds;
+                auto r = openRoomConn(slot.primary, slot.device.relay_url,
+                                      slot.device.room_derivation_secret, cur_epoch,
+                                      {slot.device.static_pubkey}, false);
+                if (!r) {
+                    slot.next_retry_utc_s = now + slot.backoff_s;
+                } else {
+                    slot.next_retry_utc_s = 0;
+                }
+                continue;
+            }
             if (!slot.overlap.has_value() &&
                 proto::shouldRotatePrepare(now_u, slot.primary.epoch)) {
                 auto rot = proto::buildRotatePrepare(

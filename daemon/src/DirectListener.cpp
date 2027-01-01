@@ -312,6 +312,21 @@ void DirectListener::revokeDevice(std::string_view device_id) {
     removeDeviceSocket(std::string(device_id), /*notify_disconnect=*/false);
 }
 
+void DirectListener::handleSystemWake() {
+    const int64_t now = nowUtcSeconds();
+    std::vector<std::string> stale;
+    for (const auto &[id, peer] : peers_by_device_) {
+        if (peer->last_rx_utc_s > 0 &&
+            (now - peer->last_rx_utc_s) >= kSleepWakeJumpThresholdSeconds) {
+            stale.push_back(id);
+        }
+    }
+    for (const auto &id : stale) {
+        if (logger_) logger_->emitInfo("direct.system_wake_disconnect", id);
+        removeDeviceSocket(id, /*notify_disconnect=*/true);
+    }
+}
+
 bool DirectListener::hasConnectedDevice(std::string_view device_id) const noexcept {
     return peers_by_device_.contains(std::string(device_id));
 }
@@ -391,6 +406,7 @@ void DirectListener::acceptPending() {
         auto peer = std::make_unique<PeerConn>();
         peer->fd = static_cast<int>(client);
         peer->created_utc_s = nowUtcSeconds();
+        peer->last_rx_utc_s = peer->created_utc_s;
         auto event_cb = [this](const proto::ProtocolEvent &ev) {
             if (!logger_) return;
             if (ev.category == proto::EventCategory::AuthRejected) {
@@ -516,6 +532,7 @@ void DirectListener::servicePeer(PeerConn &peer, bool &alive) {
                 return;
             }
             peer.rx_buf.insert(peer.rx_buf.end(), buf, buf + n);
+            peer.last_rx_utc_s = nowUtcSeconds();
         } else if (n == 0) {
             alive = false;
             return;
