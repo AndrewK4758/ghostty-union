@@ -75,6 +75,7 @@ class SystemTrayController final : public QObject {
 
 public:
     using CreateWindowFn = std::function<MainWindow *()>;
+    using QuitFn = std::function<void()>;
 
     explicit SystemTrayController(
         std::shared_ptr<const GhosttyUnionConfig::AppConfig> config,
@@ -89,10 +90,13 @@ public:
 
     void applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config);
     void notifyWindowsChanged();
+    void notifyWindowClosing(const MainWindow *closingWin);
+    void setQuitFunctionForTest(QuitFn fn);
 
     [[nodiscard]] TrayPlatformPolicy platformPolicy() const noexcept { return m_policy; }
     [[nodiscard]] bool isPlatformTrayAvailable() const;
     [[nodiscard]] bool isTrayActive() const noexcept;
+    [[nodiscard]] bool shouldKeepAliveWithoutWindows() const noexcept;
     [[nodiscard]] bool shouldHideWindowOnClose(const MainWindow *win) const noexcept;
     [[nodiscard]] QMenu *contextMenu() const noexcept { return m_menu; }
     [[nodiscard]] QSystemTrayIcon *trayIcon() const noexcept { return m_tray; }
@@ -116,11 +120,13 @@ private:
     QPointer<GhosttyUnionWorkspace::WorkspaceRegistry> m_workspaceRegistry;
     QPointer<GhosttyUnionHandoff::MobileHandoffController> m_handoffController;
     CreateWindowFn m_createWindowFn;
+    QuitFn m_quitFn;
     std::optional<bool> m_trayAvailableOverrideForTest;
     TrayDesktopEnv m_env;
     TrayPlatformPolicy m_policy;
     QSystemTrayIcon *m_tray = nullptr;
     QMenu *m_menu = nullptr;
     bool m_quitting = false;
+    bool m_quitScheduled = false;
     bool m_rebuildingMenu = false;
 };
