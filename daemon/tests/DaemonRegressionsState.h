@@ -242,11 +242,14 @@ inline void testPtyFailureDedupRelayEnvAuditAndJsonUnicode() {
     cfg.host_keypair = kp;
     cfg.admission_key = proto::SecureBytes(proto::kAdmitKeyBytes);
     randombytes_buf(cfg.admission_key.data(), cfg.admission_key.size());
-    RelayBridge rb(std::move(cfg), nullptr, [&]() {
-        auto st = std::make_shared<MockWsState>();
-        sockets.push_back(st);
-        return std::make_unique<MockWsConnection>(st);
-    });
+    RelayBridge rb(
+        std::move(cfg), nullptr,
+        [&]() {
+            auto st = std::make_shared<MockWsState>();
+            sockets.push_back(st);
+            return std::make_unique<MockWsConnection>(st);
+        },
+        []() -> int64_t { return 1000; });
     DAEMON_CHECK(rb.updateConfig("wss://config.example.com/v1/relay", 30).ok());
     RelayEnvConfig env_override{"wss://envfile.example.com/v1/relay",
                                 proto::SecureBytes(proto::kAdmitKeyBytes)};

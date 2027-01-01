@@ -121,6 +121,9 @@ pkg_ver = doc.get("PackageVersion")
 if not isinstance(pkg_id, str) or not pkg_id: raise SystemExit("Invalid PackageIdentifier")
 if not isinstance(pkg_ver, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", pkg_ver): raise SystemExit("Invalid PackageVersion")
 if doc.get("ManifestType") != "installer": raise SystemExit("Expected ManifestType: installer")
+mv = doc.get("ManifestVersion")
+if not isinstance(mv, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", mv) or tuple(int(x) for x in mv.split(".")) < (1, 12, 0):
+    raise SystemExit(f"Unsupported ManifestVersion {mv!r} (must be >= 1.12.0)")
 insts = doc.get("Installers")
 sha = insts[0].get("InstallerSha256") if isinstance(insts, list) and len(insts) == 1 and isinstance(insts[0], dict) else None
 if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", sha): raise SystemExit("Invalid InstallerSha256")
