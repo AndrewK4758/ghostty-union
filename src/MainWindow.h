@@ -13,6 +13,7 @@
 #include "Theme.h"
 #include "UpdateChecker.h"
 
+class CommandPaletteOverlay;
 class ConfigBannerWidget;
 class ConfigHelpWidget;
 class QCloseEvent;
@@ -105,7 +106,14 @@ public:
     void toggleTelemetryBar();
 
     void setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool persist = true);
+    void setCustomTerminalTheme(const QString &name,
+                                const GhosttyUnionTheme::TerminalPalette &palette,
+                                bool persist = true);
     [[nodiscard]] GhosttyUnionTheme::TerminalThemeId terminalTheme() const { return m_themeId; }
+    [[nodiscard]] QString customThemeName() const { return m_customThemeName; }
+    void openCommandPalette();
+    void dismissCommandPalette(bool restoreFocus = true);
+    [[nodiscard]] bool isCommandPaletteVisible() const;
     void refreshDefaultProfileUi();
     void addNewTab(const QString &cwd = {},
                    const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile = std::nullopt);
@@ -207,6 +215,7 @@ private:
     UpdatePromptModalOverlay *m_updateModal = nullptr;
     WorkspaceSetupDialog *m_workspaceSetupModal = nullptr;
     SavedCommandsDialog *m_savedCommandsModal = nullptr;
+    CommandPaletteOverlay *m_commandPalette = nullptr;
     GhosttyUnionHandoff::MobilePairDialog *m_mobilePairModal = nullptr;
     GhosttyUnionHandoff::LeasedCloseModal *m_leasedCloseModal = nullptr;
     QPointer<GhosttyUnionHandoff::MobileHandoffController> m_handoffController;
@@ -216,6 +225,8 @@ private:
     QPointer<TerminalTabPane> m_pendingClosePane;
     QPointer<TerminalTabPane> m_pendingRenamePane;
     GhosttyUnionTheme::TerminalThemeId m_themeId = GhosttyUnionTheme::TerminalThemeId::SolarForge;
+    QString m_customThemeName;
+    std::optional<GhosttyUnionTheme::TerminalPalette> m_customPalette;
     std::shared_ptr<const GhosttyUnionConfig::AppConfig> m_config;
     GhosttyUnionConfig::CliConfigOverrides m_cliOverrides;
     QList<GhosttyUnionConfig::ConfigDiagnostic> m_diagnostics;

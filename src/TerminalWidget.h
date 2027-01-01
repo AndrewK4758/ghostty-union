@@ -41,6 +41,7 @@ class QSocketNotifier;
 class QVariantAnimation;
 class HandoffBannerWidget;
 class PaneCommandOverlay;
+class TerminalSearchBar;
 
 namespace GhosttyUnionHandoff {
 class MobileHandoffController;
@@ -122,14 +123,33 @@ public:
     [[nodiscard]] bool isSplitRearrangeable() const { return m_splitRearrangeable; }
     [[nodiscard]] QRectF splitGripRect() const;
     void setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id);
+    void setCustomTerminalTheme(const QString &name, const GhosttyUnionTheme::TerminalPalette &palette);
     [[nodiscard]] GhosttyUnionTheme::TerminalThemeId terminalTheme() const { return m_themeId; }
+    [[nodiscard]] QString customThemeName() const { return m_customThemeName; }
     [[nodiscard]] const GhosttyUnionTheme::TerminalPalette &terminalPalette() const {
-        return GhosttyUnionTheme::terminalPaletteFor(m_themeId);
+        return m_customPalette.has_value() ? *m_customPalette
+                                           : GhosttyUnionTheme::terminalPaletteFor(m_themeId);
     }
     [[nodiscard]] GhosttyUnionTheme::TerminalPalette effectivePalette() const {
-        return m_config ? GhosttyUnionConfig::resolvePalette(m_themeId, m_config->theme.colors)
-                        : terminalPalette();
+        if (!m_config) {
+            return terminalPalette();
+        }
+        GhosttyUnionConfig::ThemeConfig tc = m_config->theme;
+        tc.name = m_themeId;
+        tc.customThemeName = m_customThemeName;
+        tc.customPalette = m_customPalette;
+        return GhosttyUnionConfig::resolvePalette(tc);
     }
+    void openSearchBar();
+    void closeSearchBar();
+    [[nodiscard]] bool isSearchBarVisible() const;
+    void setSearchQuery(const QString &query, bool caseSensitive = false, bool regex = false);
+    bool findNextMatch(bool older = true);
+    [[nodiscard]] int searchMatchCount() const;
+    [[nodiscard]] int searchSelectedIndex() const;
+    void setBroadcastActive(bool active);
+    [[nodiscard]] bool isBroadcastActive() const { return m_broadcastActive; }
+    void sendBroadcastBytes(const QByteArray &bytes);
     [[nodiscard]] GhosttyRenderStateColors renderColorsForTesting() const { return m_colors; }
     [[nodiscard]] GhosttyRenderStateCursor renderCursorForTesting() const { return m_cursor; }
     [[nodiscard]] qreal effectiveFontPointSizeForTesting() const { return m_basePointSize; }
@@ -179,6 +199,9 @@ Q_SIGNALS:
     void moveToNewTabRequested();
     void renameTabRequested();
     void terminalThemeRequested(GhosttyUnionTheme::TerminalThemeId id);
+    void customTerminalThemeRequested(const QString &name, const GhosttyUnionTheme::TerminalPalette &palette);
+    void broadcastInputToggleRequested();
+    void userInputProduced(const QByteArray &bytes);
     void checkForUpdatesRequested();
     void openConfigRequested();
     void manageSavedCommandsRequested();
@@ -306,6 +329,11 @@ private:
                           const GhosttyRenderStateColors &colors,
                           int selStart, int selEnd, qreal dpr);
     void clearSelection() const;
+    void ensureSearchHandle();
+    void positionSearchBar();
+    void refreshSearchResults(bool autoSelectFirst);
+    void refreshSearchHighlightRects();
+    void scrollToCustomSearchMatch(int idx);
     void sendKeyToPty(const QKeyEvent *event, GhosttyKeyAction action);
     bool sendMouseToPty(const QMouseEvent *event, GhosttyMouseAction action, Qt::MouseButton qtBtn) const;
     void handleSelectionMousePress(const QMouseEvent *event);
@@ -491,6 +519,28 @@ private:
     QVariantAnimation *m_splitGripAnim = nullptr;
     qreal m_splitGripProgress = 0.0;
     GhosttyUnionTheme::TerminalThemeId m_themeId = GhosttyUnionTheme::TerminalThemeId::SolarForge;
+    QString m_customThemeName;
+    std::optional<GhosttyUnionTheme::TerminalPalette> m_customPalette;
+    bool m_broadcastActive = false;
+    GhosttySearch m_search = nullptr;
+    TerminalSearchBar *m_searchBar = nullptr;
+    QString m_searchQuery;
+    bool m_searchCaseSensitive = false;
+    bool m_searchRegex = false;
+    bool m_searchInvalidRegex = false;
+    int m_searchTotalMatches = 0;
+    int m_searchSelectedIndex = -1;
+    struct CustomSearchMatch {
+        int screenRow = 0;
+        int startCol = 0;
+        int endCol = 0; // exclusive
+    };
+    std::vector<CustomSearchMatch> m_customSearchMatches;
+    struct ViewportHighlightRect {
+        QRectF rect;
+        bool selected = false;
+    };
+    std::vector<ViewportHighlightRect> m_searchHighlights;
     LinkOpenHandler m_linkOpenHandler;
     std::function<void(const QByteArray &)> m_ptyOutputSpy;
     QPointer<GhosttyUnionWorkspace::WorkspaceRegistry> m_workspaceRegistry;

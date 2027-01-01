@@ -47,7 +47,7 @@ QString sectionSummaryFor(const QString &header) {
     static constexpr std::pair<const char *, const char *> kSummaries[] = {
         {"[config]",    "Live reload behavior (opt-in 200ms debounced watcher)."},
         {"[font]",      "Terminal font family, size, zoom bounds, and cell height tuning."},
-        {"[theme]",     "Built-in terminal palette selection (solar-forge or ollie)."},
+        {"[theme]",     "Terminal palette selection (solar-forge, ollie, or Ghostty theme file name)."},
         {"[colors]",    "Per-slot #RRGGBB color overrides layered over the active theme."},
         {"[terminal]",  "Scrollback, cursor, bell, clipboard policy, Kitty graphics, opacity, and padding."},
         {"[links]",     "External editor argv template for clickable links and Open Config."},
@@ -168,7 +168,10 @@ QString buildQuickGuideHtml(const QString &configPath,
                 "preset = \"auto\"                # auto | default | gnome | kde | windows | macos\n"
                 "new_tab = [\"default\", \"Ctrl+Alt+T\"]\n"
                 "select_tab_1 = []              # unbind to forward Alt+1 to shell/TUI\n"
-                "word_erase = \"unbind\"\n\n"
+                "word_erase = \"unbind\"\n"
+                "find = \"Ctrl+Shift+F\"\n"
+                "command_palette = \"Ctrl+Shift+P\"\n"
+                "toggle_broadcast_input = \"Ctrl+Shift+I\"\n\n"
                 "[keybinds.gnome]               # also: .linux, .kde, .windows, .macos\n"
                 "navigate_split_left = \"Alt+Left\"</pre>"
                 "<p class='muted'><b>Active preset (<code>%1</code>):</b> %2</p>"

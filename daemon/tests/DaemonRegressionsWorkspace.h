@@ -305,11 +305,14 @@ inline void testPeerReadyCapReentrancyAndXxTrailingOrder() {
     RelayBridgeConfig cfg{host_kp, "wss://relay.example.com/v1/relay",
                           proto::SecureBytes(proto::kAdmitKeyBytes), kDefaultIdleTimeoutMinutes, false};
     randombytes_buf(cfg.admission_key.data(), cfg.admission_key.size());
-    RelayBridge bridge(std::move(cfg), nullptr, [&]() {
-        auto st = std::make_shared<MockWsState>();
-        sockets.push_back(st);
-        return std::make_unique<MockWsConnection>(st);
-    });
+    RelayBridge bridge(
+        std::move(cfg), nullptr,
+        [&]() {
+            auto st = std::make_shared<MockWsState>();
+            sockets.push_back(st);
+            return std::make_unique<MockWsConnection>(st);
+        },
+        []() -> int64_t { return 1000; });
 
     // 1. Pairing at kMaxConcurrentPairedRooms cap (can_promote == false) must NOT fire peer_ready_cb_.
     PairedDevicesSnapshot full_snap;

@@ -117,14 +117,14 @@ private Q_SLOTS:
         QVERIFY(html.contains(QLatin1String("width:100%;")) && !html.contains(QLatin1String("width:100%%;")));
         QVERIFY(html.contains(QLatin1String("Precedence")) && html.contains(QLatin1String("default"))
                 && html.contains(QLatin1String("unbind")) && html.contains(QLatin1String("Alt+Left")));
-        QCOMPARE(buildKeymapRows(cfg->keybinds).size(), 47);
+        QCOMPARE(buildKeymapRows(cfg->keybinds).size(), 50);
         const auto secs = buildTomlReferenceSections();
         QVERIFY(secs.size() == 12 && secs.first().sectionHeader == QLatin1String("[config]") && secs.last().sectionHeader == QLatin1String("[keybinds]"));
         QVERIFY(buildPaneFocusSnippet(cfg->keybinds).contains(QLatin1String("navigate_split_left")));
 
         ConfigHelpWidget w;
         w.updateContent(xssPath, cfg, TerminalThemeId::SolarForge);
-        QVERIFY(w.totalKeymapRowCount() == 47 && w.visibleKeymapRowCount() == 47 && w.tomlSectionCount() == 12);
+        QVERIFY(w.totalKeymapRowCount() == 50 && w.visibleKeymapRowCount() == 50 && w.tomlSectionCount() == 12);
         QVERIFY(w.displayedPresetBadge() == QLatin1String("gnome") && w.displayedConfigPath() == QDir::toNativeSeparators(xssPath));
         QVERIFY(w.minimumSizeHint().width() <= 240 && byName<QWidget>(&w, "helpTomlContainer") != nullptr);
         QVERIFY(w.styleSheet().contains(QLatin1String("QWidget#helpTomlContainer")));
@@ -141,7 +141,7 @@ private Q_SLOTS:
         QVERIFY(QApplication::clipboard()->text().contains(QLatin1String("split_right"))
                 && !QApplication::clipboard()->text().contains(QLatin1String("new_window")));
         w.setSearchFilterText(QStringLiteral("zzz_no_such_action"));
-        QVERIFY(w.visibleKeymapRowCount() == 0 && w.totalKeymapRowCount() == 47);
+        QVERIFY(w.visibleKeymapRowCount() == 0 && w.totalKeymapRowCount() == 50);
         QApplication::clipboard()->setText(QStringLiteral("__SENTINEL__"), QClipboard::Clipboard);
         copyActBtn->setText(QStringLiteral("Copy Selected Action TOML"));
         copyActBtn->click();
@@ -149,7 +149,7 @@ private Q_SLOTS:
         w.setSearchFilterText(QStringLiteral("navigate_split"));
         QCOMPARE(w.visibleKeymapRowCount(), 4);
         w.setSearchFilterText(QString());
-        QCOMPARE(w.visibleKeymapRowCount(), 47);
+        QCOMPARE(w.visibleKeymapRowCount(), 50);
 
         QSettings s;
         s.clear();
