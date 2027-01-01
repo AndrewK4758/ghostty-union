@@ -1,10 +1,12 @@
 #include "TerminalWidget.h"
 #include "CommandFilter.h"
 #include "ContextMenuBuilder.h"
+#include "GhosttyThemeLoader.h"
 #include "HandoffBannerWidget.h"
 #include "MobileHandoffController.h"
 #include "PaneCommandOverlay.h"
 #include "TerminalBackend.h"
+#include "TerminalSearchBar.h"
 #include "TerminalVtConfig.h"
 #if GHOSTTY_UNION_HAS_HANDOFF
 #include "DaemonBackedSession.h"
@@ -49,6 +51,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSocketNotifier>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -1684,10 +1687,12 @@ void TerminalWidget::applyConfig(const std::shared_ptr<const GhosttyUnionConfig:
 }
 
 void TerminalWidget::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id) {
-    if (m_themeId == id) {
+    if (m_themeId == id && !m_customPalette.has_value() && m_customThemeName.isEmpty()) {
         return;
     }
     m_themeId = id;
+    m_customThemeName.clear();
+    m_customPalette.reset();
     if (m_terminal) {
         applyTerminalPalette();
         for (CachedRow &row : m_rowCache) {
@@ -1698,7 +1703,358 @@ void TerminalWidget::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id) {
     }
 }
 
+void TerminalWidget::setCustomTerminalTheme(const QString &name,
+                                            const GhosttyUnionTheme::TerminalPalette &palette) {
+    m_customThemeName = name;
+    m_customPalette = palette;
+    if (m_terminal) {
+        applyTerminalPalette();
+        for (CachedRow &row : m_rowCache) {
+            row.valid = false;
+        }
+        updateRenderState(true);
+        update();
+    }
+}
+
+void TerminalWidget::ensureSearchHandle() {
+    if (!m_search && m_terminal) {
+        ghostty_search_new(nullptr, &m_search, m_terminal);
+    }
+}
+
+void TerminalWidget::positionSearchBar() {
+    if (!m_searchBar) {
+        return;
+    }
+    m_searchBar->adjustSize();
+    const int x = std::max(8, width() - m_searchBar->width() - activeRightPad() - 6);
+    const int y = std::max(8, m_padY + 4);
+    m_searchBar->move(x, y);
+}
+
+void TerminalWidget::openSearchBar() {
+    if (!m_searchBar) {
+        m_searchBar = new TerminalSearchBar(this);
+        connect(m_searchBar, &TerminalSearchBar::queryChanged,
+                this, [this](const QString &q, bool cs, bool rx) {
+                    setSearchQuery(q, cs, rx);
+                });
+        connect(m_searchBar, &TerminalSearchBar::findOlderRequested,
+                this, [this]() { findNextMatch(true); });
+        connect(m_searchBar, &TerminalSearchBar::findNewerRequested,
+                this, [this]() { findNextMatch(false); });
+        connect(m_searchBar, &TerminalSearchBar::closed,
+                this, &TerminalWidget::closeSearchBar);
+    }
+    positionSearchBar();
+    m_searchBar->raise();
+    m_searchBar->show();
+    m_searchBar->focusInputAndSelectAll();
+    if (!m_searchQuery.isEmpty()) {
+        refreshSearchResults(false);
+    }
+}
+
+void TerminalWidget::closeSearchBar() {
+    if (m_searchBar) {
+        m_searchBar->hide();
+    }
+    m_searchQuery.clear();
+    m_searchInvalidRegex = false;
+    m_searchTotalMatches = 0;
+    m_searchSelectedIndex = -1;
+    m_customSearchMatches.clear();
+    m_searchHighlights.clear();
+    if (m_search) {
+        const GhosttyString empty{nullptr, 0};
+        ghostty_search_set(m_search, GHOSTTY_SEARCH_OPT_NEEDLE, &empty);
+    }
+    setFocus(Qt::OtherFocusReason);
+    update();
+}
+
+bool TerminalWidget::isSearchBarVisible() const {
+    return m_searchBar && m_searchBar->isVisible();
+}
+
+void TerminalWidget::setSearchQuery(const QString &query, bool caseSensitive, bool regex) {
+    m_searchQuery = query;
+    m_searchCaseSensitive = caseSensitive;
+    m_searchRegex = regex;
+    if (m_searchBar) {
+        m_searchBar->setQueryText(query, false);
+        m_searchBar->setOptions(caseSensitive, regex, false);
+    }
+    refreshSearchResults(true);
+}
+
+void TerminalWidget::scrollToCustomSearchMatch(int idx) {
+    if (!m_terminal || idx < 0 || idx >= static_cast<int>(m_customSearchMatches.size())) {
+        return;
+    }
+    const int targetRow = m_customSearchMatches.at(static_cast<size_t>(idx)).screenRow;
+    const uint64_t vpTop = m_scrollbar.offset;
+    const uint64_t vpBot = vpTop + std::max<uint16_t>(1, m_rows);
+    if (static_cast<uint64_t>(targetRow) < vpTop || static_cast<uint64_t>(targetRow) >= vpBot) {
+        const size_t centered = static_cast<size_t>(std::max(0, targetRow - static_cast<int>(m_rows) / 2));
+        const GhosttyTerminalScrollViewport sb{
+            .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW,
+            .value = {.row = centered},
+        };
+        ghostty_terminal_scroll_viewport(m_terminal, sb);
+        updateRenderState(false);
+    }
+}
+
+void TerminalWidget::refreshSearchResults(bool autoSelectFirst) {
+    m_searchInvalidRegex = false;
+    m_searchTotalMatches = 0;
+    m_searchSelectedIndex = -1;
+    m_customSearchMatches.clear();
+    m_searchHighlights.clear();
+
+    if (!m_terminal || m_searchQuery.isEmpty()) {
+        if (m_search) {
+            const GhosttyString empty{nullptr, 0};
+            ghostty_search_set(m_search, GHOSTTY_SEARCH_OPT_NEEDLE, &empty);
+        }
+        if (m_searchBar) {
+            m_searchBar->setMatchStatus(-1, 0, false);
+        }
+        update();
+        return;
+    }
+
+    if (!m_searchCaseSensitive && !m_searchRegex) {
+        ensureSearchHandle();
+        if (m_search) {
+            const QByteArray utf8 = m_searchQuery.toUtf8();
+            const GhosttyString needle{
+                reinterpret_cast<const uint8_t *>(utf8.constData()),
+                static_cast<size_t>(utf8.size()),
+            };
+            ghostty_search_set(m_search, GHOSTTY_SEARCH_OPT_NEEDLE, &needle);
+            ghostty_search_run(m_search);
+            size_t total = 0;
+            ghostty_search_get(m_search, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &total);
+            m_searchTotalMatches = static_cast<int>(std::min<size_t>(total, static_cast<size_t>(std::numeric_limits<int>::max())));
+            if (m_searchTotalMatches > 0) {
+                if (autoSelectFirst) {
+                    ghostty_search_select_next(m_search);
+                    updateRenderState(false);
+                }
+                size_t selIdx = 0;
+                if (ghostty_search_get(m_search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &selIdx) == GHOSTTY_SUCCESS) {
+                    m_searchSelectedIndex = static_cast<int>(selIdx);
+                }
+            }
+        }
+    } else {
+        QRegularExpression re;
+        if (m_searchRegex) {
+            QRegularExpression::PatternOptions opts = QRegularExpression::NoPatternOption;
+            if (!m_searchCaseSensitive) {
+                opts |= QRegularExpression::CaseInsensitiveOption;
+            }
+            re = QRegularExpression(m_searchQuery, opts);
+            if (!re.isValid()) {
+                m_searchInvalidRegex = true;
+                if (m_searchBar) {
+                    m_searchBar->setMatchStatus(-1, 0, true);
+                }
+                update();
+                return;
+            }
+        }
+        const QStringList lines = plainTextSnapshot().split(QLatin1Char('\n'));
+        constexpr size_t kMaxMatches = 10000;
+        for (int r = lines.size() - 1; r >= 0 && m_customSearchMatches.size() < kMaxMatches; --r) {
+            const QString &line = lines.at(r);
+            std::vector<CustomSearchMatch> rowHits;
+            if (m_searchRegex) {
+                auto it = re.globalMatch(line);
+                while (it.hasNext() && m_customSearchMatches.size() + rowHits.size() < kMaxMatches) {
+                    const auto m = it.next();
+                    if (m.capturedLength() > 0) {
+                        rowHits.push_back(CustomSearchMatch{
+                            r,
+                            static_cast<int>(m.capturedStart()),
+                            static_cast<int>(m.capturedEnd()),
+                        });
+                    }
+                }
+            } else {
+                const Qt::CaseSensitivity cs = m_searchCaseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+                qsizetype pos = 0;
+                while (pos < line.size() && m_customSearchMatches.size() + rowHits.size() < kMaxMatches) {
+                    const qsizetype hit = line.indexOf(m_searchQuery, pos, cs);
+                    if (hit < 0) break;
+                    rowHits.push_back(CustomSearchMatch{
+                        r,
+                        static_cast<int>(hit),
+                        static_cast<int>(hit + m_searchQuery.size()),
+                    });
+                    pos = hit + std::max<qsizetype>(1, m_searchQuery.size());
+                }
+            }
+            for (auto rit = rowHits.rbegin(); rit != rowHits.rend(); ++rit) {
+                m_customSearchMatches.push_back(*rit);
+            }
+        }
+        m_searchTotalMatches = static_cast<int>(m_customSearchMatches.size());
+        if (m_searchTotalMatches > 0) {
+            m_searchSelectedIndex = 0;
+            if (autoSelectFirst) {
+                scrollToCustomSearchMatch(0);
+            }
+        }
+    }
+
+    refreshSearchHighlightRects();
+    if (m_searchBar) {
+        m_searchBar->setMatchStatus(m_searchSelectedIndex, m_searchTotalMatches, false);
+    }
+    update();
+}
+
+void TerminalWidget::refreshSearchHighlightRects() {
+    m_searchHighlights.clear();
+    if (!m_terminal || m_cellWidth <= 0 || m_cellHeight <= 0 || m_searchQuery.isEmpty() || m_searchInvalidRegex) {
+        return;
+    }
+
+    auto pushSelectionRects = [&](const GhosttySelection &sel, bool selected) {
+        GhosttyPointCoordinate startPt{};
+        GhosttyPointCoordinate endPt{};
+        if (ghostty_terminal_point_from_grid_ref(m_terminal, &sel.start, GHOSTTY_POINT_TAG_VIEWPORT, &startPt) != GHOSTTY_SUCCESS ||
+            ghostty_terminal_point_from_grid_ref(m_terminal, &sel.end, GHOSTTY_POINT_TAG_VIEWPORT, &endPt) != GHOSTTY_SUCCESS) {
+            return;
+        }
+        if (startPt.y > endPt.y || (startPt.y == endPt.y && startPt.x > endPt.x)) {
+            std::swap(startPt, endPt);
+        }
+        for (uint32_t ry = startPt.y; ry <= endPt.y && ry < m_rows; ++ry) {
+            const int c0 = (ry == startPt.y) ? static_cast<int>(startPt.x) : 0;
+            const int c1 = (ry == endPt.y) ? static_cast<int>(endPt.x) : (static_cast<int>(m_cols) - 1);
+            if (c1 < c0) continue;
+            const QRectF r(m_padX + c0 * m_cellWidth, m_padY + static_cast<int>(ry) * m_cellHeight,
+                           (c1 - c0 + 1) * m_cellWidth, m_cellHeight);
+            m_searchHighlights.push_back(ViewportHighlightRect{r, selected});
+        }
+    };
+
+    if (!m_searchCaseSensitive && !m_searchRegex) {
+        if (!m_search) return;
+        GhosttySelectionBuffer buf{nullptr, 0, 0};
+        if (ghostty_search_get(m_search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &buf) == GHOSTTY_OUT_OF_SPACE && buf.len > 0) {
+            std::vector<GhosttySelection> sels(buf.len);
+            buf.ptr = sels.data();
+            buf.cap = sels.size();
+            buf.len = 0;
+            if (ghostty_search_get(m_search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &buf) == GHOSTTY_SUCCESS) {
+                for (size_t i = 0; i < buf.len; ++i) {
+                    pushSelectionRects(sels[i], false);
+                }
+            }
+        }
+        GhosttySelection sel{};
+        if (ghostty_search_get(m_search, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &sel) == GHOSTTY_SUCCESS) {
+            pushSelectionRects(sel, true);
+        }
+    } else {
+        const int vpTop = static_cast<int>(m_scrollbar.offset);
+        const int vpBot = vpTop + static_cast<int>(m_rows);
+        for (int i = 0; i < static_cast<int>(m_customSearchMatches.size()); ++i) {
+            const auto &m = m_customSearchMatches.at(static_cast<size_t>(i));
+            if (m.screenRow < vpTop || m.screenRow >= vpBot) continue;
+            const int vy = m.screenRow - vpTop;
+            const int c0 = std::clamp(m.startCol, 0, std::max(0, static_cast<int>(m_cols) - 1));
+            const int c1 = std::clamp(m.endCol - 1, c0, std::max(0, static_cast<int>(m_cols) - 1));
+            const QRectF r(m_padX + c0 * m_cellWidth, m_padY + vy * m_cellHeight,
+                           (c1 - c0 + 1) * m_cellWidth, m_cellHeight);
+            m_searchHighlights.push_back(ViewportHighlightRect{r, i == m_searchSelectedIndex});
+        }
+    }
+}
+
+bool TerminalWidget::findNextMatch(bool older) {
+    if (!m_terminal || m_searchQuery.isEmpty() || m_searchInvalidRegex) {
+        return false;
+    }
+    if (!m_searchCaseSensitive && !m_searchRegex) {
+        ensureSearchHandle();
+        if (!m_search) return false;
+        const GhosttyResult res = older ? ghostty_search_select_next(m_search)
+                                        : ghostty_search_select_prev(m_search);
+        if (res != GHOSTTY_SUCCESS) {
+            m_searchTotalMatches = 0;
+            m_searchSelectedIndex = -1;
+            m_searchHighlights.clear();
+            if (m_searchBar) m_searchBar->setMatchStatus(-1, 0, false);
+            update();
+            return false;
+        }
+        size_t total = 0;
+        size_t selIdx = 0;
+        ghostty_search_get(m_search, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &total);
+        ghostty_search_get(m_search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &selIdx);
+        m_searchTotalMatches = static_cast<int>(total);
+        m_searchSelectedIndex = static_cast<int>(selIdx);
+        updateRenderState(false);
+        refreshSearchHighlightRects();
+        if (m_searchBar) m_searchBar->setMatchStatus(m_searchSelectedIndex, m_searchTotalMatches, false);
+        update();
+        return true;
+    }
+
+    if (m_customSearchMatches.empty()) {
+        return false;
+    }
+    const int n = static_cast<int>(m_customSearchMatches.size());
+    if (m_searchSelectedIndex < 0) {
+        m_searchSelectedIndex = older ? 0 : (n - 1);
+    } else if (older) {
+        m_searchSelectedIndex = (m_searchSelectedIndex + 1) % n;
+    } else {
+        m_searchSelectedIndex = (m_searchSelectedIndex - 1 + n) % n;
+    }
+    scrollToCustomSearchMatch(m_searchSelectedIndex);
+    refreshSearchHighlightRects();
+    if (m_searchBar) m_searchBar->setMatchStatus(m_searchSelectedIndex, m_searchTotalMatches, false);
+    update();
+    return true;
+}
+
+int TerminalWidget::searchMatchCount() const {
+    return m_searchTotalMatches;
+}
+
+int TerminalWidget::searchSelectedIndex() const {
+    return m_searchSelectedIndex;
+}
+
+void TerminalWidget::setBroadcastActive(bool active) {
+    if (m_broadcastActive == active) {
+        return;
+    }
+    m_broadcastActive = active;
+    update();
+}
+
+void TerminalWidget::sendBroadcastBytes(const QByteArray &bytes) {
+    if (isMobileLeased() || bytes.isEmpty()) {
+        return;
+    }
+    ensureShellSpawned();
+    flushPtyBytes(reinterpret_cast<const uint8_t *>(bytes.constData()), static_cast<size_t>(bytes.size()));
+}
+
 void TerminalWidget::destroyGhostty() {
+    if (m_search) {
+        ghostty_search_free(m_search);
+        m_search = nullptr;
+    }
     if (m_gesture) {
         ghostty_selection_gesture_free(m_gesture, m_terminal);
         m_gesture = nullptr;
@@ -2559,6 +2915,7 @@ void TerminalWidget::resizeEvent(QResizeEvent *event) {
     if (m_handoffBanner) {
         m_handoffBanner->syncGeometry();
     }
+    positionSearchBar();
     if (hasActivePty()) {
         // Coalesce transient reparent/layout geometries so zsh ZLE doesn't receive a SIGWINCH storm.
         m_resizeCoalesceTimer.start();
@@ -2731,6 +3088,9 @@ void TerminalWidget::updateRenderState(bool forceAllDirty) {
         if (m_commandOverlay->suggestionToast() && m_commandOverlay->suggestionToast()->isVisible()) {
             m_commandOverlay->syncGeometry();
         }
+    }
+    if (isSearchBarVisible() && !m_searchQuery.isEmpty() && !m_searchInvalidRegex) {
+        refreshSearchHighlightRects();
     }
 
     m_colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
@@ -3177,6 +3537,22 @@ void TerminalWidget::paintEvent(QPaintEvent * /*event*/) {
         p.restore();
     }
 
+    // Scrollback search match highlight overlays (drawn beneath cursor)
+    if (!m_searchHighlights.empty()) {
+        p.save();
+        for (const auto &hl : m_searchHighlights) {
+            if (hl.selected) {
+                p.setPen(QPen(QColor(GhosttyUnionTheme::kGoldHex), 1.0));
+                p.setBrush(QColor(255, 211, 0, 165));
+            } else {
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor(255, 193, 7, 88));
+            }
+            p.drawRect(hl.rect);
+        }
+        p.restore();
+    }
+
     // Draw cursor over rendered rows (blink applies only when focused)
     const bool showCursor = m_cursor.visible && m_cursor.viewport_has_value &&
                             (!hasFocus() || !m_cursor.blinking || m_blinkVisible);
@@ -3375,6 +3751,30 @@ void TerminalWidget::paintEvent(QPaintEvent * /*event*/) {
         }
         p.restore();
     }
+
+    // Unmistakable border + badge when Broadcast Input is active across split panes.
+    if (m_broadcastActive) {
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QColor alertCol(GhosttyUnionTheme::kRedOrangeHex);
+        p.setPen(QPen(alertCol, 2.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(rect().adjusted(1, 1, -1, -1));
+
+        QFont badgeFont = p.font();
+        badgeFont.setPixelSize(10);
+        badgeFont.setBold(true);
+        p.setFont(badgeFont);
+        const QString badgeText = QStringLiteral("BROADCAST");
+        const int bw = QFontMetrics(badgeFont).horizontalAdvance(badgeText) + 14;
+        const QRectF br(8.0, 6.0, static_cast<qreal>(bw), 18.0);
+        p.setPen(QPen(alertCol, 1.0));
+        p.setBrush(QColor(40, 16, 12, 232));
+        p.drawRoundedRect(br, 4.0, 4.0);
+        p.setPen(QColor(GhosttyUnionTheme::kGoldHex));
+        p.drawText(br, Qt::AlignCenter, badgeText);
+        p.restore();
+    }
 }
 
 bool TerminalWidget::executeTerminalAction(GhosttyUnionKeybinds::ActionId action) {
@@ -3438,8 +3838,12 @@ bool TerminalWidget::executeTerminalAction(GhosttyUnionKeybinds::ActionId action
         ensureShellSpawned();
         constexpr uint8_t wordErase = 0x17;
         flushPtyBytes(&wordErase, 1);
+        Q_EMIT userInputProduced(QByteArray(1, static_cast<char>(wordErase)));
         return true;
     }
+    case A::Find:
+        openSearchBar();
+        return true;
     default:
         return false;
     }
@@ -3537,6 +3941,7 @@ void TerminalWidget::sendKeyToPty(const QKeyEvent *event, GhosttyKeyAction actio
     const GhosttyResult res = ghostty_key_encoder_encode(m_keyEncoder, m_keyEvent, outBuf, sizeof(outBuf), &written);
     if (res == GHOSTTY_SUCCESS && written > 0) {
         flushPtyBytes(outBuf, written);
+        Q_EMIT userInputProduced(QByteArray(reinterpret_cast<const char *>(outBuf), static_cast<qsizetype>(written)));
     }
 }
 
@@ -4183,6 +4588,15 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
         connect(eqAct, &QAction::triggered, this, &TerminalWidget::equalizeSplitsRequested);
         QAction *detachAct = rearrangeMenu->addAction(QStringLiteral("Move Split to New Tab"));
         connect(detachAct, &QAction::triggered, this, &TerminalWidget::moveToNewTabRequested);
+
+        rearrangeMenu->addSeparator();
+        QAction *bcastAct = rearrangeMenu->addAction(
+            kbLabel(QStringLiteral("Broadcast Input to All Panes"),
+                    GhosttyUnionKeybinds::ActionId::ToggleBroadcastInput));
+        bcastAct->setObjectName(QStringLiteral("broadcastInputAction"));
+        bcastAct->setCheckable(true);
+        bcastAct->setChecked(m_broadcastActive);
+        connect(bcastAct, &QAction::triggered, this, &TerminalWidget::broadcastInputToggleRequested);
     }
 
     if (hasShellProfiles || m_splitRearrangeable) {
@@ -4209,7 +4623,7 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
     for (const auto *pal : GhosttyUnionTheme::kAllTerminalPalettes) {
         QAction *themeAct = themeMenu->addAction(QString::fromLatin1(pal->displayName));
         themeAct->setCheckable(true);
-        themeAct->setChecked(pal->id == m_themeId);
+        themeAct->setChecked(m_customThemeName.isEmpty() && pal->id == m_themeId);
         themeGroup->addAction(themeAct);
         const auto targetId = pal->id;
         connect(themeAct, &QAction::triggered, this, [this, targetId]() {
@@ -4217,8 +4631,28 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
             Q_EMIT terminalThemeRequested(targetId);
         });
     }
+    const QList<GhosttyUnionTheme::CustomThemeEntry> customThemes =
+        GhosttyUnionTheme::discoverCustomThemes();
+    if (!customThemes.isEmpty()) {
+        themeMenu->addSeparator();
+        for (const auto &entry : customThemes) {
+            QAction *themeAct = themeMenu->addAction(entry.name);
+            themeAct->setCheckable(true);
+            themeAct->setChecked(!m_customThemeName.isEmpty() &&
+                               m_customThemeName.compare(entry.name, Qt::CaseInsensitive) == 0);
+            themeGroup->addAction(themeAct);
+            connect(themeAct, &QAction::triggered, this, [this, entry]() {
+                setCustomTerminalTheme(entry.name, entry.palette);
+                Q_EMIT customTerminalThemeRequested(entry.name, entry.palette);
+            });
+        }
+    }
 
     terminalMenu->addSeparator();
+
+    QAction *findAct = terminalMenu->addAction(
+        kbLabel(QStringLiteral("Find in Scrollback\u2026"), GhosttyUnionKeybinds::ActionId::Find));
+    connect(findAct, &QAction::triggered, this, &TerminalWidget::openSearchBar);
 
     QAction *softResetAct = terminalMenu->addAction(
         GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::ResetName, cyanCol),
@@ -5236,6 +5670,12 @@ bool TerminalWidget::insertSavedCommand(const QString &command, QString *rejectR
     const char *mimeStr = "text/plain";
     const GhosttyString mime{reinterpret_cast<const uint8_t *>(mimeStr), std::strlen(mimeStr)};
 
+    m_inPasteText = true;
+    struct PasteFlagReset {
+        bool &flag;
+        ~PasteFlagReset() { flag = false; }
+    } resetPaste{m_inPasteText};
+
     GhosttyPaste req = GHOSTTY_INIT_SIZED(GhosttyPaste);
     req.location = GHOSTTY_CLIPBOARD_LOCATION_STANDARD;
     req.source = GHOSTTY_PASTE_SOURCE_TEXT;
@@ -6013,6 +6453,10 @@ void TerminalWidget::onWritePty(GhosttyTerminal /*terminal*/, void *userdata, co
         return;
     }
     self->flushPtyBytes(data, len);
+    if (self->m_inPasteText && len > 0) {
+        Q_EMIT const_cast<TerminalWidget *>(self)->userInputProduced(
+            QByteArray(reinterpret_cast<const char *>(data), static_cast<qsizetype>(len)));
+    }
 }
 
 void TerminalWidget::onTitleChanged(GhosttyTerminal terminal, void *userdata) {

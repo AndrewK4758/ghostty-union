@@ -185,6 +185,12 @@ private Q_SLOTS:
                  qPrintable(scriptFile.errorString()));
         const QString scriptText = QString::fromUtf8(scriptFile.readAll());
         QVERIFY(scriptText.contains(QLatin1String("redundant_display_version")));
+        QVERIFY(scriptText.contains(QLatin1String("winget-manifest.version.1.28.0.schema.json")));
+        QVERIFY(scriptText.contains(QLatin1String("winget-manifest.installer.1.28.0.schema.json")));
+        QVERIFY(scriptText.contains(QLatin1String("winget-manifest.defaultLocale.1.28.0.schema.json")));
+        QVERIFY(scriptText.contains(QLatin1String("ManifestVersion: 1.28.0")));
+        QVERIFY(!scriptText.contains(QLatin1String("1.9.0.schema.json")));
+        QVERIFY(!scriptText.contains(QLatin1String("ManifestVersion: 1.9.0")));
 
         const QRegularExpression installerTemplateRe(
             QStringLiteral(R"(\$installerYaml\s*=\s*@\"\r?\n(.*?)\r?\n\"@)"),
@@ -301,6 +307,17 @@ private Q_SLOTS:
                 QVERIFY(QFile::link(validPath, linkPath));
                 const auto linkRes = runValidator(linkPath);
                 QVERIFY(linkRes.first != 0);
+
+                QString oldSchema = rendered;
+                oldSchema.replace(QLatin1String("ManifestVersion: 1.28.0"),
+                                  QLatin1String("ManifestVersion: 1.9.0"));
+                const QString oldSchemaPath =
+                    writeTemp(QStringLiteral("oldschema.installer.yaml"), oldSchema.toUtf8());
+                QVERIFY(!oldSchemaPath.isEmpty());
+                const auto oldSchemaRes = runValidator(oldSchemaPath);
+                QVERIFY(oldSchemaRes.first != 0);
+                QVERIFY2(oldSchemaRes.second.contains(QLatin1String("ManifestVersion")),
+                         qPrintable(oldSchemaRes.second));
             }
         }
 #endif

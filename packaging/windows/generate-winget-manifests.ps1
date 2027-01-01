@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Generate multi-file winget manifests (schema 1.9.0) from a finalized Windows installer.
+    Generate multi-file winget manifests (schema 1.28.0) from a finalized Windows installer.
 .DESCRIPTION
     Computes InstallerSha256 strictly from the final (post-signing) setup .exe so winget
     hash validation always matches the published GitHub Release asset and SHA256SUMS.
@@ -46,17 +46,17 @@ $productCode = "{7B4F8D2E-5C3A-4E91-9A6B-1F8E2C4D7A39}_is1"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $versionYaml = @"
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.1.9.0.schema.json
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.1.28.0.schema.json
 # Created using Ghostty Union release automation
 PackageIdentifier: $pkgId
 PackageVersion: $Version
 DefaultLocale: en-US
 ManifestType: version
-ManifestVersion: 1.9.0
+ManifestVersion: 1.28.0
 "@
 
 $installerYaml = @"
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 # Created using Ghostty Union release automation
 PackageIdentifier: $pkgId
 PackageVersion: $Version
@@ -82,11 +82,11 @@ Installers:
     InstallerSha256: $sha256
     ElevationRequirement: elevatesSelf
 ManifestType: installer
-ManifestVersion: 1.9.0
+ManifestVersion: 1.28.0
 "@
 
 $localeYaml = @"
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 # Created using Ghostty Union release automation
 PackageIdentifier: $pkgId
 PackageVersion: $Version
@@ -108,7 +108,7 @@ Tags:
   - console
 ReleaseNotesUrl: https://github.com/AndrewK4758/ghostty-union/releases/tag/v$Version
 ManifestType: defaultLocale
-ManifestVersion: 1.9.0
+ManifestVersion: 1.28.0
 "@
 
 if ($installerYaml -match "(?m)^\s*DisplayVersion:\s*$([regex]::Escape($Version))\s*$") {

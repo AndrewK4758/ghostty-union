@@ -86,6 +86,9 @@ QMap<ActionId, QStringList> buildDefaultLinuxPreset() {
     m[A::ZoomOut] = {QStringLiteral("Ctrl+-")};
     m[A::ZoomReset] = {QStringLiteral("Ctrl+0")};
     m[A::WordErase] = {QStringLiteral("Ctrl+Backspace")};
+    m[A::Find] = {QStringLiteral("Ctrl+Shift+F")};
+    m[A::CommandPalette] = {QStringLiteral("Ctrl+Shift+P")};
+    m[A::ToggleBroadcastInput] = {QStringLiteral("Ctrl+Shift+I")};
     return m;
 }
 
@@ -170,6 +173,9 @@ QMap<ActionId, QStringList> buildMacOsPreset() {
     m[A::ZoomOut] = {QStringLiteral("Cmd+-")};
     m[A::ZoomReset] = {QStringLiteral("Cmd+0")};
     m[A::WordErase] = {};
+    m[A::Find] = {QStringLiteral("Cmd+F")};
+    m[A::CommandPalette] = {QStringLiteral("Cmd+Shift+P")};
+    m[A::ToggleBroadcastInput] = {QStringLiteral("Cmd+Shift+I")};
     return m;
 }
 
@@ -273,8 +279,11 @@ const QList<ActionMetadata> &actionCatalog() {
         {A::ScrollPageDown,     "scroll_page_down",     S::Terminal, "Scroll viewport one page down"},
         {A::ZoomIn,             "zoom_in",              S::Terminal, "Increase terminal font size"},
         {A::ZoomOut,            "zoom_out",             S::Terminal, "Decrease terminal font size"},
-        {A::ZoomReset,          "zoom_reset",           S::Terminal, "Reset terminal font zoom"},
-        {A::WordErase,          "word_erase",           S::Terminal, "Erase previous word in line"},
+        {A::ZoomReset,            "zoom_reset",             S::Terminal, "Reset terminal font zoom"},
+        {A::WordErase,            "word_erase",             S::Terminal, "Erase previous word in line"},
+        {A::Find,                 "find",                   S::Terminal, "Search terminal scrollback"},
+        {A::CommandPalette,       "command_palette",        S::Window,   "Open quick command palette"},
+        {A::ToggleBroadcastInput, "toggle_broadcast_input", S::Window,   "Toggle broadcast input across split panes"},
     };
     return kCatalog;
 }
