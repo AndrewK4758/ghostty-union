@@ -64,6 +64,8 @@ add_library(ghostty-union-core STATIC
     src/AppConfigWatcher.h
     src/CommandFilter.cpp
     src/CommandFilter.h
+    src/CommandPaletteOverlay.cpp
+    src/CommandPaletteOverlay.h
     src/CommandTracker.cpp
     src/CommandTracker.h
     src/CommandTrackerGrid.cpp
@@ -76,6 +78,8 @@ add_library(ghostty-union-core STATIC
     src/ConfigHelpWidget.h
     src/ContextMenuBuilder.cpp
     src/ContextMenuBuilder.h
+    src/GhosttyThemeLoader.cpp
+    src/GhosttyThemeLoader.h
     src/MainWindow.cpp
     src/MainWindow.h
     src/PaneCommandOverlay.cpp
@@ -117,6 +121,8 @@ add_library(ghostty-union-core STATIC
     src/TerminalLink.h
     src/TerminalLinkLauncher.cpp
     src/TerminalLinkLauncher.h
+    src/TerminalSearchBar.cpp
+    src/TerminalSearchBar.h
     src/TerminalVtConfig.cpp
     src/TerminalVtConfig.h
     src/KeyMap.cpp
@@ -262,6 +268,7 @@ ghostty_union_add_qt_test(ghostty-union-vpn-tests tests/vpn_manager_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-transient-prompt-tests tests/transient_prompt_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-shell-integration-tests tests/shell_integration_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-command-save-ui-tests tests/command_save_ui_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-desktop-productivity-tests tests/desktop_productivity_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-update-packaging-tests tests/update_packaging_test.cpp)
 target_compile_definitions(ghostty-union-update-packaging-tests PRIVATE
     GHOSTTY_UNION_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
@@ -335,6 +342,7 @@ ghostty_union_add_test(ghostty_union_vpn_tests ghostty-union-vpn-tests)
 ghostty_union_add_test(ghostty_union_transient_prompt_tests ghostty-union-transient-prompt-tests)
 ghostty_union_add_test(ghostty_union_shell_integration_tests ghostty-union-shell-integration-tests)
 ghostty_union_add_test(ghostty_union_command_save_ui_tests ghostty-union-command-save-ui-tests)
+ghostty_union_add_test(ghostty_union_desktop_productivity_tests ghostty-union-desktop-productivity-tests)
 ghostty_union_add_test(ghostty_union_update_packaging_tests ghostty-union-update-packaging-tests)
 if(GHOSTTY_UNION_LINUX)
     ghostty_union_add_test(ghostty_union_smoke ghostty-union-tests

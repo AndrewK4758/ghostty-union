@@ -1,6 +1,7 @@
 #include "AppConfig.h"
 #include "AppConfigMobileParser.h"
 #include "AppConfigMobileToml.h"
+#include "GhosttyThemeLoader.h"
 
 #include <QSet>
 #include <QTextStream>
@@ -344,8 +345,25 @@ bool parseTomlConfigBytes(const QByteArray &rawBytes,
     }
     if (const auto *t = sec("theme")) {
         warnUnknown(ctx, *t, QStringLiteral("theme"), {"name"});
-        if (readEnum(ctx, *t, "name", ioConfig.theme.name, parseStrictThemeName, "theme", "solar-forge|ollie")) {
-            outThemeInToml = true;
+        if (const toml::node *n = t->get("name")) {
+            const auto *sv = n->as_string();
+            const QString rawName = sv ? toQStr(sv->get()) : QString();
+            if (sv && !GhosttyUnionShell::hasInvalidControlChars(rawName)) {
+                if (const auto builtin = parseStrictThemeName(rawName)) {
+                    ioConfig.theme.name = *builtin;
+                    ioConfig.theme.customThemeName.clear();
+                    ioConfig.theme.customPalette.reset();
+                    outThemeInToml = true;
+                } else if (const auto custom = GhosttyUnionTheme::loadCustomThemeByName(rawName)) {
+                    ioConfig.theme.customThemeName = custom->name;
+                    ioConfig.theme.customPalette = custom->palette;
+                    outThemeInToml = true;
+                } else {
+                    ctx.invalid(QStringLiteral("Invalid [theme].name (expected solar-forge|ollie or a Ghostty theme file)"), *n);
+                }
+            } else {
+                ctx.invalid(QStringLiteral("Invalid [theme].name (expected solar-forge|ollie or a Ghostty theme file)"), *n);
+            }
         }
     }
     if (const auto *t = sec("colors")) parseColors(ctx, *t, ioConfig.theme.colors);

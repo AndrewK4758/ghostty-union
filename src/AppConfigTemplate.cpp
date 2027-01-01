@@ -52,6 +52,7 @@ QByteArray generateStarterConfigTemplate() {
 
 [theme]
 # Built-in terminal themes: "solar-forge", "ollie"
+# Also supports standard Ghostty theme files in ~/.config/ghostty-union/themes/
 # name = "solar-forge"
 
 [colors]
@@ -137,6 +138,9 @@ QByteArray generateStarterConfigTemplate() {
 # new_tab = ["default", "Ctrl+Alt+T"]
 # select_tab_1 = []
 # word_erase = "unbind"
+# find = "Ctrl+Shift+F"
+# command_palette = "Ctrl+Shift+P"
+# toggle_broadcast_input = "Ctrl+Shift+I"
 #
 # Platform-specific overrides (merge order: preset -> [keybinds] -> OS -> active Linux DE):
 # [keybinds.linux]
