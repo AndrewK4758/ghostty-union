@@ -3,6 +3,9 @@ package com.ghosttyunion.android.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,15 +23,26 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -41,6 +55,7 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -51,12 +66,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ghosttyunion.android.input.AccessoryKey
+import com.ghosttyunion.android.input.CommandHistoryEntry
 import com.ghosttyunion.android.input.DirectInputProcessor
 import com.ghosttyunion.android.input.PromptInputController
 import com.ghosttyunion.android.input.QuickKeyItem
 import com.ghosttyunion.android.input.QuickKeyStripConfig
 import com.ghosttyunion.android.input.StickyAltState
 import com.ghosttyunion.android.input.StickyCtrlState
+import com.ghosttyunion.android.storage.AccessoryBarMode
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 @Composable
 private fun InputModeChip(
@@ -169,14 +189,55 @@ internal fun DirectInputStrip(
 }
 
 @Composable
+internal fun InlineHistorySuggestionsRow(
+    suggestions: List<CommandHistoryEntry>,
+    onPick: (String) -> Unit
+) {
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF141820))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        items(suggestions, key = { it.command }) { entry ->
+            Surface(
+                color = Color(0xFF222938),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, Color(0xFF3A465C)),
+                modifier = Modifier
+                    .height(30.dp)
+                    .clickable { onPick(entry.command) }
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 10.dp)
+                ) {
+                    Text(
+                        text = entry.command.replace('\n', '↵'),
+                        color = Color(0xFFE6E9EF),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun InlinePromptBar(
     text: String,
     placeholder: String,
     canSend: Boolean,
+    hasHistory: Boolean = false,
     focusRequester: FocusRequester,
     onTextChange: (String) -> Unit,
     onSend: () -> Unit,
     onClear: () -> Unit,
+    onOpenHistory: () -> Unit = {},
     onToggleMode: () -> Unit
 ) {
     Row(
@@ -187,6 +248,24 @@ internal fun InlinePromptBar(
         verticalAlignment = Alignment.Bottom
     ) {
         InputModeChip(bufferedPromptMode = true, onToggle = onToggleMode)
+        Spacer(Modifier.width(4.dp))
+        Surface(
+            color = if (hasHistory) Color(0xFF222938) else Color(0xFF1C212C),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, if (hasHistory) Color(0xFF3A465C) else Color(0xFF2B3242)),
+            modifier = Modifier
+                .size(width = 36.dp, height = 40.dp)
+                .clickable(onClick = onOpenHistory)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = "Command history",
+                    tint = if (hasHistory) SolarAccent else Color(0xFF9AA4B2),
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
         Spacer(Modifier.width(6.dp))
         OutlinedTextField(
             value = text,
@@ -253,6 +332,8 @@ internal fun ThumbAccessoryBar(
     ctrlState: StickyCtrlState,
     altState: StickyAltState = StickyAltState.OFF,
     stripConfig: QuickKeyStripConfig = QuickKeyStripConfig.defaultConfig(),
+    accessoryBarMode: AccessoryBarMode = AccessoryBarMode.KEYS,
+    onAccessoryBarModeChange: (AccessoryBarMode) -> Unit = {},
     onTapCtrl: () -> Unit,
     onTapAlt: () -> Unit = {},
     onAccessoryKey: (AccessoryKey) -> Unit,
@@ -261,6 +342,8 @@ internal fun ThumbAccessoryBar(
     onToggleKeyboard: () -> Unit = {},
     onCustomizeStrip: () -> Unit = {}
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val isArrows = accessoryBarMode == AccessoryBarMode.ARROWS
     val ctrlColor = when (ctrlState) {
         StickyCtrlState.OFF -> Color(0xFF242A36)
         StickyCtrlState.ARMED_ONCE -> Color(0xFFB45309)
@@ -271,45 +354,233 @@ internal fun ThumbAccessoryBar(
         StickyAltState.ARMED_ONCE -> Color(0xFFB45309)
         StickyAltState.LOCKED -> Color(0xFFDC2626)
     }
-    LazyRow(
+    val arrowIds = setOf(
+        QuickKeyStripConfig.ID_LEFT,
+        QuickKeyStripConfig.ID_DOWN,
+        QuickKeyStripConfig.ID_UP,
+        QuickKeyStripConfig.ID_RIGHT
+    )
+    val keyItems = stripConfig.items.filterNot { it is QuickKeyItem.BuiltIn && it.id in arrowIds }
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color(0xFF141820))
             .padding(horizontal = 6.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        items(stripConfig.items, key = { it.id }) { item ->
-            when (item) {
-                is QuickKeyItem.BuiltIn -> when (item.id) {
-                    QuickKeyStripConfig.ID_KEYBOARD -> AccKeyButton("⌨", onClick = onToggleKeyboard)
-                    QuickKeyStripConfig.ID_CTRL -> AccKeyButton(
-                        label = if (ctrlState == StickyCtrlState.LOCKED) "CTRL*" else "Ctrl",
-                        bgColor = ctrlColor,
-                        onClick = onTapCtrl
+        Box {
+            Surface(
+                color = if (isArrows) Color(0xFF3A2D1E) else Color(0xFF242B3A),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (isArrows) SolarAccent else Color(0xFF3A465C)
+                ),
+                modifier = Modifier
+                    .height(38.dp)
+                    .clickable { menuExpanded = true }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                ) {
+                    Text(
+                        text = if (isArrows) "Arrows" else "Keys",
+                        color = if (isArrows) SolarAccent else Color(0xFFE6E9EF),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
-                    QuickKeyStripConfig.ID_ALT -> AccKeyButton(
-                        label = if (altState == StickyAltState.LOCKED) "ALT*" else "Alt",
-                        bgColor = altColor,
-                        onClick = onTapAlt
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Switch accessory keys",
+                        tint = if (isArrows) SolarAccent else Color(0xFF9AA4B2),
+                        modifier = Modifier.size(15.dp)
                     )
-                    QuickKeyStripConfig.ID_PASTE -> AccKeyButton("Paste", onClick = onPasteClipboard)
-                    else -> {
-                        val spec = QuickKeyStripConfig.ALL_BUILT_IN_BY_ID[item.id]
-                        val key = spec?.accessoryKey
-                        if (spec != null && key != null) {
-                            AccKeyButton(spec.label) { onAccessoryKey(key) }
-                        }
-                    }
                 }
-                is QuickKeyItem.Snippet -> AccKeyButton(
-                    label = item.label,
-                    bgColor = Color(0xFF28344B),
-                    onClick = { onSnippet(item.text, item.sendEnter) }
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = Color(0xFF1E2430)
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Quick Keys  (Esc, Tab, Ctrl, Alt, Paste…)",
+                            color = if (!isArrows) SolarAccent else Color(0xFFE6E9EF),
+                            fontSize = 13.sp,
+                            fontWeight = if (!isArrows) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    },
+                    trailingIcon = if (!isArrows) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = SolarAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onAccessoryBarModeChange(AccessoryBarMode.KEYS)
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Arrows  (← ↑ ↓ →, Enter, Esc, PgUp/Dn)",
+                            color = if (isArrows) SolarAccent else Color(0xFFE6E9EF),
+                            fontSize = 13.sp,
+                            fontWeight = if (isArrows) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    },
+                    trailingIcon = if (isArrows) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = SolarAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onAccessoryBarModeChange(AccessoryBarMode.ARROWS)
+                    }
                 )
             }
         }
-        item(key = "__customize__") {
-            AccKeyButton("✎", bgColor = Color(0xFF1E2430), onClick = onCustomizeStrip)
+        Spacer(Modifier.width(5.dp))
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(26.dp)
+                .background(Color(0xFF2E3749))
+        )
+        Spacer(Modifier.width(5.dp))
+        LazyRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (isArrows) {
+                item(key = "__arrow_left__") {
+                    RepeatableKeyButton("←", widthDp = 44) { onAccessoryKey(AccessoryKey.ARROW_LEFT) }
+                }
+                item(key = "__arrow_up__") {
+                    RepeatableKeyButton("↑", widthDp = 44) { onAccessoryKey(AccessoryKey.ARROW_UP) }
+                }
+                item(key = "__arrow_down__") {
+                    RepeatableKeyButton("↓", widthDp = 44) { onAccessoryKey(AccessoryKey.ARROW_DOWN) }
+                }
+                item(key = "__arrow_right__") {
+                    RepeatableKeyButton("→", widthDp = 44) { onAccessoryKey(AccessoryKey.ARROW_RIGHT) }
+                }
+                item(key = "__arrow_enter__") {
+                    AccKeyButton("Enter") { onAccessoryKey(AccessoryKey.ENTER) }
+                }
+                item(key = "__arrow_esc__") {
+                    AccKeyButton("Esc") { onAccessoryKey(AccessoryKey.ESC) }
+                }
+                item(key = "__arrow_pgup__") {
+                    AccKeyButton("PgUp") { onAccessoryKey(AccessoryKey.PAGE_UP) }
+                }
+                item(key = "__arrow_pgdn__") {
+                    AccKeyButton("PgDn") { onAccessoryKey(AccessoryKey.PAGE_DOWN) }
+                }
+                item(key = "__arrow_kb__") {
+                    AccKeyButton("⌨", onClick = onToggleKeyboard)
+                }
+            } else {
+                items(keyItems, key = { it.id }) { item ->
+                    when (item) {
+                        is QuickKeyItem.BuiltIn -> when (item.id) {
+                            QuickKeyStripConfig.ID_KEYBOARD -> AccKeyButton("⌨", onClick = onToggleKeyboard)
+                            QuickKeyStripConfig.ID_CTRL -> AccKeyButton(
+                                label = if (ctrlState == StickyCtrlState.LOCKED) "CTRL*" else "Ctrl",
+                                bgColor = ctrlColor,
+                                onClick = onTapCtrl
+                            )
+                            QuickKeyStripConfig.ID_ALT -> AccKeyButton(
+                                label = if (altState == StickyAltState.LOCKED) "ALT*" else "Alt",
+                                bgColor = altColor,
+                                onClick = onTapAlt
+                            )
+                            QuickKeyStripConfig.ID_PASTE -> AccKeyButton("Paste", onClick = onPasteClipboard)
+                            else -> {
+                                val spec = QuickKeyStripConfig.ALL_BUILT_IN_BY_ID[item.id]
+                                val key = spec?.accessoryKey
+                                if (spec != null && key != null) {
+                                    AccKeyButton(spec.label) { onAccessoryKey(key) }
+                                }
+                            }
+                        }
+                        is QuickKeyItem.Snippet -> AccKeyButton(
+                            label = item.label,
+                            bgColor = Color(0xFF28344B),
+                            onClick = { onSnippet(item.text, item.sendEnter) }
+                        )
+                    }
+                }
+                item(key = "__customize__") {
+                    AccKeyButton("✎", bgColor = Color(0xFF1E2430), onClick = onCustomizeStrip)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RepeatableKeyButton(
+    label: String,
+    widthDp: Int = 34,
+    onStep: () -> Unit
+) {
+    val currentOnStep by rememberUpdatedState(onStep)
+    val scope = rememberCoroutineScope()
+    var pressed by remember { mutableStateOf(false) }
+
+    Surface(
+        color = if (pressed) Color(0xFF3A465C) else Color(0xFF242A36),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier
+            .size(width = widthDp.dp, height = 38.dp)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+                    currentOnStep()
+                    val repeatJob = scope.launch {
+                        delay(360L)
+                        while (isActive) {
+                            currentOnStep()
+                            delay(65L)
+                        }
+                    }
+                    try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        repeatJob.cancel()
+                        pressed = false
+                    }
+                }
+            }
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = FontFamily.Monospace
+            )
         }
     }
 }
