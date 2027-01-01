@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.ghosttyunion.android.crypto.PairingUriValidator
 import com.ghosttyunion.android.input.AccessoryKey
+import com.ghosttyunion.android.input.CommandHistoryState
 import com.ghosttyunion.android.input.QuickKeyStripConfig
 import com.ghosttyunion.android.input.StickyAltState
 import com.ghosttyunion.android.input.StickyCtrlState
@@ -65,6 +66,9 @@ class MainActivity : ComponentActivity() {
     private val ctrlState = MutableStateFlow(StickyCtrlState.OFF)
     private val altState = MutableStateFlow(StickyAltState.OFF)
     private val quickKeyStripConfig = MutableStateFlow(QuickKeyStripConfig.defaultConfig())
+    private val commandHistory = MutableStateFlow(CommandHistoryState())
+    private val recordCommandHistory = MutableStateFlow(MobileUiPreferences.DEFAULT_RECORD_COMMAND_HISTORY)
+    private val pinnedArrows = MutableStateFlow(MobileUiPreferences.DEFAULT_PINNED_ARROWS)
     private val pairingError = MutableStateFlow<String?>(null)
     private val composerDraft = MutableStateFlow<String?>(null)
     private val allowScreenshots = MutableStateFlow(MobileUiPreferences.DEFAULT_ALLOW_SCREENSHOTS)
@@ -86,6 +90,9 @@ class MainActivity : ComponentActivity() {
         displaySettings.value = uiPrefs.displaySettings()
         bufferedPromptMode.value = uiPrefs.bufferedPromptMode()
         quickKeyStripConfig.value = QuickKeyStripConfig.decode(uiPrefs.quickKeyStripRaw())
+        commandHistory.value = CommandHistoryState.decode(uiPrefs.commandHistoryRaw())
+        recordCommandHistory.value = uiPrefs.recordCommandHistory()
+        pinnedArrows.value = uiPrefs.pinnedArrows()
         MobileUiPreferences.applyScreenshotPolicy(window, initialAllowScreenshots)
 
         NativeBridge.ensureLoaded()
@@ -210,6 +217,9 @@ class MainActivity : ComponentActivity() {
                 val ctrl by ctrlState.collectAsState()
                 val alt by altState.collectAsState()
                 val stripCfg by quickKeyStripConfig.collectAsState()
+                val history by commandHistory.collectAsState()
+                val saveHistory by recordCommandHistory.collectAsState()
+                val pinArrows by pinnedArrows.collectAsState()
                 val err by pairingError.collectAsState()
                 val draft by composerDraft.collectAsState()
                 val allowShots by allowScreenshots.collectAsState()
@@ -240,6 +250,9 @@ class MainActivity : ComponentActivity() {
                         ctrlState = ctrl,
                         altState = alt,
                         quickKeyStripConfig = stripCfg,
+                        commandHistory = history,
+                        recordCommandHistory = saveHistory,
+                        pinnedArrows = pinArrows,
                         composerDraft = draft,
                         displaySettings = dispSettings,
                         zoomFactor = zoom,
@@ -255,7 +268,14 @@ class MainActivity : ComponentActivity() {
                         onSnippet = ::handleSnippet,
                         onSubmitComposer = { text ->
                             sessionMachine.sendUserInput(keyEncoder.encodePromptComposerSubmit(text))
+                            if (recordCommandHistory.value) {
+                                handleRecordCommandHistory(text)
+                            }
                         },
+                        onRunHistoryCommand = ::handleRunHistoryCommand,
+                        onDeleteHistoryEntry = ::handleDeleteHistoryEntry,
+                        onClearHistory = ::handleClearCommandHistory,
+                        onPinHistoryAsSnippet = ::handlePinHistoryAsSnippet,
                         onPasteClipboard = ::handlePasteClipboard,
                         onCopySelection = ::handleCopySelection,
                         onTakeControl = { sessionMachine.takeControl() },
@@ -315,7 +335,13 @@ class MainActivity : ComponentActivity() {
                         displaySettings = dispSettings,
                         zoomFactor = zoom,
                         quickKeyStripConfig = stripCfg,
+                        pinnedArrows = pinArrows,
+                        recordCommandHistory = saveHistory,
+                        commandHistoryCount = history.entries.size,
                         onQuickKeyStripConfigChange = ::handleQuickKeyStripConfigChanged,
+                        onPinnedArrowsChange = ::handlePinnedArrowsChanged,
+                        onRecordCommandHistoryChange = ::handleRecordCommandHistoryChanged,
+                        onClearCommandHistory = ::handleClearCommandHistory,
                         onFitWidthChange = ::handleFitWidthChanged,
                         onMinColumnsChange = ::handleMinColumnsChanged,
                         onFontSizeDpChange = ::handleFontSizeDpChanged,
@@ -358,6 +384,51 @@ class MainActivity : ComponentActivity() {
         quickKeyStripConfig.value = cfg
     }
 
+    private fun handlePinnedArrowsChanged(enabled: Boolean) {
+        uiPrefs.setPinnedArrows(enabled)
+        pinnedArrows.value = enabled
+    }
+
+    private fun handleRecordCommandHistoryChanged(enabled: Boolean) {
+        uiPrefs.setRecordCommandHistory(enabled)
+        recordCommandHistory.value = enabled
+    }
+
+    private fun handleRecordCommandHistory(command: String) {
+        val next = commandHistory.value.record(command)
+        if (next != commandHistory.value) {
+            commandHistory.value = next
+            uiPrefs.setCommandHistoryRaw(next.encode())
+        }
+    }
+
+    private fun handleRunHistoryCommand(command: String) {
+        sessionMachine.sendUserInput(keyEncoder.encodePromptComposerSubmit(command))
+        if (recordCommandHistory.value) {
+            handleRecordCommandHistory(command)
+        }
+    }
+
+    private fun handleDeleteHistoryEntry(command: String) {
+        val next = commandHistory.value.remove(command)
+        commandHistory.value = next
+        uiPrefs.setCommandHistoryRaw(next.encode())
+    }
+
+    private fun handleClearCommandHistory() {
+        val next = commandHistory.value.clear()
+        commandHistory.value = next
+        uiPrefs.setCommandHistoryRaw(next.encode())
+    }
+
+    private fun handlePinHistoryAsSnippet(command: String) {
+        val label = CommandHistoryState.deriveSnippetLabel(command)
+        val next = quickKeyStripConfig.value.withSnippetAdded(label, command, sendEnter = false)
+        if (next != quickKeyStripConfig.value) {
+            handleQuickKeyStripConfigChanged(next)
+        }
+    }
+
     private fun handleCopySelection(text: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("Ghostty Union", text))
@@ -385,7 +456,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleAccessoryKey(key: AccessoryKey) {
-        val bytes = keyEncoder.encodeAccessory(key)
+        val bytes = keyEncoder.encodeAccessory(
+            key = key,
+            appCursorKeys = uiState.value.renderFrame.isAppCursorKeys
+        )
         ctrlState.value = keyEncoder.ctrlState
         altState.value = keyEncoder.altState
         if (bytes.isNotEmpty()) sessionMachine.sendUserInput(bytes)

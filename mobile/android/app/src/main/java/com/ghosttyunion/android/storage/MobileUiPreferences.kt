@@ -117,6 +117,27 @@ class MobileUiPreferences(
         store.putString(KEY_QUICK_KEY_STRIP, serialized)
     }
 
+    fun commandHistoryRaw(): String =
+        store.getString(KEY_COMMAND_HISTORY, "")
+
+    fun setCommandHistoryRaw(serialized: String) {
+        store.putString(KEY_COMMAND_HISTORY, serialized)
+    }
+
+    fun recordCommandHistory(): Boolean =
+        store.getBoolean(KEY_RECORD_COMMAND_HISTORY, DEFAULT_RECORD_COMMAND_HISTORY)
+
+    fun setRecordCommandHistory(enabled: Boolean) {
+        store.putBoolean(KEY_RECORD_COMMAND_HISTORY, enabled)
+    }
+
+    fun pinnedArrows(): Boolean =
+        store.getBoolean(KEY_PINNED_ARROWS, DEFAULT_PINNED_ARROWS)
+
+    fun setPinnedArrows(enabled: Boolean) {
+        store.putBoolean(KEY_PINNED_ARROWS, enabled)
+    }
+
     fun displaySettings(): TerminalDisplaySettings = TerminalDisplaySettings(
         fitWidth = fitWidth(),
         minColumns = minColumns(),
@@ -144,6 +165,13 @@ class MobileUiPreferences(
         const val DEFAULT_BUFFERED_PROMPT_MODE = true
 
         const val KEY_QUICK_KEY_STRIP = "input_quick_key_strip_v1"
+
+        const val KEY_COMMAND_HISTORY = "input_command_history_v1"
+        const val KEY_RECORD_COMMAND_HISTORY = "input_record_command_history"
+        const val DEFAULT_RECORD_COMMAND_HISTORY = true
+
+        const val KEY_PINNED_ARROWS = "input_pinned_arrows"
+        const val DEFAULT_PINNED_ARROWS = true
 
         fun sanitizeMinColumns(cols: Int): Int =
             if (cols in MIN_COLUMN_OPTIONS) cols else DEFAULT_MIN_COLUMNS

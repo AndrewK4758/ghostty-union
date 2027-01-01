@@ -1,0 +1,29 @@
+name: GhosttyUnion
+options:
+  bundleIdPrefix: io.github.andrewk4758
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  GhosttyUnionCore:
+    path: .
+targets:
+  GhosttyUnionIOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+    info:
+      path: App/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.andrewk4758.ghosttyunion
+        MARKETING_VERSION: "1.9.0"
+        CURRENT_PROJECT_VERSION: "190"
+        SWIFT_VERSION: "5.9"
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGNING_ALLOWED: NO
+    dependencies:
+      - package: GhosttyUnionCore

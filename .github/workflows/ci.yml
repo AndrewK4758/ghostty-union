@@ -416,3 +416,108 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew --rerun-tasks testDebugUnitTest --no-daemon
+
+  ios-ci:
+    runs-on: macos-15
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build prerequisites
+        run: |
+          brew update
+          brew install cmake ninja libsodium xcodegen
+
+      - name: Build pinned libghostty-vt and run iOS C ABI bridge tests
+        run: |
+          set -euo pipefail
+          source packaging/libghostty-vt.env
+
+          ARCH="$(uname -m)"
+          case "$ARCH" in
+            arm64)
+              ZIG_URL="$ZIG_AARCH64_MACOS_URL"
+              ZIG_SHA="$ZIG_AARCH64_MACOS_SHA256"
+              ;;
+            x86_64)
+              ZIG_URL="$ZIG_X86_64_MACOS_URL"
+              ZIG_SHA="$ZIG_X86_64_MACOS_SHA256"
+              ;;
+            *)
+              echo "Error: Unsupported macOS architecture: $ARCH" >&2
+              exit 1
+              ;;
+          esac
+
+          WORK="${RUNNER_TEMP}/gu-ios-ci"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          trap 'rm -rf "$WORK"' EXIT
+
+          ZIG_TARBALL="${WORK}/zig-${ZIG_VERSION}-${ARCH}-macos.tar.xz"
+          ZIG_DIR="${WORK}/zig-toolchain"
+          VT_PREFIX="${WORK}/libghostty-vt-prefix"
+          GHOSTTY_SRC="${WORK}/ghostty"
+          BRIDGE_BUILD="${WORK}/ios-bridge-build"
+
+          curl -fsSL "$ZIG_URL" -o "$ZIG_TARBALL"
+          ACTUAL_ZIG_SHA="$(shasum -a 256 "$ZIG_TARBALL" | awk '{print $1}')"
+          if [[ "$ACTUAL_ZIG_SHA" != "$ZIG_SHA" ]]; then
+            echo "Error: Zig SHA-256 mismatch! Expected $ZIG_SHA, got $ACTUAL_ZIG_SHA" >&2
+            exit 1
+          fi
+          mkdir -p "$ZIG_DIR"
+          tar -xf "$ZIG_TARBALL" --strip-components=1 -C "$ZIG_DIR"
+          ZIG_BIN="${ZIG_DIR}/zig"
+
+          git init -q "$GHOSTTY_SRC"
+          git -C "$GHOSTTY_SRC" remote add origin https://github.com/ghostty-org/ghostty.git
+          git -C "$GHOSTTY_SRC" fetch --depth 1 origin "$GHOSTTY_COMMIT_SHA"
+          git -C "$GHOSTTY_SRC" checkout -q --detach FETCH_HEAD
+          ACTUAL_COMMIT="$(git -C "$GHOSTTY_SRC" rev-parse HEAD)"
+          if [[ "$ACTUAL_COMMIT" != "$GHOSTTY_COMMIT_SHA" ]]; then
+            echo "Error: ghostty commit mismatch! Expected $GHOSTTY_COMMIT_SHA, got $ACTUAL_COMMIT" >&2
+            exit 1
+          fi
+
+          (
+            cd "$GHOSTTY_SRC"
+            "$ZIG_BIN" build \
+              -Demit-lib-vt \
+              -Doptimize=ReleaseFast \
+              -Dcpu=baseline \
+              -Dsimd=false \
+              -Dlib-version-string="$LIBGHOSTTY_VT_VERSION" \
+              --prefix "$VT_PREFIX"
+          )
+
+          SODIUM_PREFIX="$(brew --prefix libsodium)"
+          export LIBSODIUM_PREFIX="$SODIUM_PREFIX"
+          cmake -S mobile/ios/Bridge -B "$BRIDGE_BUILD" \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${VT_PREFIX};${SODIUM_PREFIX}" \
+            -DCMAKE_BUILD_RPATH="${VT_PREFIX}/lib;${SODIUM_PREFIX}/lib"
+          cmake --build "$BRIDGE_BUILD" -j"$(sysctl -n hw.ncpu)"
+          ctest --test-dir "$BRIDGE_BUILD" --output-on-failure
+
+      - name: Run GhosttyUnionCore Swift tests
+        working-directory: mobile/ios
+        run: |
+          set -euo pipefail
+          swift test
+
+      - name: Generate Xcode project and build iOS Simulator app
+        working-directory: mobile/ios
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          xcodebuild \
+            -project GhosttyUnion.xcodeproj \
+            -scheme GhosttyUnionIOS \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build

@@ -58,7 +58,13 @@ fun MobileSettingsSheet(
     displaySettings: TerminalDisplaySettings = TerminalDisplaySettings(),
     zoomFactor: Float = 1f,
     quickKeyStripConfig: QuickKeyStripConfig = QuickKeyStripConfig.defaultConfig(),
+    pinnedArrows: Boolean = true,
+    recordCommandHistory: Boolean = true,
+    commandHistoryCount: Int = 0,
     onQuickKeyStripConfigChange: (QuickKeyStripConfig) -> Unit = {},
+    onPinnedArrowsChange: (Boolean) -> Unit = {},
+    onRecordCommandHistoryChange: (Boolean) -> Unit = {},
+    onClearCommandHistory: () -> Unit = {},
     onFitWidthChange: (Boolean) -> Unit = {},
     onMinColumnsChange: (Int) -> Unit = {},
     onFontSizeDpChange: (Float) -> Unit = {},
@@ -261,6 +267,78 @@ fun MobileSettingsSheet(
                         activeTrackColor = SolarAccent,
                         inactiveTrackColor = Color(0xFF2B3242)
                     )
+                )
+            }
+
+            HorizontalDivider(color = Color(0xFF2A3140))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onPinnedArrowsChange(!pinnedArrows) }
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Pinned arrow keys",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "Keep ← ↑ ↓ → fixed on the right edge of the accessory bar with hold-to-repeat.",
+                        color = Color(0xFF9AA4B2),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = pinnedArrows,
+                    onCheckedChange = onPinnedArrowsChange,
+                    colors = switchColors
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onRecordCommandHistoryChange(!recordCommandHistory) }
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Save command history",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "Store up to 100 recent Prompt commands locally (obvious secrets skipped).",
+                        color = Color(0xFF9AA4B2),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                if (commandHistoryCount > 0) {
+                    TextButton(
+                        onClick = onClearCommandHistory,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("Clear ($commandHistoryCount)", color = Color(0xFFF87171), fontSize = 11.sp)
+                    }
+                }
+                Switch(
+                    checked = recordCommandHistory,
+                    onCheckedChange = onRecordCommandHistoryChange,
+                    colors = switchColors
                 )
             }
 
