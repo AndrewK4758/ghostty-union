@@ -2871,6 +2871,9 @@ void MainWindow::initWindowChrome() {
 
     // Mounted right below the title bar, directly above the optional config banner and tab bar
     m_statsBar = new StatsBarWidget(central, /*startSensorsImmediately=*/false);
+    if (g_trayController && g_trayController->vpnManager()) {
+        m_statsBar->setVpnManager(g_trayController->vpnManager());
+    }
     m_statsBar->applyTelemetryConfig(m_config->telemetry);
     vbox->addWidget(m_statsBar);
 

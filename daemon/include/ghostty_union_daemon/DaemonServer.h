@@ -28,6 +28,7 @@ struct DaemonServerOptions {
     PtyHostFactory pty_factory;
     WsConnectionFactory ws_factory;
     UtcClockFn clock_fn;
+    SteadyClockFn steady_clock_fn;
     LogSink log_sink;
 };
 
@@ -42,6 +43,7 @@ public:
     proto::Result<void> start();
     void runOnce(int poll_timeout_ms = 50);
     void run(std::atomic<bool> &stop_flag);
+    void notifySystemWake();
     void stop() noexcept;
 
     [[nodiscard]] const std::string &socketPath() const noexcept { return ipc_.socketPath(); }

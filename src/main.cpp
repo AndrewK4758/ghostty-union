@@ -7,6 +7,7 @@
 #include "ShellProfile.h"
 #include "SystemTrayController.h"
 #include "Theme.h"
+#include "VpnManager.h"
 #include "WorkspaceRegistry.h"
 
 #include <QApplication>
@@ -189,9 +190,11 @@ int main(int argc, char *argv[]) {
         win->show();
         return win;
     };
+    auto *vpnManager = new VpnManager(&app);
     auto *trayController = new SystemTrayController(
         cfgResult.config, configWatcher, workspaceRegistry, handoffController,
         makeNewWindow, std::nullopt, detectTrayDesktopEnv(), &app);
+    trayController->setVpnManager(vpnManager);
     MainWindow::setGlobalTrayController(trayController);
     const auto clearTrayGuard = qScopeGuard([]() {
         MainWindow::setGlobalTrayController(nullptr);

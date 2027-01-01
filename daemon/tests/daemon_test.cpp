@@ -1,4 +1,5 @@
 #include "DaemonTestUtil.h"
+#include "DaemonRegressionsAutostartWake.h"
 #include "DaemonRegressionsDirect.h"
 #include "DaemonRegressionsNet.h"
 #include "DaemonRegressionsResizeScope.h"
@@ -378,6 +379,8 @@ int main() {
     testResizeReplayEnvAndWindowScope();
     testDirectListenerSecurityAndRoundTrip();
     testRemotePaneManageGuardsAndHeadlessSpawn();
+    testDaemonAutostartRenderersAndLifecycle();
+    testSleepWakeReconnectAndMultiEpochJump();
     if (g_failures > 0) {
         std::cerr << "daemon_test: " << g_failures << " failure(s)\n";
         return 1;
