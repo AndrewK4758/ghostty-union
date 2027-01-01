@@ -636,7 +636,12 @@ TerminalWidget *TerminalTabPane::createTerminal(
     const QString &paneId,
     const std::optional<GhosttyUnionShell::ShellProfile> &shellProfile) {
     auto *term = new TerminalWidget(cwd, this, /*startShell=*/true, paneId, shellProfile, m_config);
-    term->setTerminalTheme(m_themeId);
+    if (m_customPalette.has_value()) {
+        term->setCustomTerminalTheme(m_customThemeName, *m_customPalette);
+    } else {
+        term->setTerminalTheme(m_themeId);
+    }
+    term->setBroadcastActive(m_broadcastInput);
     if (m_workspaceRegistry) {
         term->setWorkspaceRegistry(m_workspaceRegistry.data());
     }
@@ -758,6 +763,8 @@ void TerminalTabPane::applyConfig(const std::shared_ptr<const GhosttyUnionConfig
 
 void TerminalTabPane::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id) {
     m_themeId = id;
+    m_customThemeName.clear();
+    m_customPalette.reset();
     if (!m_rootSplitter) {
         return;
     }
@@ -768,6 +775,48 @@ void TerminalTabPane::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id) {
             term->setTerminalTheme(id);
         }
     }
+}
+
+void TerminalTabPane::setCustomTerminalTheme(const QString &name,
+                                             const GhosttyUnionTheme::TerminalPalette &palette) {
+    m_customThemeName = name;
+    m_customPalette = palette;
+    if (!m_rootSplitter) {
+        return;
+    }
+    QList<TerminalWidget *> terms;
+    collectTerminals(m_rootSplitter, terms);
+    for (TerminalWidget *term : terms) {
+        if (term) {
+            term->setCustomTerminalTheme(name, palette);
+        }
+    }
+}
+
+void TerminalTabPane::syncBroadcastState() const {
+    if (!m_rootSplitter) {
+        return;
+    }
+    QList<TerminalWidget *> terms;
+    collectTerminals(m_rootSplitter, terms);
+    for (TerminalWidget *term : terms) {
+        if (term) {
+            term->setBroadcastActive(m_broadcastInput);
+        }
+    }
+}
+
+void TerminalTabPane::setBroadcastInputEnabled(bool enabled) {
+    if (m_broadcastInput == enabled) {
+        return;
+    }
+    m_broadcastInput = enabled;
+    syncBroadcastState();
+    Q_EMIT broadcastInputChanged(m_broadcastInput);
+}
+
+void TerminalTabPane::toggleBroadcastInput() {
+    setBroadcastInputEnabled(!m_broadcastInput);
 }
 
 void TerminalTabPane::wireTerminal(TerminalWidget *term) {
@@ -820,6 +869,20 @@ void TerminalTabPane::wireTerminal(TerminalWidget *term) {
         Q_EMIT renameTabRequested(this);
     });
     connect(term, &TerminalWidget::terminalThemeRequested, this, &TerminalTabPane::terminalThemeRequested);
+    connect(term, &TerminalWidget::customTerminalThemeRequested,
+            this, &TerminalTabPane::customTerminalThemeRequested);
+    connect(term, &TerminalWidget::broadcastInputToggleRequested,
+            this, &TerminalTabPane::toggleBroadcastInput);
+    connect(term, &TerminalWidget::userInputProduced, this, [this, term](const QByteArray &bytes) {
+        if (!m_broadcastInput || term != m_active || bytes.isEmpty()) {
+            return;
+        }
+        for (TerminalWidget *other : terminals()) {
+            if (other && other != term) {
+                other->sendBroadcastBytes(bytes);
+            }
+        }
+    });
     connect(term, &TerminalWidget::checkForUpdatesRequested, this, &TerminalTabPane::checkForUpdatesRequested);
     connect(term, &TerminalWidget::openConfigRequested, this, &TerminalTabPane::openConfigRequested);
     connect(term, &TerminalWidget::reloadConfigRequested, this, &TerminalTabPane::reloadConfigRequested);
@@ -992,6 +1055,7 @@ void TerminalTabPane::splitActive(
     m_suppressFocusTracking = false;
 
     activateTerminal(child);
+    syncBroadcastState();
     Q_EMIT paneLayoutChanged();
 }
 
@@ -1054,6 +1118,7 @@ void TerminalTabPane::removeTerminalWidget(TerminalWidget *term, bool deleteIt) 
         return;
     }
     clearDropOverlay();
+    term->setBroadcastActive(false);
     const auto removed = std::ranges::remove_if(
         m_focusHistory,
         [term](const QPointer<TerminalWidget> &p) { return p.isNull() || p.data() == term; });

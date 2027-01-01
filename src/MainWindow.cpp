@@ -3,10 +3,12 @@
 #include "MobileHandoffController.h"
 #include "MobilePairDialog.h"
 #include "AppConfigWatcher.h"
+#include "CommandPaletteOverlay.h"
 #include "ConfigBannerWidget.h"
 #include "ConfigHelpContent.h"
 #include "ConfigHelpWidget.h"
 #include "ContextMenuBuilder.h"
+#include "GhosttyThemeLoader.h"
 #include "PaneHistory.h"
 #include "SavedCommandsDialog.h"
 #include "ShellLauncher.h"
@@ -3322,9 +3324,175 @@ bool MainWindow::isUpdateModalVisible() const {
     return m_updateModal != nullptr && m_updateModal->isVisible();
 }
 
+bool MainWindow::isCommandPaletteVisible() const {
+    return m_commandPalette != nullptr && m_commandPalette->isVisible();
+}
+
+void MainWindow::dismissCommandPalette(bool restoreFocus) {
+    if (m_commandPalette) {
+        m_commandPalette->dismiss();
+    }
+    if (restoreFocus && !isAnyModalVisible()) {
+        if (auto *p = currentPane()) {
+            p->focusActive();
+        }
+    }
+}
+
+void MainWindow::openCommandPalette() {
+    if (isAnyModalVisible()) {
+        if (isCommandPaletteVisible()) {
+            dismissCommandPalette(true);
+        }
+        return;
+    }
+    if (!m_commandPalette) {
+        m_commandPalette = new CommandPaletteOverlay(this);
+        connect(m_commandPalette, &CommandPaletteOverlay::closed, this, [this]() {
+            if (!isAnyModalVisible()) {
+                if (auto *p = currentPane()) {
+                    p->focusActive();
+                }
+            }
+        });
+    }
+
+    using A = GhosttyUnionKeybinds::ActionId;
+    const QPointer<MainWindow> self(this);
+    auto hint = [this](A id) -> QString {
+        return m_config ? m_config->keybinds.primaryDisplayString(id) : QString();
+    };
+
+    QList<CommandPaletteItem> items;
+    items.append(CommandPaletteItem{QStringLiteral("act:new_tab"), QStringLiteral("Action"),
+                  QStringLiteral("New Tab"), {}, hint(A::NewTab), {QStringLiteral("tab")},
+                  [self]() { if (self) self->addNewTab(); }});
+    items.append(CommandPaletteItem{QStringLiteral("act:new_window"), QStringLiteral("Action"),
+                  QStringLiteral("New Window"), {}, hint(A::NewWindow), {QStringLiteral("window")},
+                  [self]() { if (self) self->dispatchAction(A::NewWindow); }});
+    items.append(CommandPaletteItem{QStringLiteral("act:split_right"), QStringLiteral("Pane"),
+                  QStringLiteral("Split Right"), {}, hint(A::SplitRight), {QStringLiteral("horizontal")},
+                  [self]() { if (self) self->dispatchAction(A::SplitRight); }});
+    items.append(CommandPaletteItem{QStringLiteral("act:split_down"), QStringLiteral("Pane"),
+                  QStringLiteral("Split Down"), {}, hint(A::SplitDown), {QStringLiteral("vertical")},
+                  [self]() { if (self) self->dispatchAction(A::SplitDown); }});
+    items.append(CommandPaletteItem{QStringLiteral("act:toggle_zoom"), QStringLiteral("Pane"),
+                  QStringLiteral("Toggle Split Zoom"), {}, hint(A::ToggleSplitZoom), {QStringLiteral("maximize")},
+                  [self]() { if (self) self->dispatchAction(A::ToggleSplitZoom); }});
+    const bool bcastOn = currentPane() && currentPane()->isBroadcastInputEnabled();
+    items.append(CommandPaletteItem{QStringLiteral("act:broadcast"), QStringLiteral("Pane"),
+                  bcastOn ? QStringLiteral("Disable Broadcast Input") : QStringLiteral("Enable Broadcast Input"),
+                  QStringLiteral("Mirror keystrokes to all split panes in active tab"),
+                  hint(A::ToggleBroadcastInput),
+                  {QStringLiteral("broadcast"), QStringLiteral("mirror"), QStringLiteral("sync")},
+                  [self]() { if (self) self->dispatchAction(A::ToggleBroadcastInput); }});
+    items.append(CommandPaletteItem{QStringLiteral("act:find"), QStringLiteral("Search"),
+                  QStringLiteral("Find in Scrollback"), {}, hint(A::Find),
+                  {QStringLiteral("search"), QStringLiteral("grep")},
+                  [self]() { if (self) self->dispatchAction(A::Find); }});
+    items.append(CommandPaletteItem{QStringLiteral("act:save_session"), QStringLiteral("Session"),
+                  QStringLiteral("Save Session Layout"), {}, hint(A::SaveSession), {QStringLiteral("layout")},
+                  [self]() { if (self) self->dispatchAction(A::SaveSession); }});
+    items.append(CommandPaletteItem{QStringLiteral("act:open_config"), QStringLiteral("Config"),
+                  QStringLiteral("Open config.toml"), {}, hint(A::OpenConfig), {QStringLiteral("settings")},
+                  [self]() { if (self) self->openConfigFile(); }});
+    items.append(CommandPaletteItem{QStringLiteral("act:reload_config"), QStringLiteral("Config"),
+                  QStringLiteral("Reload config.toml"), {}, hint(A::ReloadConfig), {QStringLiteral("refresh")},
+                  [self]() { if (self) self->reloadConfig(); }});
+    items.append(CommandPaletteItem{QStringLiteral("act:help"), QStringLiteral("Help"),
+                  QStringLiteral("Config & Keymap Guide"), {}, {}, {QStringLiteral("shortcuts"), QStringLiteral("keys")},
+                  [self]() { if (self) self->openHelpGuide(); }});
+    items.append(CommandPaletteItem{QStringLiteral("act:telemetry"), QStringLiteral("View"),
+                  QStringLiteral("Toggle Telemetry Bar"), {}, hint(A::ToggleTelemetryBar), {QStringLiteral("stats")},
+                  [self]() { if (self) self->toggleTelemetryBar(); }});
+    items.append(CommandPaletteItem{QStringLiteral("act:updates"), QStringLiteral("App"),
+                  QStringLiteral("Check for Updates"), {}, {}, {QStringLiteral("upgrade")},
+                  [self]() { if (self) self->checkForUpdatesNow(); }});
+    items.append(CommandPaletteItem{QStringLiteral("act:manage_ws"), QStringLiteral("Workspace"),
+                  QStringLiteral("Manage Workspace Presets\u2026"), {}, {}, {QStringLiteral("preset")},
+                  [self]() { if (self) self->openWorkspaceSetupDialog(false); }});
+
+#if GHOSTTY_UNION_HAS_HANDOFF
+    if (m_handoffController) {
+        if (m_handoffController->isHandoffActive() || hasAnyMobileLeasedPane()) {
+            items.append(CommandPaletteItem{QStringLiteral("mob:pull"), QStringLiteral("Mobile"),
+                          QStringLiteral("Pull Back All from Mobile"), {}, {}, {QStringLiteral("handoff")},
+                          [self]() { if (self) self->pullBackAllFromMobile(); }});
+        } else {
+            items.append(CommandPaletteItem{QStringLiteral("mob:send"), QStringLiteral("Mobile"),
+                          QStringLiteral("Send Workspace to Mobile"), {}, {}, {QStringLiteral("handoff")},
+                          [self]() { if (self) self->sendWorkspaceToMobile(); }});
+        }
+        items.append(CommandPaletteItem{QStringLiteral("mob:pair"), QStringLiteral("Mobile"),
+                      QStringLiteral("Pair Mobile\u2026"), {}, {}, {QStringLiteral("qr")},
+                      [self]() { if (self) self->openMobilePairDialog(); }});
+    }
+#endif
+
+    if (m_tabs) {
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (auto *p = qobject_cast<TerminalTabPane *>(m_tabs->widget(i))) {
+                items.append(CommandPaletteItem{QStringLiteral("tab:%1").arg(i), QStringLiteral("Tab"),
+                              p->title(),
+                              QStringLiteral("Tab %1 · %2").arg(i + 1).arg(p->currentWorkingDirectory()),
+                              {}, {QStringLiteral("switch")},
+                              [self, i]() {
+                                  if (self && self->m_tabs && i >= 0 && i < self->m_tabs->count()) {
+                                      self->m_tabs->setCurrentIndex(i);
+                                  }
+                              }});
+            }
+        }
+    }
+
+    if (m_workspaceRegistry) {
+        for (const auto &preset : m_workspaceRegistry->presets()) {
+            const QString id = preset.id;
+            items.append(CommandPaletteItem{QStringLiteral("ws:%1").arg(id), QStringLiteral("Workspace"),
+                          preset.name, QStringLiteral("Launch workspace preset"), {},
+                          {QStringLiteral("launch"), QStringLiteral("project")},
+                          [self, id]() { if (self) self->launchWorkspacePreset(id, false); }});
+        }
+        for (const auto &cmd : m_workspaceRegistry->commands()) {
+            const QString text = cmd.command;
+            items.append(CommandPaletteItem{QStringLiteral("cmd:%1").arg(cmd.id), QStringLiteral("Command"),
+                          cmd.label.isEmpty() ? cmd.command : cmd.label, text, {},
+                          {QStringLiteral("run"), QStringLiteral("snippet")},
+                          [self, text]() {
+                              if (self) {
+                                  if (auto *p = self->currentPane(); p && p->activeTerminal()) {
+                                      p->activeTerminal()->insertSavedCommand(text);
+                                  }
+                              }
+                          }});
+        }
+    }
+
+    for (const auto *pal : GhosttyUnionTheme::kAllTerminalPalettes) {
+        const auto targetId = pal->id;
+        items.append(CommandPaletteItem{QStringLiteral("theme:%1").arg(QString::fromLatin1(pal->key)),
+                      QStringLiteral("Theme"),
+                      QString::fromLatin1(pal->displayName),
+                      QStringLiteral("Built-in theme"), {}, {QStringLiteral("color")},
+                      [self, targetId]() { if (self) self->setTerminalTheme(targetId, true); }});
+    }
+    for (const auto &custom : GhosttyUnionTheme::discoverCustomThemes()) {
+        items.append(CommandPaletteItem{QStringLiteral("theme:custom:%1").arg(custom.name),
+                      QStringLiteral("Theme"),
+                      custom.name,
+                      custom.isSystemTheme ? QStringLiteral("Ghostty system theme")
+                                           : QStringLiteral("Custom Ghostty theme"),
+                      {}, {QStringLiteral("color")},
+                      [self, custom]() { if (self) self->setCustomTerminalTheme(custom.name, custom.palette, true); }});
+    }
+
+    m_commandPalette->present(items);
+}
+
 bool MainWindow::isAnyModalVisible() const {
     return isTabCloseModalVisible() || isTabRenameModalVisible() ||
            isSessionSaveModalVisible() || isUpdateModalVisible() ||
+           isCommandPaletteVisible() ||
            (m_workspaceSetupModal != nullptr && m_workspaceSetupModal->isVisible()) ||
            (m_savedCommandsModal != nullptr && m_savedCommandsModal->isVisible()) ||
            (m_mobilePairModal != nullptr && m_mobilePairModal->isVisible()) ||
@@ -3371,6 +3539,10 @@ void MainWindow::wirePaneSignals(TerminalTabPane *pane) {
     connect(pane, &TerminalTabPane::terminalThemeRequested, this, [this](GhosttyUnionTheme::TerminalThemeId id) {
         setTerminalTheme(id, /*persist=*/true);
     });
+    connect(pane, &TerminalTabPane::customTerminalThemeRequested, this,
+            [this](const QString &name, const GhosttyUnionTheme::TerminalPalette &palette) {
+                setCustomTerminalTheme(name, palette, /*persist=*/true);
+            });
     connect(pane, &TerminalTabPane::checkForUpdatesRequested, this, &MainWindow::checkForUpdatesNow);
     connect(pane, &TerminalTabPane::openConfigRequested, this, &MainWindow::openConfigFile);
     connect(pane, &TerminalTabPane::reloadConfigRequested, this, &MainWindow::reloadConfig);
@@ -3399,8 +3571,11 @@ void MainWindow::wirePaneSignals(TerminalTabPane *pane) {
 
 void MainWindow::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool persist) {
     m_themeId = id;
+    m_customThemeName.clear();
+    m_customPalette.reset();
     if (persist) {
         GhosttyUnionTheme::saveTerminalTheme(id);
+        GhosttyUnionTheme::saveCustomThemeName({});
         if (m_config && m_config->themePinnedInToml && m_configBanner) {
             m_configBanner->showInfoNotice(QStringLiteral(
                 "Theme updated for this session; [theme].name in config.toml will re-apply on reload."));
@@ -3417,12 +3592,37 @@ void MainWindow::setTerminalTheme(GhosttyUnionTheme::TerminalThemeId id, bool pe
     syncHelpGuide();
 }
 
+void MainWindow::setCustomTerminalTheme(const QString &name,
+                                        const GhosttyUnionTheme::TerminalPalette &palette,
+                                        bool persist) {
+    m_customThemeName = name;
+    m_customPalette = palette;
+    if (persist) {
+        GhosttyUnionTheme::saveCustomThemeName(name);
+        if (m_config && m_config->themePinnedInToml && m_configBanner) {
+            m_configBanner->showInfoNotice(QStringLiteral(
+                "Theme updated for this session; [theme].name in config.toml will re-apply on reload."));
+        }
+    }
+    if (!m_tabs) {
+        return;
+    }
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto *pane = qobject_cast<TerminalTabPane *>(m_tabs->widget(i))) {
+            pane->setCustomTerminalTheme(name, palette);
+        }
+    }
+    syncHelpGuide();
+}
+
 void MainWindow::applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config,
                              const QList<GhosttyUnionConfig::ConfigDiagnostic> &diagnostics) {
     m_config = config ? config : GhosttyUnionConfig::AppConfig::defaults();
     m_diagnostics = diagnostics;
     m_sessionDefaultProfileOverride.reset();
     m_themeId = m_config->theme.name;
+    m_customThemeName = m_config->theme.customThemeName;
+    m_customPalette = m_config->theme.customPalette;
     m_telemetryVisible = m_config->telemetry.visible;
 
     if (m_statsBar) {
@@ -3432,7 +3632,11 @@ void MainWindow::applyConfig(const std::shared_ptr<const GhosttyUnionConfig::App
     if (m_tabs) {
         for (int i = 0; i < m_tabs->count(); ++i) {
             if (auto *pane = qobject_cast<TerminalTabPane *>(m_tabs->widget(i))) {
-                pane->setTerminalTheme(m_themeId);
+                if (m_customPalette.has_value()) {
+                    pane->setCustomTerminalTheme(m_customThemeName, *m_customPalette);
+                } else {
+                    pane->setTerminalTheme(m_themeId);
+                }
                 pane->applyConfig(m_config);
             }
         }
@@ -3891,7 +4095,11 @@ void MainWindow::addNewTab(const QString &cwd,
 
     auto *pane = new TerminalTabPane(dir, m_tabs, targetProfile, m_config,
                                      m_workspaceRegistry.data(), m_handoffController.data());
-    pane->setTerminalTheme(m_themeId);
+    if (m_customPalette.has_value()) {
+        pane->setCustomTerminalTheme(m_customThemeName, *m_customPalette);
+    } else {
+        pane->setTerminalTheme(m_themeId);
+    }
     wirePaneSignals(pane);
     const int idx = m_tabs->addTab(pane, pane->title());
     m_tabs->setTabToolTip(idx, pane->title());
@@ -3909,7 +4117,11 @@ void MainWindow::adoptTerminalInNewTab(TerminalWidget *term) {
     }
     auto *pane = new TerminalTabPane(term, m_tabs, m_config,
                                      m_workspaceRegistry.data(), m_handoffController.data());
-    pane->setTerminalTheme(m_themeId);
+    if (m_customPalette.has_value()) {
+        pane->setCustomTerminalTheme(m_customThemeName, *m_customPalette);
+    } else {
+        pane->setTerminalTheme(m_themeId);
+    }
     wirePaneSignals(pane);
     const int idx = m_tabs->addTab(pane, pane->title());
     m_tabs->setTabToolTip(idx, pane->title());
@@ -4649,6 +4861,12 @@ void MainWindow::dispatchAction(GhosttyUnionKeybinds::ActionId action) {
     case A::MoveSplitDown:
         if (auto *p = currentPane()) p->moveSplit(0, 1);
         return;
+    case A::CommandPalette:
+        openCommandPalette();
+        return;
+    case A::ToggleBroadcastInput:
+        if (auto *p = currentPane()) p->toggleBroadcastInput();
+        return;
     default:
         if (auto *p = currentPane(); p && p->activeTerminal()) {
             p->activeTerminal()->executeTerminalAction(action);
@@ -4731,6 +4949,9 @@ void MainWindow::resizeEvent(QResizeEvent *event) {
     }
     if (m_savedCommandsModal) {
         m_savedCommandsModal->setGeometry(rect());
+    }
+    if (m_commandPalette) {
+        m_commandPalette->setGeometry(rect());
     }
     if (m_mobilePairModal) {
         m_mobilePairModal->setGeometry(rect());

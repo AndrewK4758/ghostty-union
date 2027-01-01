@@ -64,6 +64,8 @@ struct ColorOverrides {
 
 struct ThemeConfig {
     GhosttyUnionTheme::TerminalThemeId name = GhosttyUnionTheme::TerminalThemeId::SolarForge;
+    QString customThemeName;
+    std::optional<GhosttyUnionTheme::TerminalPalette> customPalette;
     ColorOverrides colors;
 };
 
@@ -205,6 +207,9 @@ enum class StarterCreateResult : uint8_t {
 [[nodiscard]] GhosttyUnionTheme::TerminalPalette resolvePalette(
     GhosttyUnionTheme::TerminalThemeId baseId,
     const ColorOverrides &overrides);
+
+[[nodiscard]] GhosttyUnionTheme::TerminalPalette resolvePalette(
+    const ThemeConfig &themeConfig);
 
 [[nodiscard]] GhosttyUnionShell::ShellDiscoveryContext buildShellDiscoveryContext(
     const AppConfig &config,
