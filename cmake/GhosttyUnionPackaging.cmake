@@ -4,6 +4,10 @@ set(GHOSTTY_UNION_PACKAGE_MANAGER "" CACHE STRING
     "Package manager id when GHOSTTY_UNION_PACKAGED=ON (pacman|apt|rpm|homebrew|winget)")
 set(GHOSTTY_UNION_PRIVATE_LIBDIR "" CACHE STRING
     "Optional private library subdir relative to CMAKE_INSTALL_PREFIX (e.g. lib/ghostty-union)")
+set(GHOSTTY_UNION_DESKTOP_EXEC "" CACHE STRING
+    "Optional explicit Exec=/TryExec= value embedded into installed ghostty-union.desktop")
+set(GHOSTTY_UNION_DESKTOP_PREFIX "" CACHE STRING
+    "Optional final install prefix embedded into installed ghostty-union.desktop when staging")
 
 set(_ghostty_union_allowed_pms pacman apt rpm homebrew winget)
 
@@ -97,9 +101,26 @@ if(GHOSTTY_UNION_LINUX)
     else()
         # Configure ghostty-union.desktop at `cmake --install` time so `--prefix ~/.local`
         # (which is often absent from KDE Plasma / systemd user session PATH) always embeds
-        # the exact absolute binary path in TryExec= and Exec=.
+        # the exact absolute binary path in TryExec= and Exec=, while staging installs into
+        # /tmp/* or /var/tmp/* fall back cleanly to PATH-relative ghostty-union unless
+        # GHOSTTY_UNION_DESKTOP_PREFIX or GHOSTTY_UNION_DESKTOP_EXEC is set.
         install(CODE "
-            set(GHOSTTY_UNION_EXEC \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/ghostty-union\")
+            set(_gu_env_exec \"\$ENV{GHOSTTY_UNION_DESKTOP_EXEC}\")
+            if(\"\${_gu_env_exec}\" STREQUAL \"\")
+                set(_gu_env_exec \"${GHOSTTY_UNION_DESKTOP_EXEC}\")
+            endif()
+            set(_gu_env_prefix \"\$ENV{GHOSTTY_UNION_DESKTOP_PREFIX}\")
+            if(\"\${_gu_env_prefix}\" STREQUAL \"\")
+                set(_gu_env_prefix \"${GHOSTTY_UNION_DESKTOP_PREFIX}\")
+            endif()
+            include(\"${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionDesktopResolve.cmake\")
+            ghostty_union_resolve_desktop_exec(
+                GHOSTTY_UNION_EXEC
+                \"\${CMAKE_INSTALL_PREFIX}\"
+                \"${CMAKE_INSTALL_BINDIR}\"
+                \"\${_gu_env_exec}\"
+                \"\${_gu_env_prefix}\"
+            )
             set(GHOSTTY_UNION_ICON \"ghostty-union\")
             if(\"\$ENV{DESTDIR}\" STREQUAL \"\")
                 if(EXISTS \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/icons/candy-icons/apps/scalable/com.mitchellh.ghostty.svg\"

@@ -1,8 +1,11 @@
 #include "AppConfig.h"
 #include "MainWindow.h"
 #include "MobileHandoffController.h"
+#include "StatsBarWidget.h"
 #include "SystemTrayController.h"
 #include "TestShellIsolation.h"
+#include "VpnBackend.h"
+#include "VpnManager.h"
 #include "WorkspaceRegistry.h"
 
 #include <QAction>
@@ -18,6 +21,35 @@
 
 using namespace GhosttyUnionConfig;
 using namespace GhosttyUnionShell;
+
+namespace {
+
+class FakeTrayVpnBackend final : public IVpnBackend {
+    Q_OBJECT
+
+public:
+    explicit FakeTrayVpnBackend(QObject *parent = nullptr) : IVpnBackend(parent) {}
+
+    QList<VpnProfileEntry> profilesToReturn;
+    int discoverCount = 0;
+    QList<QPair<QString, bool>> toggleCalls;
+
+    void discoverProfilesAsync() override {
+        ++discoverCount;
+        Q_EMIT profilesDiscovered(profilesToReturn, QString());
+    }
+
+    void setProfileActiveAsync(const QString &id, bool active) override {
+        toggleCalls.append({id, active});
+    }
+
+    QHash<QString, VpnTrafficSample> sampleInterfaceCounters(
+        const QStringList & /*interfaceNames*/) override {
+        return {};
+    }
+};
+
+} // namespace
 
 class SystemTrayTest final : public QObject {
     Q_OBJECT
@@ -272,6 +304,100 @@ private Q_SLOTS:
             QCOMPARE(quitCount, 1);
             MainWindow::setGlobalTrayController(nullptr);
         }
+    }
+
+    void testTrayTelemetryVpnSubmenuAndAutostartAction() {
+        auto cfg = std::make_shared<AppConfig>(*AppConfig::defaults());
+        cfg->window.trayIcon = true;
+        cfg->window.closeToTray = false;
+
+        FakeTrayVpnBackend fakeBackend;
+        VpnManager vpnMgr(&fakeBackend);
+        GhosttyUnionHandoff::MobileHandoffController handoff;
+        SystemTrayController tray(cfg, nullptr, nullptr, &handoff, {}, true, TrayDesktopEnv::LinuxKde);
+        tray.setVpnManager(&vpnMgr);
+        MainWindow::setGlobalTrayController(&tray);
+        const auto resetGuard = qScopeGuard([]() { MainWindow::setGlobalTrayController(nullptr); });
+
+        QMenu *menu = tray.contextMenu();
+        QVERIFY(menu != nullptr);
+        auto *cpuRamZero = menu->findChild<QAction *>(QStringLiteral("trayTelemetryCpuRamAction"));
+        auto *ipZero = menu->findChild<QAction *>(QStringLiteral("trayTelemetryIpAction"));
+        QVERIFY(cpuRamZero != nullptr && !cpuRamZero->isEnabled());
+        QVERIFY(ipZero != nullptr && !ipZero->isEnabled());
+        QVERIFY(cpuRamZero->text().contains(QLatin1String("CPU --")));
+
+        auto *vpnMenu = menu->findChild<QMenu *>(QStringLiteral("trayVpnMenu"));
+        QVERIFY(vpnMenu != nullptr);
+        QVERIFY(vpnMenu->findChild<QAction *>(QStringLiteral("trayVpnEmptyAction")) != nullptr);
+        auto *refreshAct = vpnMenu->findChild<QAction *>(QStringLiteral("trayVpnRefreshAction"));
+        QVERIFY(refreshAct != nullptr && refreshAct->isEnabled());
+
+        auto *autostartAct = menu->findChild<QAction *>(QStringLiteral("trayDaemonAutostartAction"));
+        if (GhosttyUnionHandoff::MobileHandoffController::isCompiledWithHandoff()) {
+            QVERIFY(autostartAct != nullptr && autostartAct->isCheckable());
+        } else {
+            QVERIFY(autostartAct == nullptr);
+        }
+
+        // Open a window and confirm telemetry actions pull from StatsBarWidget snapshot.
+        MainWindow mw(m_iso.rootPath(), nullptr, std::nullopt, std::nullopt, cfg);
+        mw.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&mw));
+        tray.notifyWindowsChanged();
+
+        const auto snap = mw.statsBar()->telemetrySnapshot();
+        auto *cpuRamLive = menu->findChild<QAction *>(QStringLiteral("trayTelemetryCpuRamAction"));
+        QVERIFY(cpuRamLive != nullptr);
+        if (!snap.cpuText.isEmpty()) {
+            QVERIFY(cpuRamLive->text().contains(snap.cpuText));
+        }
+
+        // Populate VPN profiles via refresh action and verify toggle calls.
+        VpnProfileEntry connected;
+        connected.id = QStringLiteral("wg-home");
+        connected.displayName = QStringLiteral("Home WG");
+        connected.interfaceName = QStringLiteral("wg-home");
+        connected.ipv4 = QStringLiteral("10.10.0.2");
+        connected.state = VpnProfileState::Connected;
+        connected.toggleable = true;
+
+        VpnProfileEntry disconnected;
+        disconnected.id = QStringLiteral("wg-office");
+        disconnected.displayName = QStringLiteral("Office WG");
+        disconnected.interfaceName = QStringLiteral("wg-office");
+        disconnected.state = VpnProfileState::Disconnected;
+        disconnected.toggleable = true;
+
+        fakeBackend.profilesToReturn = {connected, disconnected};
+        vpnMenu = menu->findChild<QMenu *>(QStringLiteral("trayVpnMenu"));
+        QVERIFY(vpnMenu != nullptr);
+        refreshAct = vpnMenu->findChild<QAction *>(QStringLiteral("trayVpnRefreshAction"));
+        QVERIFY(refreshAct != nullptr);
+        refreshAct->trigger();
+        QCOMPARE(fakeBackend.discoverCount, 1);
+
+        vpnMenu = menu->findChild<QMenu *>(QStringLiteral("trayVpnMenu"));
+        QVERIFY(vpnMenu != nullptr);
+        QAction *homeAct = nullptr;
+        QAction *officeAct = nullptr;
+        for (QAction *a : vpnMenu->actions()) {
+            if (a->data().toString() == QLatin1String("wg-home")) homeAct = a;
+            if (a->data().toString() == QLatin1String("wg-office")) officeAct = a;
+        }
+        QVERIFY(homeAct != nullptr && homeAct->isCheckable() && homeAct->isChecked());
+        QVERIFY(officeAct != nullptr && officeAct->isCheckable() && !officeAct->isChecked());
+        QVERIFY(homeAct->text().contains(QLatin1String("10.10.0.2")));
+
+        officeAct->trigger();
+        QCOMPARE(fakeBackend.toggleCalls.size(), 1);
+        QCOMPARE(fakeBackend.toggleCalls[0].first, QStringLiteral("wg-office"));
+        QCOMPARE(fakeBackend.toggleCalls[0].second, true);
+
+        homeAct->trigger();
+        QCOMPARE(fakeBackend.toggleCalls.size(), 2);
+        QCOMPARE(fakeBackend.toggleCalls[1].first, QStringLiteral("wg-home"));
+        QCOMPARE(fakeBackend.toggleCalls[1].second, false);
     }
 
 private:

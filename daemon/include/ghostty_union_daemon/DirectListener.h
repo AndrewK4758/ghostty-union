@@ -71,6 +71,7 @@ public:
 
     void revokeDevice(std::string_view device_id);
     void stopAll();
+    void handleSystemWake();
 
     void tick();
     [[nodiscard]] std::vector<RelayPollEntry> pollEntries() const;
@@ -79,6 +80,7 @@ private:
     struct PeerConn {
         int fd{-1};
         int64_t created_utc_s{0};
+        int64_t last_rx_utc_s{0};
         bool authenticated{false};
         std::string device_id;
         bool allow_zlib{true};
