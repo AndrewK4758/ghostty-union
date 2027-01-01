@@ -1,6 +1,7 @@
 package com.ghosttyunion.android
 
 import com.ghosttyunion.android.input.CommandHistoryState
+import com.ghosttyunion.android.storage.AccessoryBarMode
 import com.ghosttyunion.android.storage.MobileUiPreferences
 import com.ghosttyunion.android.storage.UiPrefStore
 import org.junit.Assert.assertEquals
@@ -136,5 +137,10 @@ class CommandHistoryStoreTest {
         assertFalse(prefs.pinnedArrows())
         assertFalse(prefs.recordCommandHistory())
         assertEquals(encoded, prefs.commandHistoryRaw())
+
+        assertEquals(AccessoryBarMode.KEYS, prefs.accessoryBarMode())
+        prefs.setAccessoryBarMode(AccessoryBarMode.ARROWS)
+        assertEquals(AccessoryBarMode.ARROWS, prefs.accessoryBarMode())
+        assertEquals(AccessoryBarMode.KEYS, AccessoryBarMode.fromPref("bogus"))
     }
 }

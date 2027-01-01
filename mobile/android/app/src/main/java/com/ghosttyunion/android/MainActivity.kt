@@ -40,6 +40,7 @@ import com.ghosttyunion.android.network.SessionCallbacks
 import com.ghosttyunion.android.network.SessionStateMachine
 import com.ghosttyunion.android.network.SessionUiSnapshot
 import com.ghosttyunion.android.network.TerminalSessionSink
+import com.ghosttyunion.android.storage.AccessoryBarMode
 import com.ghosttyunion.android.storage.AndroidKeystoreCryptoEngine
 import com.ghosttyunion.android.storage.DeviceKeystoreStore
 import com.ghosttyunion.android.storage.MobileUiPreferences
@@ -68,7 +69,7 @@ class MainActivity : ComponentActivity() {
     private val quickKeyStripConfig = MutableStateFlow(QuickKeyStripConfig.defaultConfig())
     private val commandHistory = MutableStateFlow(CommandHistoryState())
     private val recordCommandHistory = MutableStateFlow(MobileUiPreferences.DEFAULT_RECORD_COMMAND_HISTORY)
-    private val pinnedArrows = MutableStateFlow(MobileUiPreferences.DEFAULT_PINNED_ARROWS)
+    private val accessoryBarMode = MutableStateFlow(AccessoryBarMode.KEYS)
     private val pairingError = MutableStateFlow<String?>(null)
     private val composerDraft = MutableStateFlow<String?>(null)
     private val allowScreenshots = MutableStateFlow(MobileUiPreferences.DEFAULT_ALLOW_SCREENSHOTS)
@@ -92,7 +93,7 @@ class MainActivity : ComponentActivity() {
         quickKeyStripConfig.value = QuickKeyStripConfig.decode(uiPrefs.quickKeyStripRaw())
         commandHistory.value = CommandHistoryState.decode(uiPrefs.commandHistoryRaw())
         recordCommandHistory.value = uiPrefs.recordCommandHistory()
-        pinnedArrows.value = uiPrefs.pinnedArrows()
+        accessoryBarMode.value = uiPrefs.accessoryBarMode()
         MobileUiPreferences.applyScreenshotPolicy(window, initialAllowScreenshots)
 
         NativeBridge.ensureLoaded()
@@ -219,7 +220,7 @@ class MainActivity : ComponentActivity() {
                 val stripCfg by quickKeyStripConfig.collectAsState()
                 val history by commandHistory.collectAsState()
                 val saveHistory by recordCommandHistory.collectAsState()
-                val pinArrows by pinnedArrows.collectAsState()
+                val barMode by accessoryBarMode.collectAsState()
                 val err by pairingError.collectAsState()
                 val draft by composerDraft.collectAsState()
                 val allowShots by allowScreenshots.collectAsState()
@@ -252,7 +253,8 @@ class MainActivity : ComponentActivity() {
                         quickKeyStripConfig = stripCfg,
                         commandHistory = history,
                         recordCommandHistory = saveHistory,
-                        pinnedArrows = pinArrows,
+                        accessoryBarMode = barMode,
+                        onAccessoryBarModeChange = ::handleAccessoryBarModeChanged,
                         composerDraft = draft,
                         displaySettings = dispSettings,
                         zoomFactor = zoom,
@@ -335,11 +337,11 @@ class MainActivity : ComponentActivity() {
                         displaySettings = dispSettings,
                         zoomFactor = zoom,
                         quickKeyStripConfig = stripCfg,
-                        pinnedArrows = pinArrows,
+                        accessoryBarMode = barMode,
                         recordCommandHistory = saveHistory,
                         commandHistoryCount = history.entries.size,
                         onQuickKeyStripConfigChange = ::handleQuickKeyStripConfigChanged,
-                        onPinnedArrowsChange = ::handlePinnedArrowsChanged,
+                        onAccessoryBarModeChange = ::handleAccessoryBarModeChanged,
                         onRecordCommandHistoryChange = ::handleRecordCommandHistoryChanged,
                         onClearCommandHistory = ::handleClearCommandHistory,
                         onFitWidthChange = ::handleFitWidthChanged,
@@ -384,9 +386,9 @@ class MainActivity : ComponentActivity() {
         quickKeyStripConfig.value = cfg
     }
 
-    private fun handlePinnedArrowsChanged(enabled: Boolean) {
-        uiPrefs.setPinnedArrows(enabled)
-        pinnedArrows.value = enabled
+    private fun handleAccessoryBarModeChanged(mode: AccessoryBarMode) {
+        uiPrefs.setAccessoryBarMode(mode)
+        accessoryBarMode.value = mode
     }
 
     private fun handleRecordCommandHistoryChanged(enabled: Boolean) {

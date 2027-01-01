@@ -16,6 +16,11 @@ extension Color {
     }
 }
 
+enum AccessoryBarMode: String {
+    case keys
+    case arrows
+}
+
 @MainActor
 final class SessionViewModel: ObservableObject, SessionStateDelegate {
     @Published var snapshot = SessionSnapshot()
@@ -25,7 +30,7 @@ final class SessionViewModel: ObservableObject, SessionStateDelegate {
     @Published var ctrlState: StickyModifierState = .off
     @Published var altState: StickyModifierState = .off
     @Published var bufferedPromptMode = true
-    @Published var pinnedArrows = true
+    @Published var accessoryBarMode: AccessoryBarMode = .keys
     @Published var recordHistory = true
     @Published var allowScreenshots = false
     @Published var pairingError: String?

@@ -243,34 +243,65 @@ struct SessionView: View {
     }
 
     private var accessoryBar: some View {
-        HStack(spacing: 5) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    ForEach(viewModel.stripConfig.items) { item in
-                        Button {
-                            handleStripItem(item)
-                        } label: {
-                            Text(itemLabel(item))
-                                .font(.system(.caption, design: .monospaced))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .background(itemBg(item))
-                                .foregroundStyle(.white)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                        }
-                    }
+        let isArrows = viewModel.accessoryBarMode == .arrows
+        let arrowIds: Set<String> = ["left", "down", "up", "right"]
+        let keyItems = viewModel.stripConfig.items.filter { !arrowIds.contains($0.id) }
+        return HStack(spacing: 5) {
+            Menu {
+                Button {
+                    viewModel.accessoryBarMode = .keys
+                } label: {
+                    Label("Quick Keys (Esc, Tab, Ctrl...)", systemImage: !isArrows ? "checkmark" : "")
                 }
+                Button {
+                    viewModel.accessoryBarMode = .arrows
+                } label: {
+                    Label("Arrows (← ↑ ↓ →)", systemImage: isArrows ? "checkmark" : "")
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(isArrows ? "Arrows" : "Keys")
+                        .font(.caption2.weight(.semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 9)
+                .background(isArrows ? Color.solarAccent.opacity(0.2) : Color.borderSubtle.opacity(0.55))
+                .foregroundStyle(isArrows ? Color.solarAccent : Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
-            if viewModel.pinnedArrows {
-                Divider()
-                    .frame(height: 24)
-                    .background(Color.borderSubtle)
-                HStack(spacing: 3) {
-                    arrowButton("←", key: .arrowLeft)
-                    arrowButton("↑", key: .arrowUp)
-                    arrowButton("↓", key: .arrowDown)
-                    arrowButton("→", key: .arrowRight)
+            Divider()
+                .frame(height: 24)
+                .background(Color.borderSubtle)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    if isArrows {
+                        arrowButton("←", key: .arrowLeft)
+                        arrowButton("↑", key: .arrowUp)
+                        arrowButton("↓", key: .arrowDown)
+                        arrowButton("→", key: .arrowRight)
+                        accessoryKeyButton("Enter", key: .enter)
+                        accessoryKeyButton("Esc", key: .esc)
+                        accessoryKeyButton("PgUp", key: .pageUp)
+                        accessoryKeyButton("PgDn", key: .pageDown)
+                    } else {
+                        ForEach(keyItems) { item in
+                            Button {
+                                handleStripItem(item)
+                            } label: {
+                                Text(itemLabel(item))
+                                    .font(.system(.caption, design: .monospaced))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .background(itemBg(item))
+                                    .foregroundStyle(Color.white)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -279,15 +310,29 @@ struct SessionView: View {
         .background(Color.bgSurface)
     }
 
+    private func accessoryKeyButton(_ label: String, key: AccessoryKey) -> some View {
+        Button {
+            viewModel.sendAccessory(key)
+        } label: {
+            Text(label)
+                .font(.system(.caption, design: .monospaced))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color.borderSubtle.opacity(0.55))
+                .foregroundStyle(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
     private func arrowButton(_ label: String, key: AccessoryKey) -> some View {
         Button {
             viewModel.sendAccessory(key)
         } label: {
             Text(label)
                 .font(.system(.subheadline, design: .monospaced))
-                .frame(width: 32, height: 34)
+                .frame(width: 42, height: 34)
                 .background(Color.borderSubtle.opacity(0.6))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.white)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
         }
     }
@@ -524,7 +569,10 @@ private struct MobileSettingsView: View {
         NavigationStack {
             Form {
                 Section("Terminal & Input") {
-                    Toggle("Pinned arrow keys", isOn: $viewModel.pinnedArrows)
+                    Picker("Accessory bar", selection: $viewModel.accessoryBarMode) {
+                        Text("Quick Keys").tag(AccessoryBarMode.keys)
+                        Text("Arrows").tag(AccessoryBarMode.arrows)
+                    }
                     Toggle("Save command history", isOn: $viewModel.recordHistory)
                     if !viewModel.commandHistory.entries.isEmpty {
                         Button("Clear command history (\(viewModel.commandHistory.entries.count))", role: .destructive) {

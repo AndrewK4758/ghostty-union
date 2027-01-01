@@ -54,6 +54,16 @@ class SharedPreferencesBooleanStore(
     }
 }
 
+enum class AccessoryBarMode(val prefValue: String) {
+    KEYS("keys"),
+    ARROWS("arrows");
+
+    companion object {
+        fun fromPref(raw: String): AccessoryBarMode =
+            if (raw.equals(ARROWS.prefValue, ignoreCase = true)) ARROWS else KEYS
+    }
+}
+
 data class TerminalDisplaySettings(
     val fitWidth: Boolean = MobileUiPreferences.DEFAULT_FIT_WIDTH,
     val minColumns: Int = MobileUiPreferences.DEFAULT_MIN_COLUMNS,
@@ -138,6 +148,13 @@ class MobileUiPreferences(
         store.putBoolean(KEY_PINNED_ARROWS, enabled)
     }
 
+    fun accessoryBarMode(): AccessoryBarMode =
+        AccessoryBarMode.fromPref(store.getString(KEY_ACCESSORY_BAR_MODE, AccessoryBarMode.KEYS.prefValue))
+
+    fun setAccessoryBarMode(mode: AccessoryBarMode) {
+        store.putString(KEY_ACCESSORY_BAR_MODE, mode.prefValue)
+    }
+
     fun displaySettings(): TerminalDisplaySettings = TerminalDisplaySettings(
         fitWidth = fitWidth(),
         minColumns = minColumns(),
@@ -172,6 +189,7 @@ class MobileUiPreferences(
 
         const val KEY_PINNED_ARROWS = "input_pinned_arrows"
         const val DEFAULT_PINNED_ARROWS = true
+        const val KEY_ACCESSORY_BAR_MODE = "input_accessory_bar_mode_v1"
 
         fun sanitizeMinColumns(cols: Int): Int =
             if (cols in MIN_COLUMN_OPTIONS) cols else DEFAULT_MIN_COLUMNS

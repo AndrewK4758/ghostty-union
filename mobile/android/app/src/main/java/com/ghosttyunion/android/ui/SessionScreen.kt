@@ -57,6 +57,7 @@ import com.ghosttyunion.android.model.TabGroup
 import com.ghosttyunion.android.model.activeTopBarLabel
 import com.ghosttyunion.android.model.groupPanesByTab
 import com.ghosttyunion.android.network.SessionUiSnapshot
+import com.ghosttyunion.android.storage.AccessoryBarMode
 import com.ghosttyunion.android.storage.TerminalDisplaySettings
 
 internal fun shouldShowRetryAction(status: ConnectionStatus): Boolean =
@@ -73,7 +74,8 @@ fun SessionScreen(
     quickKeyStripConfig: QuickKeyStripConfig = QuickKeyStripConfig.defaultConfig(),
     commandHistory: CommandHistoryState = CommandHistoryState(),
     recordCommandHistory: Boolean = true,
-    pinnedArrows: Boolean = true,
+    accessoryBarMode: AccessoryBarMode = AccessoryBarMode.KEYS,
+    onAccessoryBarModeChange: (AccessoryBarMode) -> Unit = {},
     composerDraft: String?,
     displaySettings: TerminalDisplaySettings = TerminalDisplaySettings(),
     zoomFactor: Float = 1f,
@@ -256,7 +258,8 @@ fun SessionScreen(
             ctrlState = ctrlState,
             altState = altState,
             stripConfig = quickKeyStripConfig,
-            pinnedArrows = pinnedArrows,
+            accessoryBarMode = accessoryBarMode,
+            onAccessoryBarModeChange = onAccessoryBarModeChange,
             onTapCtrl = onTapCtrl,
             onTapAlt = onTapAlt,
             onAccessoryKey = onAccessoryKey,

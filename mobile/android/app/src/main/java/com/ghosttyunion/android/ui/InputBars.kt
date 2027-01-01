@@ -23,10 +23,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,6 +73,7 @@ import com.ghosttyunion.android.input.QuickKeyItem
 import com.ghosttyunion.android.input.QuickKeyStripConfig
 import com.ghosttyunion.android.input.StickyAltState
 import com.ghosttyunion.android.input.StickyCtrlState
+import com.ghosttyunion.android.storage.AccessoryBarMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -327,7 +332,8 @@ internal fun ThumbAccessoryBar(
     ctrlState: StickyCtrlState,
     altState: StickyAltState = StickyAltState.OFF,
     stripConfig: QuickKeyStripConfig = QuickKeyStripConfig.defaultConfig(),
-    pinnedArrows: Boolean = true,
+    accessoryBarMode: AccessoryBarMode = AccessoryBarMode.KEYS,
+    onAccessoryBarModeChange: (AccessoryBarMode) -> Unit = {},
     onTapCtrl: () -> Unit,
     onTapAlt: () -> Unit = {},
     onAccessoryKey: (AccessoryKey) -> Unit,
@@ -336,6 +342,8 @@ internal fun ThumbAccessoryBar(
     onToggleKeyboard: () -> Unit = {},
     onCustomizeStrip: () -> Unit = {}
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val isArrows = accessoryBarMode == AccessoryBarMode.ARROWS
     val ctrlColor = when (ctrlState) {
         StickyCtrlState.OFF -> Color(0xFF242A36)
         StickyCtrlState.ARMED_ONCE -> Color(0xFFB45309)
@@ -352,11 +360,7 @@ internal fun ThumbAccessoryBar(
         QuickKeyStripConfig.ID_UP,
         QuickKeyStripConfig.ID_RIGHT
     )
-    val visibleItems = if (pinnedArrows) {
-        stripConfig.items.filterNot { it is QuickKeyItem.BuiltIn && it.id in arrowIds }
-    } else {
-        stripConfig.items
-    }
+    val keyItems = stripConfig.items.filterNot { it is QuickKeyItem.BuiltIn && it.id in arrowIds }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -364,66 +368,170 @@ internal fun ThumbAccessoryBar(
             .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box {
+            Surface(
+                color = if (isArrows) Color(0xFF3A2D1E) else Color(0xFF242B3A),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (isArrows) SolarAccent else Color(0xFF3A465C)
+                ),
+                modifier = Modifier
+                    .height(38.dp)
+                    .clickable { menuExpanded = true }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                ) {
+                    Text(
+                        text = if (isArrows) "Arrows" else "Keys",
+                        color = if (isArrows) SolarAccent else Color(0xFFE6E9EF),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Switch accessory keys",
+                        tint = if (isArrows) SolarAccent else Color(0xFF9AA4B2),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = Color(0xFF1E2430)
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Quick Keys  (Esc, Tab, Ctrl, Alt, Paste…)",
+                            color = if (!isArrows) SolarAccent else Color(0xFFE6E9EF),
+                            fontSize = 13.sp,
+                            fontWeight = if (!isArrows) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    },
+                    trailingIcon = if (!isArrows) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = SolarAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onAccessoryBarModeChange(AccessoryBarMode.KEYS)
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Arrows  (← ↑ ↓ →, Enter, Esc, PgUp/Dn)",
+                            color = if (isArrows) SolarAccent else Color(0xFFE6E9EF),
+                            fontSize = 13.sp,
+                            fontWeight = if (isArrows) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    },
+                    trailingIcon = if (isArrows) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = SolarAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onAccessoryBarModeChange(AccessoryBarMode.ARROWS)
+                    }
+                )
+            }
+        }
+        Spacer(Modifier.width(5.dp))
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(26.dp)
+                .background(Color(0xFF2E3749))
+        )
+        Spacer(Modifier.width(5.dp))
         LazyRow(
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            items(visibleItems, key = { it.id }) { item ->
-                when (item) {
-                    is QuickKeyItem.BuiltIn -> when (item.id) {
-                        QuickKeyStripConfig.ID_KEYBOARD -> AccKeyButton("⌨", onClick = onToggleKeyboard)
-                        QuickKeyStripConfig.ID_CTRL -> AccKeyButton(
-                            label = if (ctrlState == StickyCtrlState.LOCKED) "CTRL*" else "Ctrl",
-                            bgColor = ctrlColor,
-                            onClick = onTapCtrl
-                        )
-                        QuickKeyStripConfig.ID_ALT -> AccKeyButton(
-                            label = if (altState == StickyAltState.LOCKED) "ALT*" else "Alt",
-                            bgColor = altColor,
-                            onClick = onTapAlt
-                        )
-                        QuickKeyStripConfig.ID_PASTE -> AccKeyButton("Paste", onClick = onPasteClipboard)
-                        else -> {
-                            val spec = QuickKeyStripConfig.ALL_BUILT_IN_BY_ID[item.id]
-                            val key = spec?.accessoryKey
-                            if (spec != null && key != null) {
-                                if (key == AccessoryKey.ARROW_LEFT ||
-                                    key == AccessoryKey.ARROW_DOWN ||
-                                    key == AccessoryKey.ARROW_UP ||
-                                    key == AccessoryKey.ARROW_RIGHT
-                                ) {
-                                    RepeatableKeyButton(spec.label) { onAccessoryKey(key) }
-                                } else {
+            if (isArrows) {
+                item(key = "__arrow_left__") {
+                    RepeatableKeyButton("←", widthDp = 44) { onAccessoryKey(AccessoryKey.ARROW_LEFT) }
+                }
+                item(key = "__arrow_up__") {
+                    RepeatableKeyButton("↑", widthDp = 44) { onAccessoryKey(AccessoryKey.ARROW_UP) }
+                }
+                item(key = "__arrow_down__") {
+                    RepeatableKeyButton("↓", widthDp = 44) { onAccessoryKey(AccessoryKey.ARROW_DOWN) }
+                }
+                item(key = "__arrow_right__") {
+                    RepeatableKeyButton("→", widthDp = 44) { onAccessoryKey(AccessoryKey.ARROW_RIGHT) }
+                }
+                item(key = "__arrow_enter__") {
+                    AccKeyButton("Enter") { onAccessoryKey(AccessoryKey.ENTER) }
+                }
+                item(key = "__arrow_esc__") {
+                    AccKeyButton("Esc") { onAccessoryKey(AccessoryKey.ESC) }
+                }
+                item(key = "__arrow_pgup__") {
+                    AccKeyButton("PgUp") { onAccessoryKey(AccessoryKey.PAGE_UP) }
+                }
+                item(key = "__arrow_pgdn__") {
+                    AccKeyButton("PgDn") { onAccessoryKey(AccessoryKey.PAGE_DOWN) }
+                }
+                item(key = "__arrow_kb__") {
+                    AccKeyButton("⌨", onClick = onToggleKeyboard)
+                }
+            } else {
+                items(keyItems, key = { it.id }) { item ->
+                    when (item) {
+                        is QuickKeyItem.BuiltIn -> when (item.id) {
+                            QuickKeyStripConfig.ID_KEYBOARD -> AccKeyButton("⌨", onClick = onToggleKeyboard)
+                            QuickKeyStripConfig.ID_CTRL -> AccKeyButton(
+                                label = if (ctrlState == StickyCtrlState.LOCKED) "CTRL*" else "Ctrl",
+                                bgColor = ctrlColor,
+                                onClick = onTapCtrl
+                            )
+                            QuickKeyStripConfig.ID_ALT -> AccKeyButton(
+                                label = if (altState == StickyAltState.LOCKED) "ALT*" else "Alt",
+                                bgColor = altColor,
+                                onClick = onTapAlt
+                            )
+                            QuickKeyStripConfig.ID_PASTE -> AccKeyButton("Paste", onClick = onPasteClipboard)
+                            else -> {
+                                val spec = QuickKeyStripConfig.ALL_BUILT_IN_BY_ID[item.id]
+                                val key = spec?.accessoryKey
+                                if (spec != null && key != null) {
                                     AccKeyButton(spec.label) { onAccessoryKey(key) }
                                 }
                             }
                         }
+                        is QuickKeyItem.Snippet -> AccKeyButton(
+                            label = item.label,
+                            bgColor = Color(0xFF28344B),
+                            onClick = { onSnippet(item.text, item.sendEnter) }
+                        )
                     }
-                    is QuickKeyItem.Snippet -> AccKeyButton(
-                        label = item.label,
-                        bgColor = Color(0xFF28344B),
-                        onClick = { onSnippet(item.text, item.sendEnter) }
-                    )
                 }
-            }
-            item(key = "__customize__") {
-                AccKeyButton("✎", bgColor = Color(0xFF1E2430), onClick = onCustomizeStrip)
-            }
-        }
-        if (pinnedArrows) {
-            Spacer(Modifier.width(5.dp))
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(26.dp)
-                    .background(Color(0xFF2E3749))
-            )
-            Spacer(Modifier.width(5.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                RepeatableKeyButton("←") { onAccessoryKey(AccessoryKey.ARROW_LEFT) }
-                RepeatableKeyButton("↑") { onAccessoryKey(AccessoryKey.ARROW_UP) }
-                RepeatableKeyButton("↓") { onAccessoryKey(AccessoryKey.ARROW_DOWN) }
-                RepeatableKeyButton("→") { onAccessoryKey(AccessoryKey.ARROW_RIGHT) }
+                item(key = "__customize__") {
+                    AccKeyButton("✎", bgColor = Color(0xFF1E2430), onClick = onCustomizeStrip)
+                }
             }
         }
     }
@@ -432,6 +540,7 @@ internal fun ThumbAccessoryBar(
 @Composable
 private fun RepeatableKeyButton(
     label: String,
+    widthDp: Int = 34,
     onStep: () -> Unit
 ) {
     val currentOnStep by rememberUpdatedState(onStep)
@@ -442,7 +551,7 @@ private fun RepeatableKeyButton(
         color = if (pressed) Color(0xFF3A465C) else Color(0xFF242A36),
         shape = RoundedCornerShape(8.dp),
         modifier = Modifier
-            .size(width = 34.dp, height = 38.dp)
+            .size(width = widthDp.dp, height = 38.dp)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
