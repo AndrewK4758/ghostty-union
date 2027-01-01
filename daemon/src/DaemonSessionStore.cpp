@@ -95,6 +95,7 @@ proto::Result<SessionActionResult> DaemonSessionStore::spawnPane(
     auto pane = std::make_unique<DaemonPane>(
         req.pane_id, req.cwd, req.history_path, req.cols, req.rows,
         ring_capacity_bytes_, std::move(pty));
+    pane->setMinCommandNotifyMs(min_command_notify_ms_);
     if (auto init = pane->initializeTerminal(); !init) return init.error();
 
     PtyLaunchSpec spec{req.program, req.argv, req.env, req.cwd, req.cols, req.rows};

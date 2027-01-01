@@ -453,6 +453,16 @@ size_t RelayBridge::readyConnectionCount() const noexcept {
     return n;
 }
 
+bool RelayBridge::hasReadyDevice(std::string_view device_id) const noexcept {
+    auto is_open = [](const std::unique_ptr<IWsConnection> &ws) noexcept {
+        return ws && ws->state() == WsConnState::Open;
+    };
+    const auto it = device_slots_.find(std::string(device_id));
+    if (it == device_slots_.end()) return false;
+    return is_open(it->second.primary.ws) ||
+           (it->second.overlap && is_open(it->second.overlap->ws));
+}
+
 uint64_t RelayBridge::currentEpochForDevice(std::string_view device_id) const noexcept {
     auto it = device_slots_.find(std::string(device_id));
     return it == device_slots_.end() ? 0 : it->second.primary.epoch;

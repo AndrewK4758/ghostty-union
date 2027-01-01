@@ -10,7 +10,7 @@ namespace GhosttyUnionConfig::Detail {
 /**
  * Validates a relay WebSocket URL strictly (`wss://`, no userinfo/query/fragment/control
  * characters, <= 2048 bytes). Plaintext `ws://` is rejected unless `allowLoopbackWs` is
- * explicitly enabled by tests and the host is loopback (`localhost`, `127.0.0.1`, `::1`).
+ * explicitly enabled by tests and the host is loopback (`127.0.0.1`, `[::1]`).
  */
 [[nodiscard]] bool isValidRelayUrl(const QString &url,
                                    bool allowLoopbackWs = false,

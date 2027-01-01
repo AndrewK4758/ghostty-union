@@ -164,6 +164,10 @@ final class SessionViewModel: ObservableObject, SessionStateDelegate {
         }
     }
 
+    func sendClipboardPaste(_ text: String, allowUnsafe: Bool = false) {
+        _ = stateMachine.sendClipboardPaste(text, allowUnsafe: allowUnsafe)
+    }
+
     func sendSnippet(_ item: QuickKeyItem) {
         let bytes = stateMachine.keyEncoder.encodePromptComposerSubmit(item.text, submitEnter: item.sendEnter)
         stateMachine.sendUserInput(bytes)

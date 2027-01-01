@@ -255,6 +255,28 @@ Result<std::vector<uint8_t>> encodeFrame(const FrameVariant &frame) {
         w.writeU16BE(f->cols);
         w.writeU16BE(f->rows);
         w.writeU8(f->split_vertical ? 1 : 0);
+    } else if (const auto *f = std::get_if<PaneNotificationFrame>(&frame)) {
+        type = FrameType::PaneNotification;
+        const uint8_t kind_u8 = static_cast<uint8_t>(f->kind);
+        if (kind_u8 > static_cast<uint8_t>(PaneNotificationKind::TerminalNotification)) {
+            return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
+                                                "invalid pane notification kind");
+        }
+        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        w.writeU8(kind_u8);
+        w.writeU8(f->has_exit_code ? 1 : 0);
+        w.writeU32BE(static_cast<uint32_t>(f->exit_code));
+        if (hasAsciiControlChar(f->title) || hasAsciiControlChar(f->body)) {
+            return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
+                                                "pane notification text contains control chars");
+        }
+        if (auto r = w.writeUtf8String16(f->title, kMaxNotificationTitleBytes); !r) {
+            return r.error();
+        }
+        if (auto r = w.writeUtf8String16(f->body, kMaxNotificationBodyBytes); !r) {
+            return r.error();
+        }
+        w.writeU64BE(f->event_id);
     } else {
         auto local = encodeLocalPayload(frame, type);
         if (!local) return local.error();

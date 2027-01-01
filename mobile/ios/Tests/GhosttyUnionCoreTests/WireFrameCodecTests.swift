@@ -55,5 +55,30 @@ final class WireFrameCodecTests: XCTestCase {
         ) {
             XCTFail("Expected CreateTab non-empty target rejection")
         }
+
+        XCTAssertTrue(WireFrameCodec.isRemoteWireFrameType(0x11))
+        XCTAssertFalse(WireFrameCodec.isRemoteWireFrameType(0x12))
+        guard case .success(let notifBytes) = WireFrameCodec.encode(
+            .paneNotification(
+                paneId: uuid,
+                kind: .commandFinished,
+                hasExitCode: true,
+                exitCode: -3,
+                title: "Command failed",
+                body: "make test",
+                eventId: 77
+            )
+        ),
+              case .success(.paneNotification(let np, let nk, let nhe, let nec, let nt, let nb, let neid)) =
+                WireFrameCodec.decode(notifBytes) else {
+            return XCTFail("PaneNotification round-trip failed")
+        }
+        XCTAssertEqual(np, uuid)
+        XCTAssertEqual(nk, .commandFinished)
+        XCTAssertTrue(nhe)
+        XCTAssertEqual(nec, -3)
+        XCTAssertEqual(nt, "Command failed")
+        XCTAssertEqual(nb, "make test")
+        XCTAssertEqual(neid, 77)
     }
 }

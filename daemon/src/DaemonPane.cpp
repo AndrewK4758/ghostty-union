@@ -55,6 +55,10 @@ proto::Result<void> DaemonPane::initializeTerminal() {
                          reinterpret_cast<const void *>(&DaemonPane::onReset));
     ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT,
                          reinterpret_cast<const void *>(&DaemonPane::onSemanticPrompt));
+    ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
+                         reinterpret_cast<const void *>(&DaemonPane::onDesktopNotification));
+    ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_BELL,
+                         reinterpret_cast<const void *>(&DaemonPane::onBell));
     return {};
 }
 
@@ -218,11 +222,30 @@ bool DaemonPane::pollProcessExit() {
     if (exited_ || !pty_) return false;
     const PtyExitStatus st = pty_->pollExit();
     if (st.exited) {
+        std::lock_guard<std::mutex> lock(vt_mutex_);
         exited_ = true;
         exit_code_ = st.exit_code;
+        enqueueNotificationLocked(
+            proto::PaneNotificationKind::CommandFinished,
+            true,
+            exit_code_,
+            "Pane exited",
+            fallbackNotificationBodyLocked());
         return true;
     }
     return false;
+}
+
+std::vector<proto::PaneNotificationFrame> DaemonPane::drainNotifications() {
+    std::lock_guard<std::mutex> lock(vt_mutex_);
+    std::vector<proto::PaneNotificationFrame> out;
+    out.swap(pending_notifications_);
+    return out;
+}
+
+void DaemonPane::setMinCommandNotifyMs(uint32_t ms) noexcept {
+    std::lock_guard<std::mutex> lock(vt_mutex_);
+    min_command_notify_ms_ = ms;
 }
 
 void DaemonPane::terminateProcess(int signal_num) {

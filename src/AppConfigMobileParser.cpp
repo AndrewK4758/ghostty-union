@@ -45,9 +45,9 @@ void warnUnknownKeys(QList<ConfigDiagnostic> &diags,
 
 bool isLoopbackHost(const QString &host) {
     const QString lower = host.trimmed().toLower();
-    return lower == QLatin1String("localhost") ||
-           lower == QLatin1String("127.0.0.1") ||
-           lower == QLatin1String("::1");
+    return lower == QLatin1String("127.0.0.1") ||
+           lower == QLatin1String("::1") ||
+           lower == QLatin1String("[::1]");
 }
 
 } // namespace
