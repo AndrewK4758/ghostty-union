@@ -114,6 +114,9 @@ QByteArray generateStarterConfigTemplate() {
 # Optional [mobile] table:
 #   relay_url = ""                  # wss:// relay URL (GHOSTTY_UNION_RELAY_URL takes precedence)
 #   idle_timeout_minutes = 30       # 1 .. 240
+#   allow_remote_pane_manage = true # Allow paired phones to create tabs/splits and close exited panes
+#   direct_listen = ""              # Optional LAN/WireGuard Noise_IK TCP bind host:port (disabled when empty)
+#   direct_advertise = ""           # Optional host:port advertised to newly paired phones as &direct=
 
 [telemetry]
 # visible = true

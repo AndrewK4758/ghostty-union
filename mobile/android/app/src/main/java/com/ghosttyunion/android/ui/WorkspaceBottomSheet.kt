@@ -20,15 +20,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,6 +69,9 @@ internal fun WorkspaceBottomSheet(
     activePaneId: String?,
     focusedTabId: String?,
     onSelectPane: (String) -> Unit,
+    onCreateTab: () -> Unit = {},
+    onSplitPane: (String) -> Unit = {},
+    onCloseExitedPane: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -105,6 +112,7 @@ internal fun WorkspaceBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
         ) {
+            val exitedPaneIds = tabs.flatMap { it.panes }.filter { !it.alive }.map { it.paneId }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -112,17 +120,48 @@ internal fun WorkspaceBottomSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "Workspace Tabs",
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = workspaceSheetSummary(tabs),
-                    color = Color(0xFF9AA4B2),
-                    fontSize = 12.sp
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Workspace Tabs",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = workspaceSheetSummary(tabs),
+                        color = Color(0xFF9AA4B2),
+                        fontSize = 12.sp
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (exitedPaneIds.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                exitedPaneIds.forEach(onCloseExitedPane)
+                                onDismiss()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text("Clean Exited", color = Color(0xFFF87171), fontSize = 12.sp)
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            onCreateTab()
+                            onDismiss()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "New tab",
+                            tint = SolarAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Text("Tab", color = SolarAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
             HorizontalDivider(color = SheetDivider)
 
@@ -156,6 +195,14 @@ internal fun WorkspaceBottomSheet(
                             WorkspacePaneRow(
                                 pane = pane,
                                 isActive = pane.paneId == activePaneId,
+                                onSplit = {
+                                    onSplitPane(pane.paneId)
+                                    onDismiss()
+                                },
+                                onCloseExited = {
+                                    onCloseExitedPane(pane.paneId)
+                                    onDismiss()
+                                },
                                 onClick = {
                                     onSelectPane(pane.paneId)
                                     onDismiss()
@@ -226,6 +273,8 @@ private fun TabSectionHeader(
 private fun WorkspacePaneRow(
     pane: PaneSummary,
     isActive: Boolean,
+    onSplit: () -> Unit,
+    onCloseExited: () -> Unit,
     onClick: () -> Unit
 ) {
     val primaryLabel = paneDisplayLabel(pane)
@@ -289,14 +338,44 @@ private fun WorkspacePaneRow(
         }
         if (!pane.alive) {
             Spacer(Modifier.width(10.dp))
-            Surface(color = Color(0xFF3E1E24), shape = RoundedCornerShape(10.dp)) {
-                Text(
-                    text = "Exited",
-                    color = Color(0xFFF87171),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+            Surface(
+                color = Color(0xFF3E1E24),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.clickable(onClick = onCloseExited)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "Clean",
+                        color = Color(0xFFF87171),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Remove exited pane",
+                        tint = Color(0xFFF87171),
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        } else {
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                color = Color(0xFF28344B),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.clickable(onClick = onSplit)
+            ) {
+                Text(
+                    text = "Split",
+                    color = Color(0xFF93C5FD),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
         }

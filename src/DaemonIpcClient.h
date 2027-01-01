@@ -49,7 +49,11 @@ public:
     bool sendLeaseRelease(const ghostty_union::proto::LeaseReleaseFrame &frame);
     bool sendDetachPane(const QString &paneId);
     bool sendTerminatePane(const QString &paneId, int32_t signal = 15);
-    bool sendConfigUpdate(const QString &relayUrl, uint32_t idleTimeoutMinutes, bool daemonEnabled);
+    bool sendConfigUpdate(const QString &relayUrl,
+                          uint32_t idleTimeoutMinutes,
+                          bool daemonEnabled,
+                          bool allowRemotePaneManage = true,
+                          const QString &directListen = {});
     bool sendPairControl(const ghostty_union::proto::LocalPairControlFrame &frame);
     bool sendWorkspaceState(const ghostty_union::proto::WorkspaceStateFrame &frame);
     bool sendWorkspaceLayout(const ghostty_union::proto::LocalWorkspaceLayoutFrame &frame);
@@ -77,6 +81,11 @@ Q_SIGNALS:
     void inputAckReceived(const QString &paneId, const QString &clientInstanceId, uint64_t lastAppliedSeq);
     void workspaceStateReceived(const ghostty_union::proto::WorkspaceStateFrame &frame);
     void pairControlReceived(const ghostty_union::proto::LocalPairControlFrame &frame);
+    void remotePaneManageRequested(uint8_t op,
+                                   const QString &targetPaneId,
+                                   uint16_t cols,
+                                   uint16_t rows,
+                                   bool splitVertical);
     void errorReceived(uint16_t code, const QString &reason);
 
 private:

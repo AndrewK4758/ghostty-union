@@ -45,7 +45,10 @@ import com.ghosttyunion.android.input.AccessoryKey
 import com.ghosttyunion.android.input.DirectInputAction
 import com.ghosttyunion.android.input.DirectInputProcessor
 import com.ghosttyunion.android.input.PromptInputController
+import com.ghosttyunion.android.input.QuickKeyStripConfig
+import com.ghosttyunion.android.input.StickyAltState
 import com.ghosttyunion.android.input.StickyCtrlState
+import com.ghosttyunion.android.model.ActiveTransportMode
 import com.ghosttyunion.android.model.ConnectionStatus
 import com.ghosttyunion.android.model.LeaseHolder
 import com.ghosttyunion.android.model.PaneSummary
@@ -65,16 +68,24 @@ internal fun shouldShowRetryAction(status: ConnectionStatus): Boolean =
 fun SessionScreen(
     snapshot: SessionUiSnapshot,
     ctrlState: StickyCtrlState,
+    altState: StickyAltState = StickyAltState.OFF,
+    quickKeyStripConfig: QuickKeyStripConfig = QuickKeyStripConfig.defaultConfig(),
     composerDraft: String?,
     displaySettings: TerminalDisplaySettings = TerminalDisplaySettings(),
     zoomFactor: Float = 1f,
     onComposerDraftConsumed: () -> Unit,
     onSelectPane: (String) -> Unit,
+    onCreateTab: () -> Unit = {},
+    onSplitPane: (String) -> Unit = {},
+    onCloseExitedPane: (String) -> Unit = {},
     onTapCtrl: () -> Unit,
+    onTapAlt: () -> Unit = {},
     onAccessoryKey: (AccessoryKey) -> Unit,
     onQuickText: (String) -> Unit,
+    onSnippet: (text: String, sendEnter: Boolean) -> Unit = { _, _ -> },
     onSubmitComposer: (String) -> Unit,
     onPasteClipboard: () -> Unit,
+    onCopySelection: (String) -> Unit = {},
     onTakeControl: () -> Unit,
     onZoomFactorChange: (Float) -> Unit = {},
     onFontSizeDpChange: (Float) -> Unit = {},
@@ -86,6 +97,7 @@ fun SessionScreen(
     onDebouncedResize: (Int, Int) -> Unit,
     onReconnect: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onOpenHostSwitcher: () -> Unit = {},
     bufferedPromptMode: Boolean = true,
     onBufferedPromptModeChange: (Boolean) -> Unit = {},
     onDisconnect: () -> Unit
@@ -135,6 +147,7 @@ fun SessionScreen(
             onTakeControl = onTakeControl,
             onReconnect = onReconnect,
             onOpenSettings = onOpenSettings,
+            onOpenHostSwitcher = onOpenHostSwitcher,
             onDisconnect = onDisconnect
         )
 
@@ -158,7 +171,8 @@ fun SessionScreen(
                 onViewportDimensionsMeasured = onViewportDimensionsMeasured,
                 onDebouncedGridResize = onDebouncedResize,
                 onTapCanvas = focusAndShowKeyboard,
-                onScrollToBottom = onScrollToBottom
+                onScrollToBottom = onScrollToBottom,
+                onCopySelection = onCopySelection
             )
             if (snapshot.status == ConnectionStatus.CONNECTED && snapshot.panes.isEmpty()) {
                 Text(
@@ -217,10 +231,15 @@ fun SessionScreen(
 
         ThumbAccessoryBar(
             ctrlState = ctrlState,
+            altState = altState,
+            stripConfig = quickKeyStripConfig,
             onTapCtrl = onTapCtrl,
+            onTapAlt = onTapAlt,
             onAccessoryKey = onAccessoryKey,
+            onSnippet = onSnippet,
             onPasteClipboard = onPasteClipboard,
-            onToggleKeyboard = focusAndShowKeyboard
+            onToggleKeyboard = focusAndShowKeyboard,
+            onCustomizeStrip = onOpenSettings
         )
     }
 
@@ -230,6 +249,9 @@ fun SessionScreen(
             activePaneId = snapshot.activePaneId,
             focusedTabId = sheetFocusedTabId,
             onSelectPane = onSelectPane,
+            onCreateTab = onCreateTab,
+            onSplitPane = onSplitPane,
+            onCloseExitedPane = onCloseExitedPane,
             onDismiss = { workspaceSheetOpen = false }
         )
     }
@@ -245,6 +267,7 @@ private fun TopStatusAndTabsBar(
     onTakeControl: () -> Unit,
     onReconnect: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenHostSwitcher: () -> Unit,
     onDisconnect: () -> Unit
 ) {
     Column(
@@ -345,10 +368,21 @@ private fun TopStatusAndTabsBar(
                 )
             }
             TextButton(
-                onClick = onDisconnect,
+                onClick = onOpenHostSwitcher,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
             ) {
-                Text("Hosts", color = Color(0xFF9AA4B2), fontSize = 12.sp)
+                val transportTag = when (snapshot.activeTransportMode) {
+                    ActiveTransportMode.DIRECT -> " · D"
+                    ActiveTransportMode.RELAY -> " · R"
+                    ActiveTransportMode.NONE -> ""
+                }
+                Text(
+                    text = (snapshot.hostName.ifBlank { "Hosts" }) + transportTag + " ▾",
+                    color = Color(0xFFB4BCC8),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 

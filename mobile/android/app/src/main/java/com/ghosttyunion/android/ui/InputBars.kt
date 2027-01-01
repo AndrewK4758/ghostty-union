@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -52,6 +53,9 @@ import androidx.compose.ui.unit.sp
 import com.ghosttyunion.android.input.AccessoryKey
 import com.ghosttyunion.android.input.DirectInputProcessor
 import com.ghosttyunion.android.input.PromptInputController
+import com.ghosttyunion.android.input.QuickKeyItem
+import com.ghosttyunion.android.input.QuickKeyStripConfig
+import com.ghosttyunion.android.input.StickyAltState
 import com.ghosttyunion.android.input.StickyCtrlState
 
 @Composable
@@ -247,15 +251,25 @@ internal fun InlinePromptBar(
 @Composable
 internal fun ThumbAccessoryBar(
     ctrlState: StickyCtrlState,
+    altState: StickyAltState = StickyAltState.OFF,
+    stripConfig: QuickKeyStripConfig = QuickKeyStripConfig.defaultConfig(),
     onTapCtrl: () -> Unit,
+    onTapAlt: () -> Unit = {},
     onAccessoryKey: (AccessoryKey) -> Unit,
+    onSnippet: (text: String, sendEnter: Boolean) -> Unit = { _, _ -> },
     onPasteClipboard: () -> Unit,
-    onToggleKeyboard: () -> Unit = {}
+    onToggleKeyboard: () -> Unit = {},
+    onCustomizeStrip: () -> Unit = {}
 ) {
     val ctrlColor = when (ctrlState) {
         StickyCtrlState.OFF -> Color(0xFF242A36)
         StickyCtrlState.ARMED_ONCE -> Color(0xFFB45309)
         StickyCtrlState.LOCKED -> Color(0xFFDC2626)
+    }
+    val altColor = when (altState) {
+        StickyAltState.OFF -> Color(0xFF242A36)
+        StickyAltState.ARMED_ONCE -> Color(0xFFB45309)
+        StickyAltState.LOCKED -> Color(0xFFDC2626)
     }
     LazyRow(
         modifier = Modifier
@@ -264,25 +278,39 @@ internal fun ThumbAccessoryBar(
             .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        item { AccKeyButton("⌨", onClick = onToggleKeyboard) }
-        item { AccKeyButton("Esc") { onAccessoryKey(AccessoryKey.ESC) } }
-        item { AccKeyButton("Tab") { onAccessoryKey(AccessoryKey.TAB) } }
-        item {
-            AccKeyButton(
-                label = if (ctrlState == StickyCtrlState.LOCKED) "CTRL*" else "Ctrl",
-                bgColor = ctrlColor,
-                onClick = onTapCtrl
-            )
+        items(stripConfig.items, key = { it.id }) { item ->
+            when (item) {
+                is QuickKeyItem.BuiltIn -> when (item.id) {
+                    QuickKeyStripConfig.ID_KEYBOARD -> AccKeyButton("⌨", onClick = onToggleKeyboard)
+                    QuickKeyStripConfig.ID_CTRL -> AccKeyButton(
+                        label = if (ctrlState == StickyCtrlState.LOCKED) "CTRL*" else "Ctrl",
+                        bgColor = ctrlColor,
+                        onClick = onTapCtrl
+                    )
+                    QuickKeyStripConfig.ID_ALT -> AccKeyButton(
+                        label = if (altState == StickyAltState.LOCKED) "ALT*" else "Alt",
+                        bgColor = altColor,
+                        onClick = onTapAlt
+                    )
+                    QuickKeyStripConfig.ID_PASTE -> AccKeyButton("Paste", onClick = onPasteClipboard)
+                    else -> {
+                        val spec = QuickKeyStripConfig.ALL_BUILT_IN_BY_ID[item.id]
+                        val key = spec?.accessoryKey
+                        if (spec != null && key != null) {
+                            AccKeyButton(spec.label) { onAccessoryKey(key) }
+                        }
+                    }
+                }
+                is QuickKeyItem.Snippet -> AccKeyButton(
+                    label = item.label,
+                    bgColor = Color(0xFF28344B),
+                    onClick = { onSnippet(item.text, item.sendEnter) }
+                )
+            }
         }
-        item { AccKeyButton("⌫") { onAccessoryKey(AccessoryKey.BACKSPACE) } }
-        item { AccKeyButton("↵") { onAccessoryKey(AccessoryKey.ENTER) } }
-        item { AccKeyButton("←") { onAccessoryKey(AccessoryKey.ARROW_LEFT) } }
-        item { AccKeyButton("↓") { onAccessoryKey(AccessoryKey.ARROW_DOWN) } }
-        item { AccKeyButton("↑") { onAccessoryKey(AccessoryKey.ARROW_UP) } }
-        item { AccKeyButton("→") { onAccessoryKey(AccessoryKey.ARROW_RIGHT) } }
-        item { AccKeyButton("PgUp") { onAccessoryKey(AccessoryKey.PAGE_UP) } }
-        item { AccKeyButton("PgDn") { onAccessoryKey(AccessoryKey.PAGE_DOWN) } }
-        item { AccKeyButton("Paste", onClick = onPasteClipboard) }
+        item(key = "__customize__") {
+            AccKeyButton("✎", bgColor = Color(0xFF1E2430), onClick = onCustomizeStrip)
+        }
     }
 }
 

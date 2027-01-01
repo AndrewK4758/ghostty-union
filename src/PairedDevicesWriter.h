@@ -53,6 +53,7 @@ struct PairedStoreResult {
     bool ok = false;
     uint64_t revision = 0;
     QString error;
+    QStringList supersededDeviceIds;
 };
 
 struct RelayEnvLoadResult {

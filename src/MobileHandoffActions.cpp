@@ -76,7 +76,9 @@ void MobileHandoffController::applyConfig(
         const QString effUrl = activeRelayUrl();
         (void)m_ipc->sendConfigUpdate(effUrl,
                                       static_cast<uint32_t>(m_config->mobile.idleTimeoutMinutes),
-                                      m_config->session.daemonEnabled);
+                                      m_config->session.daemonEnabled,
+                                      m_config->mobile.allowRemotePaneManage,
+                                      m_config->mobile.directListen);
     }
 #endif
 }

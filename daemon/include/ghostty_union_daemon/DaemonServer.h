@@ -8,6 +8,7 @@
 #include "ghostty_union_daemon/DaemonLog.h"
 #include "ghostty_union_daemon/DaemonPaths.h"
 #include "ghostty_union_daemon/DaemonSessionStore.h"
+#include "ghostty_union_daemon/DirectListener.h"
 #include "ghostty_union_daemon/LocalIpcServer.h"
 #include "ghostty_union_daemon/PairedDevicesStore.h"
 #include "ghostty_union_daemon/PtyHost.h"
@@ -22,6 +23,8 @@ struct DaemonServerOptions {
     size_t ring_capacity_bytes{proto::kDefaultSeqRingCapacityBytes};
     bool allow_loopback_ws{false};
     bool auto_standby_on_start{false};
+    bool allow_remote_pane_manage{true};
+    std::string direct_listen;
     PtyHostFactory pty_factory;
     WsConnectionFactory ws_factory;
     UtcClockFn clock_fn;
@@ -45,6 +48,7 @@ public:
     [[nodiscard]] DaemonSessionStore &sessionStore() noexcept { return sessions_; }
     [[nodiscard]] LocalIpcServer &ipcServer() noexcept { return ipc_; }
     [[nodiscard]] RelayBridge *relayBridge() noexcept { return relay_.get(); }
+    [[nodiscard]] DirectListener *directListener() noexcept { return direct_.get(); }
     [[nodiscard]] const DaemonLogger &logger() const noexcept { return logger_; }
 
 private:
@@ -55,6 +59,7 @@ private:
                            const std::string &remote_device_id,
                            const SessionActionResult &res);
     void broadcastFrameToPeers(const proto::FrameVariant &frame);
+    bool sendFrameToRemoteDevice(std::string_view device_id, const proto::FrameVariant &frame);
     void fanOutPtyOutputs();
     void reloadPairedDevicesFromDisk();
     void reloadRelayEnvFromDisk();
@@ -64,10 +69,13 @@ private:
     DaemonSessionStore sessions_;
     LocalIpcServer ipc_;
     std::unique_ptr<RelayBridge> relay_;
+    std::unique_ptr<DirectListener> direct_;
 
     std::string paired_devices_path_;
     std::string relay_env_path_;
     std::string host_key_path_;
+    std::string direct_listen_addr_;
+    bool allow_remote_pane_manage_{true};
     uint64_t manual_stop_client_id_{0};
     bool started_{false};
 };

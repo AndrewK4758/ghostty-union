@@ -43,6 +43,12 @@ enum class ConnectionStatus {
     ROLE_REPLACED
 }
 
+enum class ActiveTransportMode {
+    NONE,
+    DIRECT,
+    RELAY
+}
+
 enum class ObservabilitySeamType {
     UNSOUND_CONDITION,
     RULE_DIVERGENCE,
@@ -65,11 +71,12 @@ data class PairedHostProfile(
     val roomSecretB64Url: String,
     val clientPrivateKeyB64Url: String,
     val clientPublicKeyB64Url: String,
-    val pairedAtUtcSec: Long
+    val pairedAtUtcSec: Long,
+    val directEndpoint: String = ""
 ) {
     override fun toString(): String =
         "PairedHostProfile(hostId=$hostId, hostName=$hostName, relayUrl=$relayUrl, " +
-            "admitHex64=<redacted>, roomSecret=<redacted>, clientPrivateKey=<redacted>)"
+            "directEndpoint=$directEndpoint, admitHex64=<redacted>, roomSecret=<redacted>, clientPrivateKey=<redacted>)"
 }
 
 data class PaneSummary(

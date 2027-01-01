@@ -6,6 +6,12 @@ enum class StickyCtrlState {
     LOCKED
 }
 
+enum class StickyAltState {
+    OFF,
+    ARMED_ONCE,
+    LOCKED
+}
+
 enum class AccessoryKey {
     ESC,
     TAB,
@@ -18,11 +24,21 @@ enum class AccessoryKey {
     PAGE_UP,
     PAGE_DOWN,
     ENTER,
-    BACKSPACE
+    BACKSPACE,
+    CTRL_C,
+    CTRL_D,
+    CTRL_Z,
+    CTRL_L,
+    SLASH,
+    PIPE,
+    DASH,
+    TILDE
 }
 
 class TerminalKeyEncoder {
     var ctrlState: StickyCtrlState = StickyCtrlState.OFF
+        private set
+    var altState: StickyAltState = StickyAltState.OFF
         private set
 
     fun tapCtrl(doubleTap: Boolean = false): StickyCtrlState {
@@ -35,12 +51,26 @@ class TerminalKeyEncoder {
         return ctrlState
     }
 
+    fun tapAlt(doubleTap: Boolean = false): StickyAltState {
+        altState = when {
+            doubleTap -> if (altState == StickyAltState.LOCKED) StickyAltState.OFF else StickyAltState.LOCKED
+            altState == StickyAltState.OFF -> StickyAltState.ARMED_ONCE
+            altState == StickyAltState.ARMED_ONCE -> StickyAltState.LOCKED
+            else -> StickyAltState.OFF
+        }
+        return altState
+    }
+
     fun resetCtrl() {
         ctrlState = StickyCtrlState.OFF
     }
 
+    fun resetAlt() {
+        altState = StickyAltState.OFF
+    }
+
     fun encodeAccessory(key: AccessoryKey): ByteArray {
-        val bytes = when (key) {
+        val raw = when (key) {
             AccessoryKey.ESC -> byteArrayOf(0x1B)
             AccessoryKey.TAB -> byteArrayOf(0x09)
             AccessoryKey.ARROW_UP -> "\u001B[A".toByteArray(Charsets.US_ASCII)
@@ -53,26 +83,47 @@ class TerminalKeyEncoder {
             AccessoryKey.PAGE_DOWN -> "\u001B[6~".toByteArray(Charsets.US_ASCII)
             AccessoryKey.ENTER -> byteArrayOf(0x0D)
             AccessoryKey.BACKSPACE -> byteArrayOf(0x7F)
+            AccessoryKey.CTRL_C -> byteArrayOf(0x03)
+            AccessoryKey.CTRL_D -> byteArrayOf(0x04)
+            AccessoryKey.CTRL_Z -> byteArrayOf(0x1A)
+            AccessoryKey.CTRL_L -> byteArrayOf(0x0C)
+            AccessoryKey.SLASH -> "/".toByteArray(Charsets.US_ASCII)
+            AccessoryKey.PIPE -> "|".toByteArray(Charsets.US_ASCII)
+            AccessoryKey.DASH -> "-".toByteArray(Charsets.US_ASCII)
+            AccessoryKey.TILDE -> "~".toByteArray(Charsets.US_ASCII)
+        }
+        val bytes = if (altState != StickyAltState.OFF && key != AccessoryKey.ESC) {
+            byteArrayOf(0x1B) + raw
+        } else {
+            raw
         }
         if (ctrlState == StickyCtrlState.ARMED_ONCE) ctrlState = StickyCtrlState.OFF
+        if (altState == StickyAltState.ARMED_ONCE) altState = StickyAltState.OFF
         return bytes
     }
 
     fun encodeTextInput(text: String): ByteArray {
         if (text.isEmpty()) return ByteArray(0)
-        if (ctrlState == StickyCtrlState.OFF) {
-            return text.replace("\n", "\r").toByteArray(Charsets.UTF_8)
+        val useAlt = altState != StickyAltState.OFF
+        val base = if (ctrlState == StickyCtrlState.OFF) {
+            text.replace("\n", "\r").toByteArray(Charsets.UTF_8)
+        } else {
+            val first = text[0]
+            val ctrlByte = controlByteFor(first)
+            if (ctrlState == StickyCtrlState.ARMED_ONCE) {
+                ctrlState = StickyCtrlState.OFF
+            }
+            if (ctrlByte != null) {
+                val rest = text.substring(1).replace("\n", "\r").toByteArray(Charsets.UTF_8)
+                byteArrayOf(ctrlByte) + rest
+            } else {
+                text.replace("\n", "\r").toByteArray(Charsets.UTF_8)
+            }
         }
-        val first = text[0]
-        val ctrlByte = controlByteFor(first)
-        if (ctrlState == StickyCtrlState.ARMED_ONCE) {
-            ctrlState = StickyCtrlState.OFF
+        if (altState == StickyAltState.ARMED_ONCE) {
+            altState = StickyAltState.OFF
         }
-        if (ctrlByte != null) {
-            val rest = text.substring(1).replace("\n", "\r").toByteArray(Charsets.UTF_8)
-            return byteArrayOf(ctrlByte) + rest
-        }
-        return text.replace("\n", "\r").toByteArray(Charsets.UTF_8)
+        return if (useAlt && base.isNotEmpty()) byteArrayOf(0x1B) + base else base
     }
 
     fun encodePromptComposerSubmit(promptText: String, submitEnter: Boolean = true): ByteArray {
