@@ -27,6 +27,7 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": "x86_64"
         OTHER_LDFLAGS:
           - "$(inherited)"
           - "-lz"
