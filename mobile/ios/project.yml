@@ -17,6 +17,25 @@ targets:
           - Info.plist
     info:
       path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Ghostty Union
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        NSCameraUsageDescription: Scan desktop Ghostty Union pairing QR codes.
+        NSLocalNetworkUsageDescription: Connect directly to your desktop over LAN or WireGuard.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        "UISupportedInterfaceOrientations~ipad":
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.andrewk4758.ghosttyunion
