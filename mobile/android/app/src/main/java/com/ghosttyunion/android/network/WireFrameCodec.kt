@@ -87,6 +87,14 @@ sealed interface RemoteWireFrame {
         val nextRoomId: String,
         val nextRoomToken: String
     ) : RemoteWireFrame
+
+    data class PaneManage(
+        val op: Int,
+        val targetPaneId: String,
+        val cols: Int,
+        val rows: Int,
+        val splitVertical: Boolean
+    ) : RemoteWireFrame
 }
 
 object WireFrameCodec {
@@ -114,8 +122,13 @@ object WireFrameCodec {
     const val TYPE_PONG = 0x0D
     const val TYPE_ERROR = 0x0E
     const val TYPE_ROTATE_PREPARE = 0x0F
+    const val TYPE_PANE_MANAGE = 0x10
 
-    fun isRemoteWireFrameType(rawType: Int): Boolean = rawType in 0x01..0x0F
+    const val PANE_MANAGE_OP_CREATE_TAB = 0
+    const val PANE_MANAGE_OP_SPLIT_PANE = 1
+    const val PANE_MANAGE_OP_CLOSE_EXITED = 2
+
+    fun isRemoteWireFrameType(rawType: Int): Boolean = rawType in 0x01..0x10
 
     fun encodeWorkspaceState(panes: List<PaneSummary>): Result<ByteArray> =
         WireUtf8.encodeWorkspaceStateFrame(panes)
@@ -160,6 +173,26 @@ object WireFrameCodec {
             is RemoteWireFrame.Pong -> {
                 writeU64(body, frame.nonce)
                 TYPE_PONG
+            }
+            is RemoteWireFrame.PaneManage -> {
+                if (frame.op !in PANE_MANAGE_OP_CREATE_TAB..PANE_MANAGE_OP_CLOSE_EXITED) {
+                    return Result.failure(IllegalArgumentException("invalid pane manage op"))
+                }
+                if (frame.op == PANE_MANAGE_OP_CREATE_TAB) {
+                    if (frame.targetPaneId.isNotEmpty()) {
+                        return Result.failure(
+                            IllegalArgumentException("CreateTab targetPaneId must be empty")
+                        )
+                    }
+                } else if (!WireUtf8.isCanonicalUuid(frame.targetPaneId)) {
+                    return Result.failure(IllegalArgumentException("invalid canonical targetPaneId"))
+                }
+                body.write(frame.op)
+                writeString16(body, frame.targetPaneId)
+                writeU16(body, frame.cols)
+                writeU16(body, frame.rows)
+                body.write(if (frame.splitVertical) 1 else 0)
+                TYPE_PANE_MANAGE
             }
             else -> return Result.failure(IllegalArgumentException("unsupported outbound frame"))
         }
@@ -261,6 +294,27 @@ object WireFrameCodec {
                     nextRoomId = readString16(bb),
                     nextRoomToken = readString16(bb)
                 )
+                TYPE_PANE_MANAGE -> {
+                    val op = bb.get().toInt() and 0xFF
+                    if (op !in PANE_MANAGE_OP_CREATE_TAB..PANE_MANAGE_OP_CLOSE_EXITED) {
+                        return Result.failure(IllegalArgumentException("invalid pane manage op"))
+                    }
+                    val target = readString16(bb)
+                    if (op == PANE_MANAGE_OP_CREATE_TAB) {
+                        if (target.isNotEmpty()) {
+                            return Result.failure(IllegalArgumentException("CreateTab targetPaneId must be empty"))
+                        }
+                    } else if (!WireUtf8.isCanonicalUuid(target)) {
+                        return Result.failure(IllegalArgumentException("invalid canonical targetPaneId"))
+                    }
+                    val cols = readU16(bb)
+                    val rows = readU16(bb)
+                    val splitRaw = bb.get().toInt() and 0xFF
+                    if (splitRaw > 1) {
+                        return Result.failure(IllegalArgumentException("invalid boolean byte"))
+                    }
+                    RemoteWireFrame.PaneManage(op, target, cols, rows, splitRaw == 1)
+                }
                 else -> return Result.failure(IllegalArgumentException("unexpected inbound frame $rawType"))
             }
             if (bb.remaining() != 0) {

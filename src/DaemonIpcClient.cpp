@@ -209,9 +209,17 @@ bool DaemonIpcClient::sendDetachPane(const QString &paneId) {
 bool DaemonIpcClient::sendTerminatePane(const QString &paneId, int32_t signal) {
     return sendFrame(ghostty_union::proto::LocalTerminatePaneFrame{paneId.toStdString(), signal});
 }
-bool DaemonIpcClient::sendConfigUpdate(const QString &relayUrl, uint32_t idleTimeoutMinutes, bool daemonEnabled) {
+bool DaemonIpcClient::sendConfigUpdate(const QString &relayUrl,
+                                       uint32_t idleTimeoutMinutes,
+                                       bool daemonEnabled,
+                                       bool allowRemotePaneManage,
+                                       const QString &directListen) {
     return sendFrame(ghostty_union::proto::LocalConfigUpdateFrame{
-        relayUrl.toStdString(), idleTimeoutMinutes, daemonEnabled});
+        relayUrl.toStdString(),
+        idleTimeoutMinutes,
+        daemonEnabled,
+        allowRemotePaneManage,
+        directListen.toStdString()});
 }
 bool DaemonIpcClient::sendPairControl(const ghostty_union::proto::LocalPairControlFrame &f) { return sendFrame(f); }
 bool DaemonIpcClient::sendWorkspaceState(const ghostty_union::proto::WorkspaceStateFrame &f) { return sendFrame(f); }
@@ -371,6 +379,10 @@ void DaemonIpcClient::dispatchDecodedFrame(const ghostty_union::proto::FrameVari
         Q_EMIT workspaceStateReceived(*ws);
     } else if (const auto *pc = std::get_if<LocalPairControlFrame>(&frame)) {
         Q_EMIT pairControlReceived(*pc);
+    } else if (const auto *pm = std::get_if<PaneManageFrame>(&frame)) {
+        Q_EMIT remotePaneManageRequested(static_cast<uint8_t>(pm->op),
+                                         QString::fromStdString(pm->target_pane_id),
+                                         pm->cols, pm->rows, pm->split_vertical);
     } else if (const auto *err = std::get_if<ErrorFrame>(&frame)) {
         logIpcError("daemon_error_frame");
         Q_EMIT errorReceived(static_cast<uint16_t>(err->code), QString::fromStdString(err->reason));

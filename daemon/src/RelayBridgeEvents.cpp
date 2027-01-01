@@ -70,7 +70,8 @@ void RelayBridge::dispatchDecryptedInner(const std::string &device_id,
     if (!std::holds_alternative<proto::PaneAttachFrame>(decoded.value()) &&
         !std::holds_alternative<proto::PaneInputFrame>(decoded.value()) &&
         !std::holds_alternative<proto::LeaseAcquireFrame>(decoded.value()) &&
-        !std::holds_alternative<proto::LeaseReleaseFrame>(decoded.value())) {
+        !std::holds_alternative<proto::LeaseReleaseFrame>(decoded.value()) &&
+        !std::holds_alternative<proto::PaneManageFrame>(decoded.value())) {
         return;
     }
     handoff_active_ = true;

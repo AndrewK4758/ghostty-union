@@ -17,6 +17,13 @@ namespace GhosttyUnionConfig::Detail {
                                    QString *reasonOut = nullptr);
 
 /**
+ * Validates an optional direct LAN/WireGuard endpoint (`host:port` or `[ipv6]:port`,
+ * 1..256 ASCII bytes, port 1..65535, no scheme/path/query/fragment/userinfo/whitespace).
+ */
+[[nodiscard]] bool isValidDirectEndpoint(const QString &endpoint,
+                                         QString *reasonOut = nullptr);
+
+/**
  * Resolves the effective relay URL for new pairings using strict precedence:
  * `envUrl > configUrl > envFileUrl`.
  */

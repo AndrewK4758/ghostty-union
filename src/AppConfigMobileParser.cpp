@@ -95,6 +95,54 @@ bool isValidRelayUrl(const QString &url, bool allowLoopbackWs, QString *reasonOu
     return true;
 }
 
+bool isValidDirectEndpoint(const QString &endpoint, QString *reasonOut) {
+    auto fail = [&](const QString &msg) {
+        if (reasonOut) *reasonOut = msg;
+        return false;
+    };
+    if (endpoint.isEmpty() || endpoint.toUtf8().size() > 256) {
+        return fail(QStringLiteral("direct endpoint length must be in 1..256 bytes"));
+    }
+    for (const QChar ch : endpoint) {
+        const ushort u = ch.unicode();
+        if (u <= 0x20 || u >= 0x7F || u == '/' || u == '?' || u == '#' ||
+            u == '@' || u == '\\' || u == '"' || u == '<' || u == '>') {
+            return fail(QStringLiteral("direct endpoint contains forbidden characters"));
+        }
+    }
+    QString host;
+    QString portStr;
+    if (endpoint.startsWith(QLatin1Char('['))) {
+        const qsizetype close = endpoint.indexOf(QLatin1Char(']'));
+        if (close <= 1 || close + 1 >= endpoint.size() ||
+            endpoint.at(close + 1) != QLatin1Char(':')) {
+            return fail(QStringLiteral("direct endpoint must be [ipv6]:port"));
+        }
+        host = endpoint.mid(1, close - 1);
+        portStr = endpoint.mid(close + 2);
+    } else {
+        const qsizetype colon = endpoint.lastIndexOf(QLatin1Char(':'));
+        if (colon <= 0) {
+            return fail(QStringLiteral("direct endpoint must be host:port"));
+        }
+        host = endpoint.left(colon);
+        if (host.contains(QLatin1Char(':')) || host.contains(QLatin1Char('[')) ||
+            host.contains(QLatin1Char(']'))) {
+            return fail(QStringLiteral("malformed direct endpoint host"));
+        }
+        portStr = endpoint.mid(colon + 1);
+    }
+    if (host.isEmpty() || portStr.isEmpty() || portStr.size() > 5) {
+        return fail(QStringLiteral("invalid direct endpoint host or port"));
+    }
+    bool ok = false;
+    const uint port = portStr.toUInt(&ok);
+    if (!ok || port < 1u || port > 65535u) {
+        return fail(QStringLiteral("direct endpoint port must be in 1..65535"));
+    }
+    return true;
+}
+
 QString resolveEffectiveRelayUrl(const QString &envUrl,
                                  const QString &configUrl,
                                  const QString &envFileUrl,
@@ -153,7 +201,8 @@ void parseMobileSection(const toml::table &tbl,
                         MobileConfig &ioMobile,
                         QList<ConfigDiagnostic> &ioDiagnostics) {
     warnUnknownKeys(ioDiagnostics, sourcePath, tbl, QStringLiteral("mobile"),
-                    {"relay_url", "idle_timeout_minutes"});
+                    {"relay_url", "idle_timeout_minutes", "allow_remote_pane_manage",
+                     "direct_listen", "direct_advertise"});
 
     if (const toml::node *n = tbl.get("relay_url")) {
         const auto *sv = n->as_string();
@@ -188,6 +237,43 @@ void parseMobileSection(const toml::table &tbl,
             ioMobile.idleTimeoutMinutes = 30;
         }
     }
+
+    if (const toml::node *n = tbl.get("allow_remote_pane_manage")) {
+        if (const auto *bv = n->as_boolean()) {
+            ioMobile.allowRemotePaneManage = bv->get();
+        } else {
+            warnField(ioDiagnostics, sourcePath, QStringLiteral("config.field.invalid"),
+                      QStringLiteral("Expected boolean for [mobile].allow_remote_pane_manage"), *n);
+            ioMobile.allowRemotePaneManage = true;
+        }
+    }
+
+    const auto parseEndpointField = [&](const char *key, QString &dst) {
+        if (const toml::node *n = tbl.get(key)) {
+            const auto *sv = n->as_string();
+            if (!sv) {
+                warnField(ioDiagnostics, sourcePath, QStringLiteral("config.field.invalid"),
+                          QStringLiteral("Expected string for [mobile].%1").arg(QLatin1String(key)), *n);
+                dst.clear();
+            } else {
+                const QString candidate = toQStr(sv->get()).trimmed();
+                if (candidate.isEmpty()) {
+                    dst.clear();
+                } else {
+                    QString reason;
+                    if (isValidDirectEndpoint(candidate, &reason)) {
+                        dst = candidate;
+                    } else {
+                        warnField(ioDiagnostics, sourcePath, QStringLiteral("config.field.invalid"),
+                                  QStringLiteral("Invalid [mobile].%1: %2").arg(QLatin1String(key), reason), *n);
+                        dst.clear();
+                    }
+                }
+            }
+        }
+    };
+    parseEndpointField("direct_listen", ioMobile.directListen);
+    parseEndpointField("direct_advertise", ioMobile.directAdvertise);
 }
 
 } // namespace GhosttyUnionConfig::Detail

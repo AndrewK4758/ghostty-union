@@ -1059,6 +1059,23 @@ void TerminalTabPane::splitActive(
     Q_EMIT paneLayoutChanged();
 }
 
+bool TerminalTabPane::splitTerminal(
+    TerminalWidget *term,
+    Qt::Orientation orientation,
+    const std::optional<GhosttyUnionShell::ShellProfile> &profileOverride) {
+    if (!term) {
+        return false;
+    }
+    QList<TerminalWidget *> all;
+    collectTerminals(m_rootSplitter, all);
+    if (!all.contains(term)) {
+        return false;
+    }
+    activateTerminal(term);
+    splitActive(orientation, profileOverride);
+    return true;
+}
+
 bool TerminalTabPane::closeActive() {
     if (!m_active) {
         return false;
@@ -1073,6 +1090,19 @@ bool TerminalTabPane::closeActive() {
         return true;
     }
     removeTerminalWidget(m_active, true);
+    return true;
+}
+
+bool TerminalTabPane::closeTerminal(TerminalWidget *term) {
+    if (!term) {
+        return false;
+    }
+    QList<TerminalWidget *> all;
+    collectTerminals(m_rootSplitter, all);
+    if (all.size() <= 1 || !all.contains(term)) {
+        return false;
+    }
+    removeTerminalWidget(term, true);
     return true;
 }
 

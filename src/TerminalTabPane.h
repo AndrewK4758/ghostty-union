@@ -105,7 +105,12 @@ public:
     void splitActive(
         Qt::Orientation orientation,
         const std::optional<GhosttyUnionShell::ShellProfile> &profileOverride = std::nullopt);
+    bool splitTerminal(
+        TerminalWidget *term,
+        Qt::Orientation orientation,
+        const std::optional<GhosttyUnionShell::ShellProfile> &profileOverride = std::nullopt);
     bool closeActive();
+    bool closeTerminal(TerminalWidget *term);
     void navigateSplit(int dx, int dy);
     void resizeSplit(int dx, int dy, int stepPx = 40) const;
     bool swapTerminals(TerminalWidget *a, TerminalWidget *b);

@@ -18,6 +18,8 @@ interface UiPrefStore : BooleanPrefStore {
     fun putInt(key: String, value: Int)
     fun getFloat(key: String, defaultValue: Float): Float
     fun putFloat(key: String, value: Float)
+    fun getString(key: String, defaultValue: String): String = defaultValue
+    fun putString(key: String, value: String) {}
 }
 
 class SharedPreferencesBooleanStore(
@@ -42,6 +44,13 @@ class SharedPreferencesBooleanStore(
 
     override fun putFloat(key: String, value: Float) {
         prefs.edit().putFloat(key, value).apply()
+    }
+
+    override fun getString(key: String, defaultValue: String): String =
+        prefs.getString(key, defaultValue) ?: defaultValue
+
+    override fun putString(key: String, value: String) {
+        prefs.edit().putString(key, value).apply()
     }
 }
 
@@ -101,6 +110,13 @@ class MobileUiPreferences(
         store.putBoolean(KEY_BUFFERED_PROMPT_MODE, enabled)
     }
 
+    fun quickKeyStripRaw(): String =
+        store.getString(KEY_QUICK_KEY_STRIP, "")
+
+    fun setQuickKeyStripRaw(serialized: String) {
+        store.putString(KEY_QUICK_KEY_STRIP, serialized)
+    }
+
     fun displaySettings(): TerminalDisplaySettings = TerminalDisplaySettings(
         fitWidth = fitWidth(),
         minColumns = minColumns(),
@@ -126,6 +142,8 @@ class MobileUiPreferences(
 
         const val KEY_BUFFERED_PROMPT_MODE = "input_buffered_prompt_mode"
         const val DEFAULT_BUFFERED_PROMPT_MODE = true
+
+        const val KEY_QUICK_KEY_STRIP = "input_quick_key_strip_v1"
 
         fun sanitizeMinColumns(cols: Int): Int =
             if (cols in MIN_COLUMN_OPTIONS) cols else DEFAULT_MIN_COLUMNS

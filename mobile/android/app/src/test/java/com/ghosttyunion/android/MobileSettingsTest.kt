@@ -120,6 +120,16 @@ class MobileSettingsTest {
     }
 
     @Test
+    fun quickKeyStripPersistsRoundTrip() {
+        val rawPrefs = InMemorySharedPreferences()
+        val uiPrefs = MobileUiPreferences(rawPrefs)
+        assertEquals("", uiPrefs.quickKeyStripRaw())
+        val payload = "qks1\nB|3:esc\n"
+        uiPrefs.setQuickKeyStripRaw(payload)
+        assertEquals(payload, MobileUiPreferences(rawPrefs).quickKeyStripRaw())
+    }
+
+    @Test
     fun displaySettingsDefaultToPortraitFitWidth80ColsAnd11DpAndPersist() {
         val rawPrefs = InMemorySharedPreferences()
         val uiPrefs = MobileUiPreferences(rawPrefs)

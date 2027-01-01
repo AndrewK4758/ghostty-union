@@ -42,7 +42,9 @@ MobileHandoffController::MobileHandoffController(QString socketPathOverride,
                     (void)m_ipc->sendConfigUpdate(
                         effUrl,
                         static_cast<uint32_t>(m_config->mobile.idleTimeoutMinutes),
-                        m_config->session.daemonEnabled);
+                        m_config->session.daemonEnabled,
+                        m_config->mobile.allowRemotePaneManage,
+                        m_config->mobile.directListen);
                 }
             });
 
@@ -104,6 +106,9 @@ MobileHandoffController::MobileHandoffController(QString socketPathOverride,
                     std::memcpy(payload.host_static_pubkey.data(), hostPub.value().data(), kDhKeyBytes);
                     payload.room_derivation_secret = std::move(roomSec.value());
                     payload.host_name = m_pendingHostName.toStdString();
+                    if (m_config && !m_config->mobile.directAdvertise.isEmpty()) {
+                        payload.direct_endpoint = m_config->mobile.directAdvertise.toStdString();
+                    }
 
                     auto uriRes = serializePairingUri(payload, {m_allowLoopbackWs});
                     payload.admit_key.clear();

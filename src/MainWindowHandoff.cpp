@@ -7,6 +7,11 @@
 
 #include <QTabWidget>
 
+#if GHOSTTY_UNION_HAS_HANDOFF
+#include "DaemonIpcClient.h"
+#include "ghostty_union_proto/Constants.h"
+#endif
+
 void MainWindow::initWorkspaceLayoutSync() {
 #if GHOSTTY_UNION_HAS_HANDOFF
     GhosttyUnionHandoff::DaemonIpcClient *ipc =
@@ -67,6 +72,59 @@ void MainWindow::initWorkspaceLayoutSync() {
                         syncWorkspaceLayout(/*force=*/true);
                     }
                 });
+#if GHOSTTY_UNION_HAS_HANDOFF
+        if (ipc) {
+            connect(ipc, &GhosttyUnionHandoff::DaemonIpcClient::remotePaneManageRequested,
+                    this, [this](uint8_t op,
+                                 const QString &targetPaneId,
+                                 uint16_t /*cols*/,
+                                 uint16_t /*rows*/,
+                                 bool splitVertical) {
+                        if (!m_handoffController ||
+                            m_handoffController->handoffOwner() != this ||
+                            !m_tabs) {
+                            return;
+                        }
+                        using ghostty_union::proto::PaneManageOp;
+                        const auto manageOp = static_cast<PaneManageOp>(op);
+                        if (manageOp == PaneManageOp::CreateTab) {
+                            addNewTab();
+                            ensureAllDaemonPanesSpawned();
+                            syncWorkspaceLayout(/*force=*/true);
+                            return;
+                        }
+                        for (int i = 0; i < m_tabs->count(); ++i) {
+                            auto *pane = qobject_cast<TerminalTabPane *>(m_tabs->widget(i));
+                            if (!pane) continue;
+                            for (TerminalWidget *term : pane->terminals()) {
+                                if (!term || term->paneId() != targetPaneId) continue;
+                                if (manageOp == PaneManageOp::SplitPane) {
+                                    const Qt::Orientation orient =
+                                        splitVertical ? Qt::Vertical : Qt::Horizontal;
+                                    if (pane->splitTerminal(term, orient)) {
+                                        ensureAllDaemonPanesSpawned();
+                                        syncWorkspaceLayout(/*force=*/true);
+                                    }
+                                    return;
+                                }
+                                if (manageOp == PaneManageOp::CloseExitedPane) {
+                                    // Daemon already verified !pane->isAlive() before broadcasting.
+                                    if (!term->isDaemonBacked() && !term->hasExited()) {
+                                        return;
+                                    }
+                                    if (pane->terminalCount() > 1) {
+                                        pane->closeTerminal(term);
+                                    } else {
+                                        closeTabAt(i);
+                                    }
+                                    syncWorkspaceLayout(/*force=*/true);
+                                    return;
+                                }
+                            }
+                        }
+                    });
+        }
+#endif
     }
 }
 

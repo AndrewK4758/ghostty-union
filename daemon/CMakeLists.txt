@@ -33,6 +33,7 @@ set(DAEMON_SOURCES
     src/WsClientFrame.cpp
     src/WsClientTls.cpp
     src/WsClient.cpp
+    src/DirectListener.cpp
     src/RelayBridge.cpp
     src/RelayBridgeEvents.cpp
     src/DaemonServer.cpp
