@@ -29,8 +29,11 @@ inline constexpr int64_t kMinReconnectBackoffSeconds = 1;
 inline constexpr int64_t kMaxReconnectBackoffSeconds = 30;
 inline constexpr int64_t kWsKeepaliveIntervalSeconds = 30;
 inline constexpr int64_t kWsKeepaliveTimeoutSeconds = 15;
+inline constexpr int64_t kSleepWakeJumpThresholdSeconds = 15;
 
 using UtcClockFn = std::function<int64_t()>;
+using SteadyClockFn = std::function<int64_t()>;
+using SystemWakeCallback = std::function<void()>;
 using RemoteFrameCallback =
     std::function<void(const std::string &device_id, const proto::FrameVariant &frame)>;
 using CommitPairedCallback =
@@ -57,7 +60,8 @@ public:
     RelayBridge(RelayBridgeConfig cfg,
                 const DaemonLogger *logger = nullptr,
                 WsConnectionFactory ws_factory = {},
-                UtcClockFn clock_fn = {});
+                UtcClockFn clock_fn = {},
+                SteadyClockFn steady_clock_fn = {});
     ~RelayBridge();
 
     RelayBridge(const RelayBridge &) = delete;
@@ -67,6 +71,7 @@ public:
     void setCommitPairedCallback(CommitPairedCallback cb);
     void setHandoffStoppedCallback(HandoffStoppedCallback cb);
     void setPeerReadyCallback(PeerReadyCallback cb);
+    void setSystemWakeCallback(SystemWakeCallback cb);
 
     proto::Result<void> updateConfig(std::string_view relay_url,
                                      uint32_t idle_timeout_minutes);
@@ -96,6 +101,7 @@ public:
         std::string_view pane_id) const;
 
     void tick();
+    void handleSystemWake();
     [[nodiscard]] std::vector<RelayPollEntry> pollEntries() const;
 
     [[nodiscard]] bool isHandoffActive() const noexcept { return handoff_active_; }
@@ -167,6 +173,7 @@ private:
     };
 
     int64_t nowUtcSeconds() const noexcept;
+    int64_t nowSteadySeconds() const noexcept;
     proto::Result<void> openRoomConn(RoomConn &rc,
                                      const std::string &relay_url,
                                      const proto::Key32 &room_secret,
@@ -194,10 +201,15 @@ private:
     const DaemonLogger *logger_;
     WsConnectionFactory ws_factory_;
     UtcClockFn clock_fn_;
+    SteadyClockFn steady_clock_fn_;
+    bool auto_wake_detect_enabled_{false};
+    int64_t last_tick_wall_s_{0};
+    int64_t last_tick_steady_s_{0};
     RemoteFrameCallback remote_cb_;
     CommitPairedCallback commit_cb_;
     HandoffStoppedCallback handoff_stopped_cb_;
     PeerReadyCallback peer_ready_cb_;
+    SystemWakeCallback wake_cb_;
 
     PairedDevicesSnapshot paired_devices_;
     std::unordered_map<std::string, DeviceSlot> device_slots_;

@@ -322,6 +322,62 @@ private Q_SLOTS:
         }
 #endif
     }
+
+    static void testDesktopExecResolutionPreventsTempStagingLeak() {
+        const QString cmakeBin = QStandardPaths::findExecutable(QStringLiteral("cmake"));
+        if (cmakeBin.isEmpty()) {
+            QSKIP("cmake CLI unavailable");
+        }
+        const QString sourceRoot = QStringLiteral(GHOSTTY_UNION_SOURCE_DIR);
+        const QString helperPath = QDir(sourceRoot).filePath(
+            QStringLiteral("cmake/GhosttyUnionDesktopResolve.cmake"));
+        QVERIFY(QFile::exists(helperPath));
+
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString scriptPath = tempDir.filePath(QStringLiteral("check.cmake"));
+        QFile f(scriptPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text));
+        f.write(
+            "include(\"${HELPER}\")\n"
+            "ghostty_union_resolve_desktop_exec(OUT \"${PREFIX}\" \"bin\" \"${ENV_EXEC}\" \"${ENV_PREFIX}\")\n"
+            "message(\"RESULT=${OUT}\")\n");
+        f.close();
+
+        auto runCase = [&](const QString &prefix,
+                           const QString &envExec,
+                           const QString &envPrefix) -> QString {
+            QProcess p;
+            p.start(cmakeBin, {
+                QStringLiteral("-DHELPER=%1").arg(helperPath),
+                QStringLiteral("-DPREFIX=%1").arg(prefix),
+                QStringLiteral("-DENV_EXEC=%1").arg(envExec),
+                QStringLiteral("-DENV_PREFIX=%1").arg(envPrefix),
+                QStringLiteral("-P"), scriptPath,
+            });
+            if (!p.waitForFinished(10000) || p.exitCode() != 0) {
+                return {};
+            }
+            const QString combined = QString::fromUtf8(p.readAllStandardOutput()) +
+                                     QString::fromUtf8(p.readAllStandardError());
+            const QRegularExpression re(QStringLiteral(R"(RESULT=(.*))"));
+            const auto m = re.match(combined);
+            return m.hasMatch() ? m.captured(1).trimmed() : QString();
+        };
+
+        QCOMPARE(runCase(QStringLiteral("/home/alice/.local"), {}, {}),
+                 QStringLiteral("/home/alice/.local/bin/ghostty-union"));
+        QCOMPARE(runCase(QStringLiteral("/tmp/gu-stage-123"), {}, {}),
+                 QStringLiteral("ghostty-union"));
+        QCOMPARE(runCase(QStringLiteral("/var/tmp/gu-pkg"), {}, {}),
+                 QStringLiteral("ghostty-union"));
+        QCOMPARE(runCase(QStringLiteral("/tmp/gu-stage-123"), {}, QStringLiteral("/home/alice/.local")),
+                 QStringLiteral("/home/alice/.local/bin/ghostty-union"));
+        QCOMPARE(runCase(QStringLiteral("/tmp/gu-stage-123"),
+                         QStringLiteral("/opt/custom/ghostty-union"),
+                         QStringLiteral("/home/alice/.local")),
+                 QStringLiteral("/opt/custom/ghostty-union"));
+    }
 };
 
 QTEST_MAIN(UpdatePackagingTest)

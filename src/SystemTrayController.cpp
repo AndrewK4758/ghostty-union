@@ -3,7 +3,9 @@
 #include "AppConfigWatcher.h"
 #include "MainWindow.h"
 #include "MobileHandoffController.h"
+#include "StatsBarWidget.h"
 #include "Theme.h"
+#include "VpnManager.h"
 #include "WorkspaceModel.h"
 #include "WorkspaceRegistry.h"
 
@@ -21,6 +23,7 @@
 #include <QSet>
 #include <QStringList>
 #include <QSystemTrayIcon>
+#include <QTimer>
 
 namespace {
 
@@ -231,13 +234,19 @@ SystemTrayController::SystemTrayController(
     // Keep native OS/DE menu styling (no custom QSS) so Windows, macOS, KDE, GNOME, and Waybar match host UI.
     m_menu->setObjectName(QStringLiteral("systemTrayMenu"));
     m_menu->setAttribute(Qt::WA_QuitOnClose, false);
-    connect(m_menu, &QMenu::aboutToShow, this, &SystemTrayController::rebuildMenu);
+    connect(m_menu, &QMenu::aboutToShow, this, [this]() {
+        rebuildMenuInternal(/*allowInitialVpnRefresh=*/true);
+    });
+
+    m_tooltipTimer = new QTimer(this);
+    m_tooltipTimer->setInterval(5000);
+    connect(m_tooltipTimer, &QTimer::timeout, this, &SystemTrayController::refreshIconAndTooltip);
 
     if (m_workspaceRegistry) {
         connect(m_workspaceRegistry, &GhosttyUnionWorkspace::WorkspaceRegistry::documentChanged,
                 this, [this](uint64_t) {
                     if (m_policy.proactiveMenuSync) {
-                        rebuildMenu();
+                        rebuildMenuIfClosed();
                     }
                 });
     }
@@ -246,38 +255,47 @@ SystemTrayController::SystemTrayController(
                 this, [this]() {
                     refreshIconAndTooltip();
                     if (m_policy.proactiveMenuSync) {
-                        rebuildMenu();
+                        rebuildMenuIfClosed();
                     }
                 });
         connect(m_handoffController, &GhosttyUnionHandoff::MobileHandoffController::pairingCompleted,
                 this, [this](const QString &, const QString &) {
                     refreshIconAndTooltip();
                     if (m_policy.proactiveMenuSync) {
-                        rebuildMenu();
+                        rebuildMenuIfClosed();
                     }
                 });
         connect(m_handoffController, &GhosttyUnionHandoff::MobileHandoffController::mobileSessionWoken,
                 this, [this](const QString &) {
                     refreshIconAndTooltip();
                     if (m_policy.proactiveMenuSync) {
-                        rebuildMenu();
+                        rebuildMenuIfClosed();
+                    }
+                });
+        connect(m_handoffController, &GhosttyUnionHandoff::MobileHandoffController::daemonAutostartChanged,
+                this, [this](bool) {
+                    if (m_policy.proactiveMenuSync) {
+                        rebuildMenuIfClosed();
                     }
                 });
         connect(m_handoffController, &GhosttyUnionHandoff::MobileHandoffController::daemonError,
                 this, [this](const QString &) {
                     refreshIconAndTooltip();
                     if (m_policy.proactiveMenuSync) {
-                        rebuildMenu();
+                        rebuildMenuIfClosed();
                     }
                 });
     }
 
     syncTrayPresenceAndQuitPolicy();
-    rebuildMenu();
+    rebuildMenuInternal(/*allowInitialVpnRefresh=*/false);
     refreshIconAndTooltip();
 }
 
 SystemTrayController::~SystemTrayController() {
+    if (m_tooltipTimer) {
+        m_tooltipTimer->stop();
+    }
     if (m_tray) {
         m_tray->hide();
         delete m_tray;
@@ -319,6 +337,50 @@ void SystemTrayController::setQuitFunctionForTest(QuitFn fn) {
     m_quitFn = std::move(fn);
 }
 
+void SystemTrayController::onVpnProfilesChanged() {
+    refreshIconAndTooltip();
+    if (m_policy.proactiveMenuSync) {
+        rebuildMenuIfClosed();
+    }
+}
+
+void SystemTrayController::setVpnManager(VpnManager *manager) {
+    if (m_vpnManager == manager) {
+        return;
+    }
+    m_vpnManager = manager;
+    if (m_connectedVpnManager && m_connectedVpnManager != m_vpnManager) {
+        disconnect(m_connectedVpnManager.data(), nullptr, this, nullptr);
+        m_connectedVpnManager.clear();
+    }
+    if (m_vpnManager) {
+        connect(m_vpnManager.data(), &VpnManager::profilesChanged, this,
+                &SystemTrayController::onVpnProfilesChanged,
+                Qt::UniqueConnection);
+        m_connectedVpnManager = m_vpnManager;
+    }
+    refreshIconAndTooltip();
+    if (m_policy.proactiveMenuSync) {
+        rebuildMenuIfClosed();
+    }
+}
+
+VpnManager *SystemTrayController::vpnManager() const noexcept {
+    return m_vpnManager.data();
+}
+
+VpnManager *SystemTrayController::effectiveVpnManager() const {
+    if (m_vpnManager) {
+        return m_vpnManager.data();
+    }
+    for (MainWindow *mw : MainWindow::openWindows()) {
+        if (mw && mw->statsBar() && mw->statsBar()->vpnManager()) {
+            return mw->statsBar()->vpnManager();
+        }
+    }
+    return nullptr;
+}
+
 void SystemTrayController::applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config) {
     if (!config) {
         return;
@@ -328,7 +390,7 @@ void SystemTrayController::applyConfig(const std::shared_ptr<const GhosttyUnionC
     syncTrayPresenceAndQuitPolicy();
     refreshIconAndTooltip();
     if (m_policy.proactiveMenuSync) {
-        rebuildMenu();
+        rebuildMenuIfClosed();
     }
 }
 
@@ -336,7 +398,7 @@ void SystemTrayController::notifyWindowsChanged() {
     syncTrayPresenceAndQuitPolicy();
     refreshIconAndTooltip();
     if (m_policy.proactiveMenuSync) {
-        rebuildMenu();
+        rebuildMenuIfClosed();
     }
 }
 
@@ -344,7 +406,7 @@ void SystemTrayController::notifyWindowClosing(const MainWindow * /*closingWin*/
     syncTrayPresenceAndQuitPolicy();
     refreshIconAndTooltip();
     if (m_policy.proactiveMenuSync) {
-        rebuildMenu();
+        rebuildMenuIfClosed();
     }
     if (!MainWindow::openWindows().isEmpty() || shouldKeepAliveWithoutWindows()) {
         return;
@@ -383,6 +445,16 @@ void SystemTrayController::syncTrayPresenceAndQuitPolicy() {
         m_tray->hide();
         delete m_tray;
         m_tray = nullptr;
+    }
+
+    if (m_tooltipTimer) {
+        if (m_tray && m_tray->isVisible()) {
+            if (!m_tooltipTimer->isActive()) {
+                m_tooltipTimer->start();
+            }
+        } else if (m_tooltipTimer->isActive()) {
+            m_tooltipTimer->stop();
+        }
     }
 
     if (qApp) {
@@ -537,19 +609,68 @@ void SystemTrayController::refreshIconAndTooltip() {
     } else if (handoffActive) {
         tip += QStringLiteral(" — Mobile handoff active");
     }
+    MainWindow *sampleWin = qobject_cast<MainWindow *>(QApplication::activeWindow());
+    if (!sampleWin) {
+        const QList<MainWindow *> wins = MainWindow::openWindows();
+        if (!wins.isEmpty()) sampleWin = wins.first();
+    }
+    if (sampleWin && sampleWin->statsBar()) {
+        const auto snap = sampleWin->statsBar()->telemetrySnapshot();
+        if (!snap.cpuText.isEmpty() || !snap.ramText.isEmpty()) {
+            tip += QStringLiteral("\n%1 | %2").arg(snap.cpuText, snap.ramText);
+        }
+        const QString lan = snap.privateIp.isEmpty() ? QStringLiteral("offline") : snap.privateIp;
+        const QString vpn = snap.vpnSummary.isEmpty() ? QStringLiteral("VPN off") : snap.vpnSummary;
+        tip += QStringLiteral("\nLAN %1 | %2").arg(lan, vpn);
+    } else {
+        const QString pri = StatsBarWidget::queryPrimaryPrivateIpv4();
+        const auto activeVpns = StatsBarWidget::queryActiveVpns(
+            m_config ? m_config->telemetry.vpnInterface : QString());
+        const QString lan = pri.isEmpty() ? QStringLiteral("offline") : pri;
+        const QString vpn = activeVpns.isEmpty()
+                                ? QStringLiteral("VPN off")
+                                : QStringLiteral("VPN %1").arg(activeVpns.first().ipv4);
+        tip += QStringLiteral("\nLAN %1 | %2").arg(lan, vpn);
+    }
     m_tray->setToolTip(tip);
 }
 
+void SystemTrayController::rebuildMenuIfClosed() {
+    if (m_menu && m_menu->isVisible()) {
+        return;
+    }
+    rebuildMenuInternal(/*allowInitialVpnRefresh=*/false);
+}
+
 void SystemTrayController::rebuildMenu() {
+    rebuildMenuInternal(/*allowInitialVpnRefresh=*/false);
+}
+
+void SystemTrayController::rebuildMenuInternal(bool allowInitialVpnRefresh) {
     if (!m_menu || m_rebuildingMenu) {
         return;
     }
     m_rebuildingMenu = true;
-    const QList<QMenu *> oldSubmenus = m_menu->findChildren<QMenu *>(QString(), Qt::FindDirectChildrenOnly);
-    for (QMenu *sub : oldSubmenus) {
-        delete sub;
+    // Detach and defer-delete previous actions/submenus so a triggered QAction
+    // that synchronously emits profilesChanged/documentChanged never suffers a
+    // use-after-free inside QAction::activate(). Clear objectName so lookups
+    // always resolve the newly built items before the event loop drains deletes.
+    const QList<QAction *> prevActions = m_menu->actions();
+    for (QAction *act : prevActions) {
+        if (!act) continue;
+        m_menu->removeAction(act);
+        act->setObjectName(QString());
+        if (QMenu *sub = act->menu()) {
+            sub->setObjectName(QString());
+            for (QAction *subAct : sub->actions()) {
+                if (subAct) subAct->setObjectName(QString());
+            }
+            sub->deleteLater();
+        }
+        if (act->parent() == m_menu) {
+            act->deleteLater();
+        }
     }
-    m_menu->clear();
 
     const bool visibleNow = anyWindowVisible();
     QAction *toggleAct = m_menu->addAction(
@@ -573,6 +694,40 @@ void SystemTrayController::rebuildMenu() {
             win->addNewTab();
         }
     });
+
+    m_menu->addSeparator();
+    QString cpuRamLine;
+    QString ipLine;
+    MainWindow *sampleWin = qobject_cast<MainWindow *>(QApplication::activeWindow());
+    if (!sampleWin) {
+        const QList<MainWindow *> wins = MainWindow::openWindows();
+        if (!wins.isEmpty()) sampleWin = wins.first();
+    }
+    if (sampleWin && sampleWin->statsBar()) {
+        const auto snap = sampleWin->statsBar()->telemetrySnapshot();
+        cpuRamLine = QStringLiteral("%1  |  %2")
+                         .arg(snap.cpuText.isEmpty() ? QStringLiteral("CPU --") : snap.cpuText,
+                              snap.ramText.isEmpty() ? QStringLiteral("RAM --") : snap.ramText);
+        const QString lan = snap.privateIp.isEmpty() ? QStringLiteral("offline") : snap.privateIp;
+        const QString vpn = snap.vpnSummary.isEmpty() ? QStringLiteral("VPN off") : snap.vpnSummary;
+        ipLine = QStringLiteral("LAN %1  |  %2").arg(lan, vpn);
+    } else {
+        cpuRamLine = QStringLiteral("CPU --  |  RAM --");
+        const QString pri = StatsBarWidget::queryPrimaryPrivateIpv4();
+        const auto activeVpns = StatsBarWidget::queryActiveVpns(
+            m_config ? m_config->telemetry.vpnInterface : QString());
+        const QString lan = pri.isEmpty() ? QStringLiteral("offline") : pri;
+        const QString vpn = activeVpns.isEmpty()
+                                ? QStringLiteral("VPN off")
+                                : QStringLiteral("VPN %1").arg(activeVpns.first().ipv4);
+        ipLine = QStringLiteral("LAN %1  |  %2").arg(lan, vpn);
+    }
+    QAction *cpuRamAct = m_menu->addAction(sanitizeMenuLabel(cpuRamLine));
+    cpuRamAct->setObjectName(QStringLiteral("trayTelemetryCpuRamAction"));
+    cpuRamAct->setEnabled(false);
+    QAction *ipAct = m_menu->addAction(sanitizeMenuLabel(ipLine));
+    ipAct->setObjectName(QStringLiteral("trayTelemetryIpAction"));
+    ipAct->setEnabled(false);
 
     m_menu->addSeparator();
     QMenu *wsMenu = m_menu->addMenu(QStringLiteral("Workspaces"));
@@ -602,6 +757,68 @@ void SystemTrayController::rebuildMenu() {
             win->openWorkspaceSetupDialog(false);
         }
     });
+
+    QMenu *vpnMenu = m_menu->addMenu(QStringLiteral("WireGuard VPN"));
+    vpnMenu->setObjectName(QStringLiteral("trayVpnMenu"));
+    VpnManager *vpnMgr = effectiveVpnManager();
+    if (vpnMgr && m_connectedVpnManager != vpnMgr) {
+        if (m_connectedVpnManager) {
+            disconnect(m_connectedVpnManager.data(), nullptr, this, nullptr);
+        }
+        connect(vpnMgr, &VpnManager::profilesChanged, this,
+                &SystemTrayController::onVpnProfilesChanged,
+                Qt::UniqueConnection);
+        m_connectedVpnManager = vpnMgr;
+    }
+    if (allowInitialVpnRefresh && vpnMgr && !m_vpnInitialRefreshed &&
+        vpnMgr->profiles().isEmpty() && !vpnMgr->isDiscovering()) {
+        m_vpnInitialRefreshed = true;
+        vpnMgr->refreshProfiles();
+    }
+    const QList<VpnProfileEntry> vpnProfiles =
+        vpnMgr ? vpnMgr->profiles() : QList<VpnProfileEntry>{};
+    if (vpnProfiles.isEmpty()) {
+        QAction *emptyVpnAct = vpnMenu->addAction(QStringLiteral("No WireGuard tunnels found"));
+        emptyVpnAct->setObjectName(QStringLiteral("trayVpnEmptyAction"));
+        emptyVpnAct->setEnabled(false);
+    } else {
+        for (const VpnProfileEntry &entry : vpnProfiles) {
+            QString label = entry.displayName.isEmpty() ? entry.id : entry.displayName;
+            if (entry.state == VpnProfileState::Connected && !entry.ipv4.isEmpty()) {
+                label += QStringLiteral(" — %1").arg(entry.ipv4);
+            } else if (entry.state == VpnProfileState::Connecting) {
+                label += QStringLiteral(" — Connecting…");
+            } else if (entry.state == VpnProfileState::Disconnecting) {
+                label += QStringLiteral(" — Disconnecting…");
+            } else if (entry.state == VpnProfileState::Error) {
+                label += QStringLiteral(" — Error");
+            }
+            QAction *vpnAct = vpnMenu->addAction(sanitizeMenuLabel(label));
+            vpnAct->setCheckable(true);
+            vpnAct->setChecked(entry.isActive());
+            vpnAct->setData(entry.id);
+            const bool busy = (entry.state == VpnProfileState::Connecting ||
+                               entry.state == VpnProfileState::Disconnecting);
+            vpnAct->setEnabled(entry.toggleable && !busy);
+            connect(vpnAct, &QAction::triggered, this,
+                    [mgr = QPointer<VpnManager>(vpnMgr), id = entry.id,
+                     nextActive = !entry.isActive()]() {
+                        if (mgr) {
+                            mgr->toggleProfile(id, nextActive);
+                        }
+                    });
+        }
+    }
+    vpnMenu->addSeparator();
+    QAction *refreshVpnAct = vpnMenu->addAction(QStringLiteral("Refresh Tunnels"));
+    refreshVpnAct->setObjectName(QStringLiteral("trayVpnRefreshAction"));
+    refreshVpnAct->setEnabled(vpnMgr != nullptr);
+    connect(refreshVpnAct, &QAction::triggered, this,
+            [mgr = QPointer<VpnManager>(vpnMgr)]() {
+                if (mgr) {
+                    mgr->refreshProfiles();
+                }
+            });
 
     if (GhosttyUnionHandoff::MobileHandoffController::isCompiledWithHandoff()) {
         m_menu->addSeparator();
@@ -650,6 +867,19 @@ void SystemTrayController::rebuildMenu() {
         connect(pairAct, &QAction::triggered, this, [this]() {
             if (MainWindow *win = targetWindow(true, true)) {
                 win->openMobilePairDialog();
+            }
+        });
+
+        QAction *autostartAct = m_menu->addAction(QStringLiteral("Start Daemon at Login"));
+        autostartAct->setObjectName(QStringLiteral("trayDaemonAutostartAction"));
+        autostartAct->setCheckable(true);
+        const bool autostartEnabled =
+            m_handoffController && m_handoffController->queryDaemonAutostartEnabled().value_or(false);
+        autostartAct->setChecked(autostartEnabled);
+        autostartAct->setEnabled(m_handoffController != nullptr);
+        connect(autostartAct, &QAction::triggered, this, [this](bool checked) {
+            if (m_handoffController) {
+                (void)m_handoffController->setDaemonAutostart(checked);
             }
         });
     }

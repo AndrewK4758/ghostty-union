@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace GhosttyUnionHandoff {
 
@@ -72,6 +73,8 @@ public:
     [[nodiscard]] DaemonIpcClient *ipcClient() const { return m_ipc; }
     [[nodiscard]] bool shouldSkipStartupHistoryPrune() const;
     [[nodiscard]] QStringList activeDaemonPaneIds() const;
+    [[nodiscard]] std::optional<bool> queryDaemonAutostartEnabled() const;
+    bool setDaemonAutostart(bool enable, QString *detailOut = nullptr);
 
 Q_SIGNALS:
     void pairingUriReady(const QString &uri, const QString &relayUrl, const QString &hostName, int ttlSeconds);
@@ -80,6 +83,7 @@ Q_SIGNALS:
     void pairingCancelled();
     void pairedDevicesChanged();
     void mobileSessionWoken(const QString &paneId);
+    void daemonAutostartChanged(bool enabled);
     void daemonError(const QString &reason);
 
 private:

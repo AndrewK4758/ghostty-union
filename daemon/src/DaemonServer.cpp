@@ -51,7 +51,8 @@ proto::Result<void> DaemonServer::start() {
     allow_remote_pane_manage_ = opts_.allow_remote_pane_manage;
 
     relay_ = std::make_unique<RelayBridge>(std::move(rcfg), &logger_,
-                                           opts_.ws_factory, opts_.clock_fn);
+                                           opts_.ws_factory, opts_.clock_fn,
+                                           opts_.steady_clock_fn);
     relay_->setRemoteFrameCallback(
         [this](const std::string &device_id, const proto::FrameVariant &frame) {
             handleRemoteFrame(device_id, frame);
@@ -70,6 +71,9 @@ proto::Result<void> DaemonServer::start() {
             logger_.emitSeam("DELTA_AUDIT_GAP", "handoff.workspace_state.push_failed",
                              "high", "initial_workspace_state_send_failed");
         }
+    });
+    relay_->setSystemWakeCallback([this]() {
+        if (direct_) direct_->handleSystemWake();
     });
 
     direct_ = std::make_unique<DirectListener>(std::move(direct_kp), &logger_, opts_.clock_fn);
@@ -113,6 +117,11 @@ proto::Result<void> DaemonServer::start() {
         (void)relay_->startStandby();
     }
     return {};
+}
+
+void DaemonServer::notifySystemWake() {
+    if (direct_) direct_->handleSystemWake();
+    if (relay_) relay_->handleSystemWake();
 }
 
 void DaemonServer::stop() noexcept {
