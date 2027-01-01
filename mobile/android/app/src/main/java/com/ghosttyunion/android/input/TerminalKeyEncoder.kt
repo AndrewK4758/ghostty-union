@@ -69,14 +69,14 @@ class TerminalKeyEncoder {
         altState = StickyAltState.OFF
     }
 
-    fun encodeAccessory(key: AccessoryKey): ByteArray {
+    fun encodeAccessory(key: AccessoryKey, appCursorKeys: Boolean = false): ByteArray {
         val raw = when (key) {
             AccessoryKey.ESC -> byteArrayOf(0x1B)
             AccessoryKey.TAB -> byteArrayOf(0x09)
-            AccessoryKey.ARROW_UP -> "\u001B[A".toByteArray(Charsets.US_ASCII)
-            AccessoryKey.ARROW_DOWN -> "\u001B[B".toByteArray(Charsets.US_ASCII)
-            AccessoryKey.ARROW_RIGHT -> "\u001B[C".toByteArray(Charsets.US_ASCII)
-            AccessoryKey.ARROW_LEFT -> "\u001B[D".toByteArray(Charsets.US_ASCII)
+            AccessoryKey.ARROW_UP -> (if (appCursorKeys) "\u001BOA" else "\u001B[A").toByteArray(Charsets.US_ASCII)
+            AccessoryKey.ARROW_DOWN -> (if (appCursorKeys) "\u001BOB" else "\u001B[B").toByteArray(Charsets.US_ASCII)
+            AccessoryKey.ARROW_RIGHT -> (if (appCursorKeys) "\u001BOC" else "\u001B[C").toByteArray(Charsets.US_ASCII)
+            AccessoryKey.ARROW_LEFT -> (if (appCursorKeys) "\u001BOD" else "\u001B[D").toByteArray(Charsets.US_ASCII)
             AccessoryKey.HOME -> "\u001B[H".toByteArray(Charsets.US_ASCII)
             AccessoryKey.END -> "\u001B[F".toByteArray(Charsets.US_ASCII)
             AccessoryKey.PAGE_UP -> "\u001B[5~".toByteArray(Charsets.US_ASCII)

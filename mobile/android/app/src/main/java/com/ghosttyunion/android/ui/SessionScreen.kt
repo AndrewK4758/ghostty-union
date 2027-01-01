@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ghosttyunion.android.input.AccessoryKey
+import com.ghosttyunion.android.input.CommandHistoryState
 import com.ghosttyunion.android.input.DirectInputAction
 import com.ghosttyunion.android.input.DirectInputProcessor
 import com.ghosttyunion.android.input.PromptInputController
@@ -56,6 +57,7 @@ import com.ghosttyunion.android.model.TabGroup
 import com.ghosttyunion.android.model.activeTopBarLabel
 import com.ghosttyunion.android.model.groupPanesByTab
 import com.ghosttyunion.android.network.SessionUiSnapshot
+import com.ghosttyunion.android.storage.AccessoryBarMode
 import com.ghosttyunion.android.storage.TerminalDisplaySettings
 
 internal fun shouldShowRetryAction(status: ConnectionStatus): Boolean =
@@ -70,6 +72,10 @@ fun SessionScreen(
     ctrlState: StickyCtrlState,
     altState: StickyAltState = StickyAltState.OFF,
     quickKeyStripConfig: QuickKeyStripConfig = QuickKeyStripConfig.defaultConfig(),
+    commandHistory: CommandHistoryState = CommandHistoryState(),
+    recordCommandHistory: Boolean = true,
+    accessoryBarMode: AccessoryBarMode = AccessoryBarMode.KEYS,
+    onAccessoryBarModeChange: (AccessoryBarMode) -> Unit = {},
     composerDraft: String?,
     displaySettings: TerminalDisplaySettings = TerminalDisplaySettings(),
     zoomFactor: Float = 1f,
@@ -84,6 +90,10 @@ fun SessionScreen(
     onQuickText: (String) -> Unit,
     onSnippet: (text: String, sendEnter: Boolean) -> Unit = { _, _ -> },
     onSubmitComposer: (String) -> Unit,
+    onRunHistoryCommand: (String) -> Unit = {},
+    onDeleteHistoryEntry: (String) -> Unit = {},
+    onClearHistory: () -> Unit = {},
+    onPinHistoryAsSnippet: (String) -> Unit = {},
     onPasteClipboard: () -> Unit,
     onCopySelection: (String) -> Unit = {},
     onTakeControl: () -> Unit,
@@ -105,6 +115,7 @@ fun SessionScreen(
     var composerText by remember { mutableStateOf("") }
     var directInputValue by remember { mutableStateOf(DirectInputProcessor.initialValue()) }
     var workspaceSheetOpen by remember { mutableStateOf(false) }
+    var historySheetOpen by remember { mutableStateOf(false) }
     var sheetFocusedTabId by remember { mutableStateOf<String?>(null) }
     val inputFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -190,11 +201,24 @@ fun SessionScreen(
         val isDesktopLease = activePane?.leaseHolder == LeaseHolder.DESKTOP
         val inputPlaceholder = PromptInputController.placeholder(bufferedPromptMode, paneAlive, isDesktopLease)
         if (bufferedPromptMode) {
+            val suggestions = remember(commandHistory, composerText) {
+                commandHistory.inlineSuggestions(composerText)
+            }
+            if (suggestions.isNotEmpty()) {
+                InlineHistorySuggestionsRow(
+                    suggestions = suggestions,
+                    onPick = { picked ->
+                        composerText = picked
+                        focusAndShowKeyboard()
+                    }
+                )
+            }
             val canSend = PromptInputController.canSend(composerText, paneAlive)
             InlinePromptBar(
                 text = composerText,
                 placeholder = inputPlaceholder,
                 canSend = canSend,
+                hasHistory = commandHistory.entries.isNotEmpty(),
                 focusRequester = inputFocusRequester,
                 onTextChange = { next ->
                     val change = PromptInputController.onDraftChanged(composerText, next, ctrlState)
@@ -208,6 +232,7 @@ fun SessionScreen(
                     }
                 },
                 onClear = { composerText = "" },
+                onOpenHistory = { historySheetOpen = true },
                 onToggleMode = { onBufferedPromptModeChange(false) }
             )
         } else {
@@ -233,6 +258,8 @@ fun SessionScreen(
             ctrlState = ctrlState,
             altState = altState,
             stripConfig = quickKeyStripConfig,
+            accessoryBarMode = accessoryBarMode,
+            onAccessoryBarModeChange = onAccessoryBarModeChange,
             onTapCtrl = onTapCtrl,
             onTapAlt = onTapAlt,
             onAccessoryKey = onAccessoryKey,
@@ -253,6 +280,23 @@ fun SessionScreen(
             onSplitPane = onSplitPane,
             onCloseExitedPane = onCloseExitedPane,
             onDismiss = { workspaceSheetOpen = false }
+        )
+    }
+
+    if (historySheetOpen) {
+        CommandHistorySheet(
+            history = commandHistory,
+            recordingEnabled = recordCommandHistory,
+            onSelectToEdit = { picked ->
+                composerText = picked
+                if (!bufferedPromptMode) onBufferedPromptModeChange(true)
+                focusAndShowKeyboard()
+            },
+            onRunNow = onRunHistoryCommand,
+            onPinAsSnippet = onPinHistoryAsSnippet,
+            onDeleteEntry = onDeleteHistoryEntry,
+            onClearAll = onClearHistory,
+            onDismiss = { historySheetOpen = false }
         )
     }
 }

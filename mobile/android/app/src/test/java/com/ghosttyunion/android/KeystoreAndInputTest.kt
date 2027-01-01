@@ -123,6 +123,10 @@ class KeystoreAndInputTest {
         assertArrayEquals("\u001B[B".toByteArray(), enc.encodeAccessory(AccessoryKey.ARROW_DOWN))
         assertArrayEquals("\u001B[C".toByteArray(), enc.encodeAccessory(AccessoryKey.ARROW_RIGHT))
         assertArrayEquals("\u001B[D".toByteArray(), enc.encodeAccessory(AccessoryKey.ARROW_LEFT))
+        assertArrayEquals("\u001BOA".toByteArray(), enc.encodeAccessory(AccessoryKey.ARROW_UP, appCursorKeys = true))
+        assertArrayEquals("\u001BOB".toByteArray(), enc.encodeAccessory(AccessoryKey.ARROW_DOWN, appCursorKeys = true))
+        assertArrayEquals("\u001BOC".toByteArray(), enc.encodeAccessory(AccessoryKey.ARROW_RIGHT, appCursorKeys = true))
+        assertArrayEquals("\u001BOD".toByteArray(), enc.encodeAccessory(AccessoryKey.ARROW_LEFT, appCursorKeys = true))
 
         // Single-tap Ctrl arms once and auto-disarms after 'c' -> 0x03.
         assertEquals(StickyCtrlState.ARMED_ONCE, enc.tapCtrl())
