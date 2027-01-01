@@ -223,12 +223,14 @@ SystemTrayController::SystemTrayController(
       m_workspaceRegistry(workspaceRegistry),
       m_handoffController(handoffController),
       m_createWindowFn(std::move(createWindowFn)),
+      m_quitFn([]() { QCoreApplication::quit(); }),
       m_trayAvailableOverrideForTest(trayAvailableOverrideForTest),
       m_env(envOverride),
       m_policy(resolveTrayPlatformPolicy(m_env, m_config->window.trayIconStyle)),
       m_menu(new QMenu()) {
     // Keep native OS/DE menu styling (no custom QSS) so Windows, macOS, KDE, GNOME, and Waybar match host UI.
     m_menu->setObjectName(QStringLiteral("systemTrayMenu"));
+    m_menu->setAttribute(Qt::WA_QuitOnClose, false);
     connect(m_menu, &QMenu::aboutToShow, this, &SystemTrayController::rebuildMenu);
 
     if (m_workspaceRegistry) {
@@ -305,8 +307,16 @@ bool SystemTrayController::isTrayActive() const noexcept {
     return m_tray != nullptr && m_tray->isVisible();
 }
 
+bool SystemTrayController::shouldKeepAliveWithoutWindows() const noexcept {
+    return !m_quitting && m_config && m_config->window.closeToTray && isTrayActive();
+}
+
 bool SystemTrayController::shouldHideWindowOnClose(const MainWindow *win) const noexcept {
-    return !m_quitting && m_config && m_config->window.closeToTray && isTrayActive() && win != nullptr;
+    return shouldKeepAliveWithoutWindows() && win != nullptr;
+}
+
+void SystemTrayController::setQuitFunctionForTest(QuitFn fn) {
+    m_quitFn = std::move(fn);
 }
 
 void SystemTrayController::applyConfig(const std::shared_ptr<const GhosttyUnionConfig::AppConfig> &config) {
@@ -330,6 +340,32 @@ void SystemTrayController::notifyWindowsChanged() {
     }
 }
 
+void SystemTrayController::notifyWindowClosing(const MainWindow * /*closingWin*/) {
+    syncTrayPresenceAndQuitPolicy();
+    refreshIconAndTooltip();
+    if (m_policy.proactiveMenuSync) {
+        rebuildMenu();
+    }
+    if (!MainWindow::openWindows().isEmpty() || shouldKeepAliveWithoutWindows()) {
+        return;
+    }
+    m_quitting = true;
+    if (m_tray) {
+        m_tray->hide();
+    }
+    if (!m_quitScheduled) {
+        m_quitScheduled = true;
+        QMetaObject::invokeMethod(
+            this,
+            [self = QPointer<SystemTrayController>(this)]() {
+                if (self && self->m_quitFn) {
+                    self->m_quitFn();
+                }
+            },
+            Qt::QueuedConnection);
+    }
+}
+
 void SystemTrayController::syncTrayPresenceAndQuitPolicy() {
     const bool wantTray = m_config && m_config->window.trayIcon && isPlatformTrayAvailable();
     if (wantTray && !m_tray && !m_trayAvailableOverrideForTest.has_value()) {
@@ -350,7 +386,7 @@ void SystemTrayController::syncTrayPresenceAndQuitPolicy() {
     }
 
     if (qApp) {
-        const bool keepAlive = !m_quitting && m_config && m_config->window.closeToTray && isTrayActive();
+        const bool keepAlive = shouldKeepAliveWithoutWindows();
         QApplication::setQuitOnLastWindowClosed(!keepAlive);
     }
 }
@@ -455,7 +491,12 @@ void SystemTrayController::requestQuit() {
         if (m_tray) {
             m_tray->hide();
         }
-        QCoreApplication::quit();
+        if (!m_quitScheduled) {
+            m_quitScheduled = true;
+            if (m_quitFn) {
+                m_quitFn();
+            }
+        }
     } else {
         // User cancelled a close confirmation prompt on at least one window.
         m_quitting = false;

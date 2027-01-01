@@ -7,9 +7,12 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCloseEvent>
 #include <QImage>
 #include <QMenu>
 #include <QPixmap>
+#include <QPointer>
+#include <QPushButton>
 #include <QScopeGuard>
 #include <QtTest/QtTest>
 
@@ -141,6 +144,134 @@ private Q_SLOTS:
         QVERIFY(!tray.isTrayActive());
         QVERIFY(!tray.shouldHideWindowOnClose(&mw));
         QVERIFY(QApplication::quitOnLastWindowClosed());
+    }
+
+    void testLastWindowCloseExitsWhenCloseToTrayDisabledAndRequestQuitWorks() {
+        const auto resetGuard = qScopeGuard([]() { MainWindow::setGlobalTrayController(nullptr); });
+
+        // 1. close_to_tray = false + confirm_window_close_session = true:
+        //    spontaneous close prompts without quitting; clicking Don't Save exits cleanly once.
+        {
+            auto cfg = std::make_shared<AppConfig>(*AppConfig::defaults());
+            cfg->window.trayIcon = true;
+            cfg->window.closeToTray = false;
+            cfg->window.confirmWindowCloseSession = true;
+
+            int quitCount = 0;
+            SystemTrayController tray(cfg, nullptr, nullptr, nullptr, {}, true, TrayDesktopEnv::LinuxKde);
+            tray.setQuitFunctionForTest([&]() { ++quitCount; });
+            MainWindow::setGlobalTrayController(&tray);
+
+            QPointer<MainWindow> mw = new MainWindow(m_iso.rootPath(), nullptr, std::nullopt, std::nullopt, cfg);
+            mw->setAttribute(Qt::WA_DeleteOnClose);
+            mw->show();
+            QVERIFY(QTest::qWaitForWindowExposed(mw));
+
+            QCloseEvent spontClose;
+            QSpontaneKeyEvent::setSpontaneous(&spontClose);
+            qApp->notify(mw, &spontClose);
+            QVERIFY(mw != nullptr);
+            QVERIFY(!mw->isClosing());
+            QCOMPARE(MainWindow::openWindows().size(), 1);
+            QCOMPARE(quitCount, 0);
+
+            auto *skipBtn = mw->findChild<QPushButton *>(QStringLiteral("sessionSaveSkipButton"));
+            QVERIFY(skipBtn != nullptr);
+            skipBtn->click();
+            QTRY_COMPARE_WITH_TIMEOUT(quitCount, 1, 2000);
+            QVERIFY(MainWindow::openWindows().isEmpty());
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            MainWindow::setGlobalTrayController(nullptr);
+        }
+
+        // 2. Two windows open with close_to_tray = false:
+        //    closing the first keeps the app alive; closing the second triggers a single quit.
+        {
+            auto cfg = std::make_shared<AppConfig>(*AppConfig::defaults());
+            cfg->window.trayIcon = true;
+            cfg->window.closeToTray = false;
+            cfg->window.confirmWindowCloseSession = false;
+
+            int quitCount = 0;
+            SystemTrayController tray(cfg, nullptr, nullptr, nullptr, {}, true, TrayDesktopEnv::LinuxKde);
+            tray.setQuitFunctionForTest([&]() { ++quitCount; });
+            MainWindow::setGlobalTrayController(&tray);
+
+            QPointer<MainWindow> mw1 = new MainWindow(m_iso.rootPath(), nullptr, std::nullopt, std::nullopt, cfg);
+            QPointer<MainWindow> mw2 = new MainWindow(m_iso.rootPath(), nullptr, std::nullopt, std::nullopt, cfg);
+            mw1->setAttribute(Qt::WA_DeleteOnClose);
+            mw2->setAttribute(Qt::WA_DeleteOnClose);
+            mw1->show();
+            mw2->show();
+            QVERIFY(QTest::qWaitForWindowExposed(mw1) && QTest::qWaitForWindowExposed(mw2));
+
+            mw1->close();
+            QVERIFY(mw1->isClosing());
+            QCOMPARE(MainWindow::openWindows().size(), 1);
+            QTest::qWait(40);
+            QCOMPARE(quitCount, 0);
+
+            mw2->close();
+            QVERIFY(MainWindow::openWindows().isEmpty());
+            QTRY_COMPARE_WITH_TIMEOUT(quitCount, 1, 2000);
+            QTest::qWait(40);
+            QCOMPARE(quitCount, 1);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            MainWindow::setGlobalTrayController(nullptr);
+        }
+
+        // 3. close_to_tray = true: spontaneous close hides without quitting;
+        //    requestQuit() closes the hidden WA_DeleteOnClose window and fires quit exactly once.
+        {
+            auto cfg = std::make_shared<AppConfig>(*AppConfig::defaults());
+            cfg->window.trayIcon = true;
+            cfg->window.closeToTray = true;
+            cfg->window.confirmWindowCloseSession = false;
+
+            int quitCount = 0;
+            SystemTrayController tray(cfg, nullptr, nullptr, nullptr, {}, true, TrayDesktopEnv::LinuxKde);
+            tray.setQuitFunctionForTest([&]() { ++quitCount; });
+            MainWindow::setGlobalTrayController(&tray);
+
+            QPointer<MainWindow> mw = new MainWindow(m_iso.rootPath(), nullptr, std::nullopt, std::nullopt, cfg);
+            mw->setAttribute(Qt::WA_DeleteOnClose);
+            mw->show();
+            QVERIFY(QTest::qWaitForWindowExposed(mw));
+
+            QCloseEvent spontClose;
+            QSpontaneKeyEvent::setSpontaneous(&spontClose);
+            qApp->notify(mw, &spontClose);
+            QVERIFY(mw != nullptr);
+            QVERIFY(!mw->isClosing());
+            QVERIFY(!mw->isVisible());
+            QCOMPARE(MainWindow::openWindows().size(), 1);
+            QCOMPARE(quitCount, 0);
+
+            tray.requestQuit();
+            QVERIFY(MainWindow::openWindows().isEmpty());
+            QTRY_COMPARE_WITH_TIMEOUT(quitCount, 1, 2000);
+            QTest::qWait(40);
+            QCOMPARE(quitCount, 1);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            MainWindow::setGlobalTrayController(nullptr);
+        }
+
+        // 4. close_to_tray = true with zero windows open: requestQuit() fires quit once.
+        {
+            auto cfg = std::make_shared<AppConfig>(*AppConfig::defaults());
+            cfg->window.trayIcon = true;
+            cfg->window.closeToTray = true;
+
+            int quitCount = 0;
+            SystemTrayController tray(cfg, nullptr, nullptr, nullptr, {}, true, TrayDesktopEnv::LinuxKde);
+            tray.setQuitFunctionForTest([&]() { ++quitCount; });
+            MainWindow::setGlobalTrayController(&tray);
+
+            QVERIFY(MainWindow::openWindows().isEmpty());
+            tray.requestQuit();
+            QCOMPARE(quitCount, 1);
+            MainWindow::setGlobalTrayController(nullptr);
+        }
     }
 
 private:

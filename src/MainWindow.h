@@ -118,6 +118,7 @@ public:
     void showUpdatePrompt(const GhosttyUnionUpdate::ReleaseInfo &info);
     [[nodiscard]] bool isUpdateModalVisible() const;
     void setForceQuitFromTray(bool force) noexcept { m_forceQuitFromTray = force; }
+    [[nodiscard]] bool isClosing() const noexcept { return m_isClosing; }
     static void setGlobalTrayController(SystemTrayController *tray);
     [[nodiscard]] static QList<MainWindow *> openWindows();
     static void resetMultiWindowSessionSavedFlagForTesting();
@@ -223,6 +224,7 @@ private:
     bool m_telemetryVisible = true;
     bool m_bypassSavePrompt = false;
     bool m_forceQuitFromTray = false;
+    bool m_isClosing = false;
     bool m_manualUpdateCheckPending = false;
     bool m_helpDocked = false;
     int m_helpDockWidth = 420;
