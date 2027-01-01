@@ -1,0 +1,4 @@
+module CGhosttyUnionBridge {
+    header "GhosttyUnionIOSBridge.h"
+    export *
+}

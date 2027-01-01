@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ghosttyunion.android.input.QuickKeyItem
 import com.ghosttyunion.android.input.QuickKeyStripConfig
+import com.ghosttyunion.android.storage.AccessoryBarMode
 import com.ghosttyunion.android.storage.MobileUiPreferences
 import com.ghosttyunion.android.storage.TerminalDisplaySettings
 import kotlin.math.abs
@@ -58,7 +59,13 @@ fun MobileSettingsSheet(
     displaySettings: TerminalDisplaySettings = TerminalDisplaySettings(),
     zoomFactor: Float = 1f,
     quickKeyStripConfig: QuickKeyStripConfig = QuickKeyStripConfig.defaultConfig(),
+    accessoryBarMode: AccessoryBarMode = AccessoryBarMode.KEYS,
+    recordCommandHistory: Boolean = true,
+    commandHistoryCount: Int = 0,
     onQuickKeyStripConfigChange: (QuickKeyStripConfig) -> Unit = {},
+    onAccessoryBarModeChange: (AccessoryBarMode) -> Unit = {},
+    onRecordCommandHistoryChange: (Boolean) -> Unit = {},
+    onClearCommandHistory: () -> Unit = {},
     onFitWidthChange: (Boolean) -> Unit = {},
     onMinColumnsChange: (Int) -> Unit = {},
     onFontSizeDpChange: (Float) -> Unit = {},
@@ -261,6 +268,101 @@ fun MobileSettingsSheet(
                         activeTrackColor = SolarAccent,
                         inactiveTrackColor = Color(0xFF2B3242)
                     )
+                )
+            }
+
+            HorizontalDivider(color = Color(0xFF2A3140))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = "Accessory bar",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = "Swap anytime from the menu on the left edge of the accessory bar.",
+                    color = Color(0xFF9AA4B2),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for ((mode, label) in listOf(
+                        AccessoryBarMode.KEYS to "Quick Keys",
+                        AccessoryBarMode.ARROWS to "Arrows"
+                    )) {
+                        val selected = accessoryBarMode == mode
+                        Surface(
+                            color = if (selected) Color(0xFF3A2D1E) else Color(0xFF242B3A),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) SolarAccent else Color(0xFF343E52)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onAccessoryBarModeChange(mode) }
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) SolarAccent else Color(0xFFE6E9EF),
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier
+                                    .padding(vertical = 9.dp)
+                                    .fillMaxWidth(),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onRecordCommandHistoryChange(!recordCommandHistory) }
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Save command history",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "Store up to 100 recent Prompt commands locally (obvious secrets skipped).",
+                        color = Color(0xFF9AA4B2),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                if (commandHistoryCount > 0) {
+                    TextButton(
+                        onClick = onClearCommandHistory,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("Clear ($commandHistoryCount)", color = Color(0xFFF87171), fontSize = 11.sp)
+                    }
+                }
+                Switch(
+                    checked = recordCommandHistory,
+                    onCheckedChange = onRecordCommandHistoryChange,
+                    colors = switchColors
                 )
             }
 

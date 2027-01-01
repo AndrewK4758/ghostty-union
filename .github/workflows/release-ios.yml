@@ -1,0 +1,170 @@
+name: Release iOS (GitHub Release)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'iOS marketing version without leading v (blank defaults to tag or CMakeLists.txt)'
+        required: false
+        type: string
+        default: ''
+      build_number:
+        description: 'Positive integer CFBundleVersion (blank derives from version)'
+        required: false
+        type: string
+        default: ''
+      publish_to_release:
+        description: 'Upload unsigned IPA and SHA-256 checksum to GitHub Release'
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Target GitHub Release tag (e.g. v1.9.0; defaults to pushed tag on tag events)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios-release:
+    runs-on: macos-15
+    outputs:
+      version_name: ${{ steps.meta.outputs.version_name }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build prerequisites
+        run: |
+          brew update
+          brew install cmake ninja xcodegen
+
+      - name: Resolve and validate version metadata
+        id: meta
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          VN="${INPUT_VERSION_NAME#v}"
+          if [[ -z "$VN" && "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == refs/tags/v* ]]; then
+            VN="${GITHUB_REF_NAME#v}"
+          fi
+          if [[ -z "$VN" ]]; then
+            VN="$(sed -n 's/^project(ghostty-union VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)"
+          fi
+          if ! [[ "$VN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Error: invalid version_name '${VN}' (expected X.Y.Z)" >&2
+            exit 1
+          fi
+          BN="$INPUT_BUILD_NUMBER"
+          if [[ -z "$BN" ]]; then
+            IFS='.' read -r MAJ MIN PAT <<< "$VN"
+            BN="$((10#$MAJ * 100 + 10#$MIN * 10 + 10#$PAT))"
+            if (( BN < 1 )); then
+              BN=1
+            fi
+          fi
+          if ! [[ "$BN" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Error: build_number must be a positive integer, got '${BN}'" >&2
+            exit 1
+          fi
+          RTAG="$INPUT_RELEASE_TAG"
+          if [[ -z "$RTAG" && "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == refs/tags/v* ]]; then
+            RTAG="${GITHUB_REF_NAME}"
+          fi
+          if [[ -n "$RTAG" ]] && ! [[ "$RTAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Error: release_tag must match vX.Y.Z, got '${RTAG}'" >&2
+            exit 1
+          fi
+          echo "version_name=${VN}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BN}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RTAG}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=ios-release-${VN}" >> "$GITHUB_OUTPUT"
+
+      - name: Build 3-slice GhosttyUnionIOSBridge XCFramework and run host CTest
+        env:
+          GHOSTTY_UNION_CACHE_DIR: ${{ runner.temp }}/gu-ios-cache
+        run: |
+          set -euo pipefail
+          bash mobile/ios/scripts/build-ios-deps.sh
+
+      - name: Run GhosttyUnionCore Swift tests with linked native bridge
+        working-directory: mobile/ios
+        env:
+          GHOSTTY_UNION_REQUIRE_NATIVE_BRIDGE: "1"
+        run: |
+          set -euo pipefail
+          swift test
+
+      - name: Build and verify unsigned Release iOS device IPA
+        env:
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          bash mobile/ios/scripts/build-ipa.sh \
+            --version "$VERSION_NAME" \
+            --build-number "$BUILD_NUMBER" \
+            --output-dir "${RUNNER_TEMP}/ios-release-ipa"
+
+      - name: Upload iOS release IPA artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: ${{ runner.temp }}/ios-release-ipa/ghostty-union-*-ios-unsigned.ipa*
+          if-no-files-found: error
+
+  publish-ios-release:
+    needs: [build-ios-release]
+    if: >-
+      needs.build-ios-release.outputs.release_tag != '' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_to_release == true))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: ios-github-release-publish
+      cancel-in-progress: false
+    steps:
+      - name: Download iOS release IPA artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build-ios-release.outputs.artifact_name }}
+          path: ios-dist
+
+      - name: Upload unsigned IPA and checksum to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-ios-release.outputs.release_tag }}
+          VER: ${{ needs.build-ios-release.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Error: invalid release tag '${TAG}'" >&2
+            exit 1
+          fi
+          IPA="$(find ios-dist -name "ghostty-union-${VER}-ios-unsigned.ipa" -type f | head -n 1)"
+          SHA="$(find ios-dist -name "ghostty-union-${VER}-ios-unsigned.ipa.sha256" -type f | head -n 1)"
+          [[ -n "$IPA" && -n "$SHA" && -f "$IPA" && -f "$SHA" ]] || {
+            echo "Error: unsigned IPA or checksum missing in ios-dist" >&2
+            find ios-dist -maxdepth 4 >&2
+            exit 1
+          }
+          (cd "$(dirname "$IPA")" && sha256sum -c "$(basename "$SHA")")
+          if ! gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "${GITHUB_REPOSITORY}" --verify-tag --generate-notes || \
+              gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1
+          fi
+          gh release upload "$TAG" --repo "${GITHUB_REPOSITORY}" --clobber "$IPA" "$SHA"

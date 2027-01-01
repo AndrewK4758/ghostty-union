@@ -416,3 +416,49 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew --rerun-tasks testDebugUnitTest --no-daemon
+
+  ios-ci:
+    runs-on: macos-15
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build prerequisites
+        run: |
+          brew update
+          brew install cmake ninja xcodegen
+
+      - name: Build 3-slice GhosttyUnionIOSBridge XCFramework and run host CTest
+        env:
+          GHOSTTY_UNION_CACHE_DIR: ${{ runner.temp }}/gu-ios-cache
+        run: |
+          set -euo pipefail
+          bash mobile/ios/scripts/build-ios-deps.sh
+
+      - name: Run GhosttyUnionCore Swift tests with linked native bridge
+        working-directory: mobile/ios
+        env:
+          GHOSTTY_UNION_REQUIRE_NATIVE_BRIDGE: "1"
+        run: |
+          set -euo pipefail
+          swift test
+
+      - name: Generate Xcode project and build iOS Simulator app
+        working-directory: mobile/ios
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          xcodebuild \
+            -project GhosttyUnion.xcodeproj \
+            -scheme GhosttyUnionIOS \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Build and verify unsigned Release iOS device IPA
+        run: |
+          set -euo pipefail
+          bash mobile/ios/scripts/build-ipa.sh --output-dir "${RUNNER_TEMP}/ios-ci-ipa"
