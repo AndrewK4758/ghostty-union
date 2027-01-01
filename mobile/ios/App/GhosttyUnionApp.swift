@@ -39,11 +39,7 @@ final class SessionViewModel: ObservableObject, SessionStateDelegate {
                 self?.stateMachine.onTransportModeSelected(mode)
             }
         }
-        #if canImport(CGhosttyUnionBridge)
-        let bridge: GhosttyUnionNativeBridge? = CBridgeAdapter()
-        #else
-        let bridge: GhosttyUnionNativeBridge? = nil
-        #endif
+        let bridge: GhosttyUnionNativeBridge? = NativeBridgeFactory.makeDefault()
         let sm = SessionStateMachine(transportFactory: transport, nativeBridge: bridge)
         sm.delegate = self
         return sm

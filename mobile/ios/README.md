@@ -10,6 +10,14 @@ SwiftUI iOS 17+ companion client reusing the exact C++20 `libs/proto` wire proto
 - `App/` — SwiftUI iOS 17+ app (`HostSwitcherView`, `SessionView`, `TerminalCanvasView`, buffered Prompt / Raw toggle, inline history suggestions, searchable `CommandHistorySheetView`, pinned `← ↑ ↓ →` cluster, `WorkspaceSheetView`, `MobileSettingsView`).
 - `project.yml` — XcodeGen specification generating `GhosttyUnion.xcodeproj` (`io.github.andrewk4758.ghosttyunion`).
 
+## Download & Install from GitHub Releases
+
+Every `v*.*.*` release publishes `ghostty-union-<version>-ios-unsigned.ipa` and `ghostty-union-<version>-ios-unsigned.ipa.sha256` via `.github/workflows/release-ios.yml` with the 3-slice `GhosttyUnionIOSBridge.xcframework` (`libghostty-vt`, `libsodium`, `libs/proto`, and the pure-C ABI bridge) statically linked into the arm64 binary.
+
+1. Download `ghostty-union-<version>-ios-unsigned.ipa` and `.sha256` from the [latest GitHub Release](https://github.com/AndrewK4758/ghostty-union/releases/latest).
+2. Verify integrity: `shasum -a 256 -c ghostty-union-<version>-ios-unsigned.ipa.sha256` (or `sha256sum -c`).
+3. Sideload onto iOS 17+ with AltStore, SideStore, Sideloadly, TrollStore, or Xcode re-signing.
+
 ## Local Verification
 
 ```bash
@@ -18,16 +26,22 @@ cmake -S mobile/ios/Bridge -B build-ios-bridge -DCMAKE_BUILD_TYPE=Release
 cmake --build build-ios-bridge -j
 ctest --test-dir build-ios-bridge --output-on-failure
 
-# Swift Core tests (macOS)
-cd mobile/ios && swift test
+# Build 3-slice GhosttyUnionIOSBridge.xcframework (macOS, also runs host CTest)
+bash mobile/ios/scripts/build-ios-deps.sh
+
+# Swift Core tests with linked native bridge (macOS)
+cd mobile/ios && GHOSTTY_UNION_REQUIRE_NATIVE_BRIDGE=1 swift test
 
 # Generate Xcode project & build iOS Simulator target (macOS)
 cd mobile/ios && xcodegen generate
 xcodebuild -project GhosttyUnion.xcodeproj -scheme GhosttyUnionIOS \
   -configuration Debug -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO build
+
+# Build & verify unsigned Release arm64 iOS IPA (macOS)
+bash mobile/ios/scripts/build-ipa.sh --output-dir mobile/ios/dist
 ```
 
 ## Device Archive / TestFlight
 
-Physical device builds require an Apple Developer team certificate and linked `ios-arm64` XCFramework slices for `libghostty-vt`, `libsodium`, and `ghostty_union_ios_bridge`. See `scripts/build-ios-deps.sh`.
+The release `.ipa` is unsigned so it can be sideloaded without an embedded certificate. TestFlight and App Store archiving require signing with your Apple Developer team certificate and provisioning profile in Xcode.

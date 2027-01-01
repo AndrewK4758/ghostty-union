@@ -9,6 +9,23 @@ set(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
 set(ANDROID_CPP_DIR "${REPO_ROOT}/mobile/android/app/src/main/cpp")
 set(GHOSTTY_UNION_PROTO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 
+# Honor explicit prebuilt static archives for iOS cross-compilation so
+# libs/proto never falls back to host pkg-config / Homebrew libraries.
+if(NOT TARGET libsodium::libsodium AND LIBSODIUM_INCLUDE_DIR AND LIBSODIUM_LIBRARY)
+    add_library(libsodium::libsodium STATIC IMPORTED)
+    set_target_properties(libsodium::libsodium PROPERTIES
+        IMPORTED_LOCATION "${LIBSODIUM_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${LIBSODIUM_INCLUDE_DIR}"
+    )
+endif()
+if(NOT TARGET ghostty-vt::ghostty-vt AND GHOSTTY_VT_INCLUDE_DIR AND GHOSTTY_VT_LIBRARY)
+    add_library(ghostty-vt::ghostty-vt STATIC IMPORTED)
+    set_target_properties(ghostty-vt::ghostty-vt PROPERTIES
+        IMPORTED_LOCATION "${GHOSTTY_VT_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${GHOSTTY_VT_INCLUDE_DIR}"
+    )
+endif()
+
 if(NOT TARGET ghostty-vt::ghostty-vt)
     find_package(ghostty-vt 1.0 CONFIG QUIET)
 endif()

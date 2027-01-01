@@ -60,6 +60,24 @@ public enum RoomEpoch {
     }
 }
 
+public enum NativeBridgeFactory {
+    public static var isAvailable: Bool {
+        #if canImport(CGhosttyUnionBridge)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    public static func makeDefault() -> GhosttyUnionNativeBridge? {
+        #if canImport(CGhosttyUnionBridge)
+        return CBridgeAdapter()
+        #else
+        return nil
+        #endif
+    }
+}
+
 #if canImport(CGhosttyUnionBridge)
 import CGhosttyUnionBridge
 

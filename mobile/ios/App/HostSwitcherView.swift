@@ -1,5 +1,8 @@
 import SwiftUI
 import GhosttyUnionCore
+#if canImport(UIKit)
+import UIKit
+#endif
 #if canImport(AVFoundation)
 import AVFoundation
 #endif
@@ -195,6 +198,7 @@ private struct CameraQrView: UIViewControllerRepresentable {
     final class ScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
         var onCode: ((String) -> Void)?
         private let captureSession = AVCaptureSession()
+        private var previewLayer: AVCaptureVideoPreviewLayer?
         private var delivered = false
 
         override func viewDidLoad() {
@@ -212,9 +216,15 @@ private struct CameraQrView: UIViewControllerRepresentable {
             preview.frame = view.layer.bounds
             preview.videoGravity = .resizeAspectFill
             view.layer.addSublayer(preview)
+            previewLayer = preview
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 self?.captureSession.startRunning()
             }
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            previewLayer?.frame = view.bounds
         }
 
         override func viewWillDisappear(_ animated: Bool) {

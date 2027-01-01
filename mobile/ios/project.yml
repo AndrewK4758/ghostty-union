@@ -25,5 +25,11 @@ targets:
         SWIFT_VERSION: "5.9"
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGNING_ALLOWED: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lz"
+          - "-lc++"
     dependencies:
       - package: GhosttyUnionCore
