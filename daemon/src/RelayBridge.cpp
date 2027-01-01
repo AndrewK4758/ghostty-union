@@ -1,6 +1,7 @@
 #include "ghostty_union_daemon/RelayBridge.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -47,11 +48,13 @@ bool isConnActive(const std::unique_ptr<IWsConnection> &ws) noexcept {
 RelayBridge::RelayBridge(RelayBridgeConfig cfg,
                          const DaemonLogger *logger,
                          WsConnectionFactory ws_factory,
-                         UtcClockFn clock_fn)
+                         UtcClockFn clock_fn,
+                         SteadyClockFn steady_clock_fn)
     : cfg_(std::move(cfg)),
       logger_(logger),
       ws_factory_(std::move(ws_factory)),
-      clock_fn_(std::move(clock_fn)) {
+      clock_fn_(std::move(clock_fn)),
+      steady_clock_fn_(std::move(steady_clock_fn)) {
     if (cfg_.idle_timeout_minutes < kMinIdleTimeoutMinutes ||
         cfg_.idle_timeout_minutes > kMaxIdleTimeoutMinutes) {
         cfg_.idle_timeout_minutes = kDefaultIdleTimeoutMinutes;
@@ -61,7 +64,14 @@ RelayBridge::RelayBridge(RelayBridgeConfig cfg,
         env_var_relay_url_ = env_u;
     }
     config_relay_url_ = cfg_.default_relay_url;
+    // Enable automatic wake jump detection only when both clocks share the same
+    // source (both real system clocks or both injected test clocks) so tests
+    // that jump only a mocked UTC clock never trigger false wake disconnects.
+    auto_wake_detect_enabled_ =
+        (!clock_fn_ && !steady_clock_fn_) || (clock_fn_ && steady_clock_fn_);
     last_activity_utc_s_ = nowUtcSeconds();
+    last_tick_wall_s_ = last_activity_utc_s_;
+    last_tick_steady_s_ = nowSteadySeconds();
 }
 
 RelayBridge::~RelayBridge() {
@@ -75,7 +85,15 @@ void RelayBridge::setRemoteFrameCallback(RemoteFrameCallback cb) { remote_cb_ = 
 void RelayBridge::setCommitPairedCallback(CommitPairedCallback cb) { commit_cb_ = std::move(cb); }
 void RelayBridge::setHandoffStoppedCallback(HandoffStoppedCallback cb) { handoff_stopped_cb_ = std::move(cb); }
 void RelayBridge::setPeerReadyCallback(PeerReadyCallback cb) { peer_ready_cb_ = std::move(cb); }
+void RelayBridge::setSystemWakeCallback(SystemWakeCallback cb) { wake_cb_ = std::move(cb); }
 int64_t RelayBridge::nowUtcSeconds() const noexcept { return clock_fn_ ? clock_fn_() : static_cast<int64_t>(std::time(nullptr)); }
+int64_t RelayBridge::nowSteadySeconds() const noexcept {
+    if (steady_clock_fn_) return steady_clock_fn_();
+    return static_cast<int64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
 
 std::string RelayBridge::resolveEffectiveRelayUrl(std::string_view override_url) const {
     if (!override_url.empty()) return std::string(override_url);

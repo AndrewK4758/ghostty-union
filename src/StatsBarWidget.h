@@ -66,6 +66,14 @@ public:
         [[nodiscard]] bool isActive() const { return !ipv4.isEmpty(); }
     };
 
+    struct TelemetrySnapshot {
+        QString cpuText;
+        QString ramText;
+        QString privateIp;
+        QString publicIp;
+        QString vpnSummary;
+    };
+
     explicit StatsBarWidget(QWidget *parent = nullptr, bool startSensorsImmediately = true);
 #if GHOSTTY_UNION_USE_KSYSGUARD
     StatsBarWidget(QWidget *parent, const QString &dbusServiceName, bool startSensorsImmediately = true);
@@ -102,8 +110,10 @@ public:
     [[nodiscard]] QString publicIp() const { return m_lastPublicIp; }
     [[nodiscard]] QString vpnIp() const { return m_lastVpnIp; }
     [[nodiscard]] QString vpnInterface() const { return m_lastVpnInterface; }
-    [[nodiscard]] VpnManager *vpnManager() const { return m_vpnManager; }
+    [[nodiscard]] TelemetrySnapshot telemetrySnapshot() const;
+    [[nodiscard]] VpnManager *vpnManager() const;
     [[nodiscard]] VpnPopupWidget *vpnPopup() const { return m_vpnPopup; }
+    void setVpnManager(VpnManager *manager);
     void setVpnManagerForTesting(VpnManager *manager);
     void setVpnTunnelsForTesting(const QList<VpnCardTunnelRow> &tunnels);
     void setPublicIpForTesting(const QString &ip);
@@ -224,7 +234,7 @@ private:
     StatsCardWidget *m_vpnCard = nullptr;
     ClockPillWidget *m_clockPill = nullptr;
     QTimer *m_clockTimer = nullptr;
-    VpnManager *m_vpnManager = nullptr;
+    QPointer<VpnManager> m_vpnManager;
     VpnPopupWidget *m_vpnPopup = nullptr;
     QHash<QString, VpnTrafficSample> m_externalVpnSamples;
     QHash<QString, double> m_externalVpnRxBps;

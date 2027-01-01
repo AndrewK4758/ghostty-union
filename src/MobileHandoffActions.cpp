@@ -1,7 +1,13 @@
 #include "MobileHandoffController.h"
 #include "AppConfigMobileParser.h"
 
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
 #include <QHostInfo>
+#include <QProcess>
+#include <QSettings>
+#include <QStandardPaths>
 
 #if GHOSTTY_UNION_HAS_HANDOFF
 #include "DaemonBackedSession.h"
@@ -277,6 +283,88 @@ bool MobileHandoffController::shouldSkipStartupHistoryPrune() const {
 
 QStringList MobileHandoffController::activeDaemonPaneIds() const {
     return m_cachedDaemonPaneIds;
+}
+
+std::optional<bool> MobileHandoffController::queryDaemonAutostartEnabled() const {
+#if !GHOSTTY_UNION_HAS_HANDOFF
+    return std::nullopt;
+#elif defined(Q_OS_WIN)
+    QSettings runKey(
+        QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+        QSettings::NativeFormat);
+    return runKey.contains(QStringLiteral("GhosttyUnionDaemon"));
+#elif defined(Q_OS_MACOS)
+    const QString plistPath = QDir::home().filePath(
+        QStringLiteral("Library/LaunchAgents/io.github.andrewk4758.ghosttyuniond.plist"));
+    const QFileInfo fi(plistPath);
+    return fi.exists() && !fi.isSymLink() && fi.isFile();
+#else
+    QString cfgHome = qEnvironmentVariable("XDG_CONFIG_HOME").trimmed();
+    if (cfgHome.isEmpty()) {
+        cfgHome = QDir::home().filePath(QStringLiteral(".config"));
+    }
+    const QString unitPath = QDir(cfgHome).filePath(
+        QStringLiteral("systemd/user/ghostty-uniond.service"));
+    const QFileInfo fi(unitPath);
+    return fi.exists() && !fi.isSymLink() && fi.isFile();
+#endif
+}
+
+bool MobileHandoffController::setDaemonAutostart(bool enable, QString *detailOut) {
+#if !GHOSTTY_UNION_HAS_HANDOFF
+    (void)enable;
+    if (detailOut) {
+        *detailOut = QStringLiteral("Mobile handoff is disabled in this packaged build.");
+    }
+    return false;
+#else
+    const QDir appDir(QCoreApplication::applicationDirPath());
+#ifdef Q_OS_WIN
+    const QString exeName = QStringLiteral("ghostty-uniond.exe");
+#else
+    const QString exeName = QStringLiteral("ghostty-uniond");
+#endif
+    QString binary = appDir.filePath(exeName);
+    if (!QFileInfo::exists(binary)) {
+        binary = QStandardPaths::findExecutable(exeName);
+    }
+    if (binary.isEmpty()) {
+        if (detailOut) {
+            *detailOut = QStringLiteral("Could not locate ghostty-uniond binary.");
+        }
+        Q_EMIT daemonError(QStringLiteral("Could not locate ghostty-uniond binary."));
+        return false;
+    }
+
+    QStringList args;
+    if (enable) {
+        args.append(QStringLiteral("--install-autostart"));
+        if (m_config && !m_config->mobile.directListen.trimmed().isEmpty()) {
+            args.append(QStringLiteral("--direct-listen"));
+            args.append(m_config->mobile.directListen.trimmed());
+        }
+    } else {
+        args.append(QStringLiteral("--uninstall-autostart"));
+    }
+
+    QProcess proc;
+    proc.start(binary, args);
+    if (!proc.waitForFinished(5000) || proc.exitStatus() != QProcess::NormalExit ||
+        proc.exitCode() != 0) {
+        const QString err = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+        const QString msg = err.isEmpty()
+                                ? QStringLiteral("Failed updating daemon login autostart.")
+                                : err;
+        if (detailOut) *detailOut = msg;
+        Q_EMIT daemonError(msg);
+        return false;
+    }
+    if (detailOut) {
+        *detailOut = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+    }
+    Q_EMIT daemonAutostartChanged(enable);
+    return true;
+#endif
 }
 
 } // namespace GhosttyUnionHandoff
