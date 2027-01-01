@@ -371,6 +371,19 @@ void RelayBridge::broadcastFrame(const proto::FrameVariant &frame) {
     }
 }
 
+void RelayBridge::broadcastFrameExcluding(
+    const proto::FrameVariant &frame,
+    const std::function<bool(std::string_view)> &should_skip) {
+    if (!handoff_active_) return;
+    for (auto &[id, slot] : device_slots_) {
+        if (should_skip && should_skip(id)) continue;
+        if (slot.primary.ws && slot.primary.noise &&
+            sendEncrypted(*slot.primary.noise, *slot.primary.ws, frame)) {
+            last_activity_utc_s_ = nowUtcSeconds();
+        }
+    }
+}
+
 void RelayBridge::broadcastToPaneSubscribers(std::string_view pane_id, const proto::FrameVariant &frame) {
     if (!handoff_active_) return;
     const std::string pid(pane_id);

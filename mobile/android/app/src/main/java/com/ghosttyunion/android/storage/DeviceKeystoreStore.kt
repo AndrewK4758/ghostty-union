@@ -107,7 +107,31 @@ class DeviceKeystoreStore(
     @Synchronized
     fun saveProfile(profile: PairedHostProfile): Result<Unit> {
         val current = loadProfiles().getOrElse { return Result.failure(it) }
-        val updated = current.filterNot { it.hostId == profile.hostId } + profile
+        val priorMatch = current.firstOrNull {
+            it.hostId == profile.hostId ||
+                (profile.hostStaticPubB64Url.isNotEmpty() && it.hostStaticPubB64Url == profile.hostStaticPubB64Url)
+        }
+        val merged = if (profile.directEndpoint.isBlank() && priorMatch != null && priorMatch.directEndpoint.isNotBlank()) {
+            profile.copy(directEndpoint = priorMatch.directEndpoint)
+        } else {
+            profile
+        }
+        val updated = current.filterNot {
+            it.hostId == merged.hostId ||
+                (merged.hostStaticPubB64Url.isNotEmpty() && it.hostStaticPubB64Url == merged.hostStaticPubB64Url)
+        } + merged
+        return writeProfilesAtomic(updated)
+    }
+
+    @Synchronized
+    fun updateDirectEndpoint(hostId: String, directEndpoint: String): Result<Unit> {
+        val current = loadProfiles().getOrElse { return Result.failure(it) }
+        if (current.none { it.hostId == hostId }) {
+            return Result.failure(NoSuchElementException("unknown hostId"))
+        }
+        val updated = current.map {
+            if (it.hostId == hostId) it.copy(directEndpoint = directEndpoint) else it
+        }
         return writeProfilesAtomic(updated)
     }
 
@@ -178,10 +202,10 @@ class DeviceKeystoreStore(
     companion object {
         private const val MAX_STORE_BYTES = 2 * 1024 * 1024L
 
-        // Deterministic tab-separated record format with length-prefixed UTF-8 fields (avoids android.org.json JVM stubs).
+        // Deterministic length-prefixed UTF-8 record format (avoids android.org.json JVM stubs).
         internal fun encodeProfiles(profiles: List<PairedHostProfile>): String {
             val sb = StringBuilder()
-            sb.append("v1\n")
+            sb.append("v2\n")
             for (p in profiles) {
                 val fields = listOf(
                     p.hostId,
@@ -192,7 +216,8 @@ class DeviceKeystoreStore(
                     p.roomSecretB64Url,
                     p.clientPrivateKeyB64Url,
                     p.clientPublicKeyB64Url,
-                    p.pairedAtUtcSec.toString()
+                    p.pairedAtUtcSec.toString(),
+                    p.directEndpoint
                 )
                 for (f in fields) {
                     sb.append(f.length).append(':').append(f).append('|')
@@ -204,14 +229,18 @@ class DeviceKeystoreStore(
 
         internal fun decodeProfiles(data: String): List<PairedHostProfile> {
             val nl = data.indexOf('\n')
-            if (nl < 0 || data.substring(0, nl) != "v1") {
-                throw IllegalArgumentException("unsupported profile store format")
+            if (nl < 0) throw IllegalArgumentException("unsupported profile store format")
+            val header = data.substring(0, nl)
+            val fieldCount = when (header) {
+                "v1" -> 9
+                "v2" -> 10
+                else -> throw IllegalArgumentException("unsupported profile store format")
             }
             var pos = nl + 1
             val out = ArrayList<PairedHostProfile>()
             while (pos < data.length) {
-                val fields = ArrayList<String>(9)
-                for (idx in 0 until 9) {
+                val fields = ArrayList<String>(fieldCount)
+                for (idx in 0 until fieldCount) {
                     val colon = data.indexOf(':', pos)
                     if (colon <= pos) throw IllegalArgumentException("corrupt field length")
                     val len = data.substring(pos, colon).toInt()
@@ -237,7 +266,8 @@ class DeviceKeystoreStore(
                         roomSecretB64Url = fields[5],
                         clientPrivateKeyB64Url = fields[6],
                         clientPublicKeyB64Url = fields[7],
-                        pairedAtUtcSec = fields[8].toLong()
+                        pairedAtUtcSec = fields[8].toLong(),
+                        directEndpoint = if (fieldCount >= 10) fields[9] else ""
                     )
                 )
             }

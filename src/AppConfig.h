@@ -140,6 +140,9 @@ struct SessionConfig {
 struct MobileConfig {
     QString relayUrl;
     int idleTimeoutMinutes = 30;
+    bool allowRemotePaneManage = true;
+    QString directListen;
+    QString directAdvertise;
 };
 
 struct TelemetryConfig {

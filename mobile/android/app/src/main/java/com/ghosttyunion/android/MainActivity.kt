@@ -1,5 +1,6 @@
 package com.ghosttyunion.android
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Bundle
@@ -17,6 +18,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.ghosttyunion.android.crypto.PairingUriValidator
 import com.ghosttyunion.android.input.AccessoryKey
+import com.ghosttyunion.android.input.QuickKeyStripConfig
+import com.ghosttyunion.android.input.StickyAltState
 import com.ghosttyunion.android.input.StickyCtrlState
 import com.ghosttyunion.android.input.TerminalKeyEncoder
 import com.ghosttyunion.android.model.ConnectionStatus
@@ -28,6 +31,8 @@ import com.ghosttyunion.android.nativebridge.NativeNoiseBridge
 import com.ghosttyunion.android.nativebridge.NativeSnapshotAssemblerBridge
 import com.ghosttyunion.android.nativebridge.NativeTerminalBridge
 import com.ghosttyunion.android.network.AndroidNetworkAndScreenMonitor
+import com.ghosttyunion.android.network.DirectNoiseTcpTransport
+import com.ghosttyunion.android.network.FallbackRelayTransport
 import com.ghosttyunion.android.network.NoiseBridgeFactory
 import com.ghosttyunion.android.network.OkHttpRelayTransport
 import com.ghosttyunion.android.network.SessionCallbacks
@@ -38,6 +43,7 @@ import com.ghosttyunion.android.storage.AndroidKeystoreCryptoEngine
 import com.ghosttyunion.android.storage.DeviceKeystoreStore
 import com.ghosttyunion.android.storage.MobileUiPreferences
 import com.ghosttyunion.android.storage.TerminalDisplaySettings
+import com.ghosttyunion.android.ui.HostSwitcherSheet
 import com.ghosttyunion.android.ui.MobileSettingsSheet
 import com.ghosttyunion.android.ui.PairingScreen
 import com.ghosttyunion.android.ui.SessionScreen
@@ -57,6 +63,8 @@ class MainActivity : ComponentActivity() {
     private val uiState = MutableStateFlow(SessionUiSnapshot())
     private val savedHosts = MutableStateFlow<List<PairedHostProfile>>(emptyList())
     private val ctrlState = MutableStateFlow(StickyCtrlState.OFF)
+    private val altState = MutableStateFlow(StickyAltState.OFF)
+    private val quickKeyStripConfig = MutableStateFlow(QuickKeyStripConfig.defaultConfig())
     private val pairingError = MutableStateFlow<String?>(null)
     private val composerDraft = MutableStateFlow<String?>(null)
     private val allowScreenshots = MutableStateFlow(MobileUiPreferences.DEFAULT_ALLOW_SCREENSHOTS)
@@ -77,6 +85,7 @@ class MainActivity : ComponentActivity() {
         allowScreenshots.value = initialAllowScreenshots
         displaySettings.value = uiPrefs.displaySettings()
         bufferedPromptMode.value = uiPrefs.bufferedPromptMode()
+        quickKeyStripConfig.value = QuickKeyStripConfig.decode(uiPrefs.quickKeyStripRaw())
         MobileUiPreferences.applyScreenshotPolicy(window, initialAllowScreenshots)
 
         NativeBridge.ensureLoaded()
@@ -155,8 +164,18 @@ class MainActivity : ComponentActivity() {
                 NativeBridge.openNoiseSession(clientPrivateKeyB64, expectedHostPubB64)
         }
 
+        val fallbackTransport = FallbackRelayTransport(
+            directTransport = DirectNoiseTcpTransport(),
+            relayTransport = OkHttpRelayTransport(allowLoopbackWs = false),
+            onTransportSelected = { mode ->
+                if (::sessionMachine.isInitialized) {
+                    sessionMachine.onTransportModeSelected(mode)
+                }
+            }
+        )
+
         sessionMachine = SessionStateMachine(
-            transportFactory = OkHttpRelayTransport(allowLoopbackWs = false),
+            transportFactory = fallbackTransport,
             noiseFactory = noiseFactory,
             terminalSink = sink,
             callbacks = object : SessionCallbacks {
@@ -189,6 +208,8 @@ class MainActivity : ComponentActivity() {
                 val snap by uiState.collectAsState()
                 val hosts by savedHosts.collectAsState()
                 val ctrl by ctrlState.collectAsState()
+                val alt by altState.collectAsState()
+                val stripCfg by quickKeyStripConfig.collectAsState()
                 val err by pairingError.collectAsState()
                 val draft by composerDraft.collectAsState()
                 val allowShots by allowScreenshots.collectAsState()
@@ -196,6 +217,7 @@ class MainActivity : ComponentActivity() {
                 val promptMode by bufferedPromptMode.collectAsState()
                 val zoom by zoomFactor.collectAsState()
                 var showSettings by remember { mutableStateOf(false) }
+                var showHostSwitcher by remember { mutableStateOf(false) }
 
                 if (snap.status == ConnectionStatus.DISCONNECTED || snap.status == ConnectionStatus.AUTH_ERROR) {
                     PairingScreen(
@@ -216,18 +238,26 @@ class MainActivity : ComponentActivity() {
                     SessionScreen(
                         snapshot = snap,
                         ctrlState = ctrl,
+                        altState = alt,
+                        quickKeyStripConfig = stripCfg,
                         composerDraft = draft,
                         displaySettings = dispSettings,
                         zoomFactor = zoom,
                         onComposerDraftConsumed = { composerDraft.value = null },
                         onSelectPane = { sessionMachine.selectPane(it) },
+                        onCreateTab = { sessionMachine.requestCreateTab() },
+                        onSplitPane = { sessionMachine.requestSplitPane(it) },
+                        onCloseExitedPane = { sessionMachine.requestCloseExitedPane(it) },
                         onTapCtrl = { ctrlState.value = keyEncoder.tapCtrl() },
+                        onTapAlt = { altState.value = keyEncoder.tapAlt() },
                         onAccessoryKey = ::handleAccessoryKey,
                         onQuickText = ::handleQuickText,
+                        onSnippet = ::handleSnippet,
                         onSubmitComposer = { text ->
                             sessionMachine.sendUserInput(keyEncoder.encodePromptComposerSubmit(text))
                         },
                         onPasteClipboard = ::handlePasteClipboard,
+                        onCopySelection = ::handleCopySelection,
                         onTakeControl = { sessionMachine.takeControl() },
                         onZoomFactorChange = { next ->
                             zoomFactor.value = TerminalLayoutPolicy.clampZoomFactor(next)
@@ -249,9 +279,32 @@ class MainActivity : ComponentActivity() {
                         onDebouncedResize = { c, r -> sessionMachine.onDebouncedResize(c, r) },
                         onReconnect = { sessionMachine.reconnect() },
                         onOpenSettings = { showSettings = true },
+                        onOpenHostSwitcher = { showHostSwitcher = true },
                         bufferedPromptMode = promptMode,
                         onBufferedPromptModeChange = ::handleBufferedPromptModeChanged,
                         onDisconnect = { sessionMachine.disconnect() }
+                    )
+                }
+
+                if (showHostSwitcher) {
+                    HostSwitcherSheet(
+                        savedHosts = hosts,
+                        activeHostId = snap.activeHostId,
+                        activeTransportMode = snap.activeTransportMode,
+                        onSwitchHost = { host ->
+                            pairingError.value = null
+                            sessionMachine.connect(host)
+                        },
+                        onUpdateDirectEndpoint = { hostId, endpoint ->
+                            store.updateDirectEndpoint(hostId, endpoint)
+                            savedHosts.value = store.loadProfiles().getOrElse { emptyList() }
+                        },
+                        onForgetHost = { hostId ->
+                            store.removeProfile(hostId)
+                            savedHosts.value = store.loadProfiles().getOrElse { emptyList() }
+                        },
+                        onDisconnectAndPair = { sessionMachine.disconnect() },
+                        onDismiss = { showHostSwitcher = false }
                     )
                 }
 
@@ -261,6 +314,8 @@ class MainActivity : ComponentActivity() {
                         onAllowScreenshotsChange = ::handleAllowScreenshotsChanged,
                         displaySettings = dispSettings,
                         zoomFactor = zoom,
+                        quickKeyStripConfig = stripCfg,
+                        onQuickKeyStripConfigChange = ::handleQuickKeyStripConfigChanged,
                         onFitWidthChange = ::handleFitWidthChanged,
                         onMinColumnsChange = ::handleMinColumnsChanged,
                         onFontSizeDpChange = ::handleFontSizeDpChanged,
@@ -298,6 +353,21 @@ class MainActivity : ComponentActivity() {
         bufferedPromptMode.value = enabled
     }
 
+    private fun handleQuickKeyStripConfigChanged(cfg: QuickKeyStripConfig) {
+        uiPrefs.setQuickKeyStripRaw(cfg.encode())
+        quickKeyStripConfig.value = cfg
+    }
+
+    private fun handleCopySelection(text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Ghostty Union", text))
+    }
+
+    private fun handleSnippet(text: String, sendEnter: Boolean) {
+        val bytes = keyEncoder.encodePromptComposerSubmit(text, submitEnter = sendEnter)
+        if (bytes.isNotEmpty()) sessionMachine.sendUserInput(bytes)
+    }
+
     private fun handlePairUri(rawUri: String) {
         val parsed = PairingUriValidator.parsePairingUri(rawUri).getOrElse {
             pairingError.value = it.message ?: "Invalid pairing URI"
@@ -317,12 +387,14 @@ class MainActivity : ComponentActivity() {
     private fun handleAccessoryKey(key: AccessoryKey) {
         val bytes = keyEncoder.encodeAccessory(key)
         ctrlState.value = keyEncoder.ctrlState
+        altState.value = keyEncoder.altState
         if (bytes.isNotEmpty()) sessionMachine.sendUserInput(bytes)
     }
 
     private fun handleQuickText(text: String) {
         val bytes = keyEncoder.encodeTextInput(text)
         ctrlState.value = keyEncoder.ctrlState
+        altState.value = keyEncoder.altState
         if (bytes.isNotEmpty()) sessionMachine.sendUserInput(bytes)
     }
 

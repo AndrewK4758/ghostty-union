@@ -193,9 +193,27 @@ PairedStoreResult PairedDevicesWriter::commitPairedDevice(const PairedDeviceEntr
     }
     PairedDeviceEntry copy = entry;
     if (copy.pairedAtUtc.isEmpty()) copy.pairedAtUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    const QString trimmedName = copy.deviceName.trimmed();
     bool replaced = false;
-    for (auto &existing : doc.devices) {
-        if (existing.deviceId == copy.deviceId) { existing.wipeSecrets(); existing = std::move(copy); replaced = true; break; }
+    for (qsizetype i = doc.devices.size() - 1; i >= 0; --i) {
+        auto &existing = doc.devices[i];
+        if (existing.deviceId == copy.deviceId) {
+            existing.wipeSecrets();
+            existing = std::move(copy);
+            replaced = true;
+            continue;
+        }
+        const bool samePubkey =
+            !copy.staticPubkeyB64url.isEmpty() &&
+            existing.staticPubkeyB64url == copy.staticPubkeyB64url;
+        const bool sameName =
+            !trimmedName.isEmpty() &&
+            existing.deviceName.trimmed().compare(trimmedName, Qt::CaseInsensitive) == 0;
+        if (samePubkey || sameName) {
+            res.supersededDeviceIds.append(existing.deviceId);
+            existing.wipeSecrets();
+            doc.devices.removeAt(i);
+        }
     }
     if (!replaced) {
         if (doc.devices.size() >= kMaxPairedDevicesCount) {
@@ -219,6 +237,12 @@ PairedStoreResult PairedDevicesWriter::commitPairedDevice(const PairedDeviceEntr
     res.ok = true;
     res.revision = doc.revision;
     if (ipcClient && ipcClient->isConnected()) {
+        for (const QString &oldId : std::as_const(res.supersededDeviceIds)) {
+            ghostty_union::proto::LocalPairControlFrame revoke;
+            revoke.op = ghostty_union::proto::PairControlOp::RevokeDevice;
+            revoke.device_id = oldId.toStdString();
+            (void)ipcClient->sendPairControl(revoke);
+        }
         ghostty_union::proto::LocalPairControlFrame reload;
         reload.op = ghostty_union::proto::PairControlOp::ReloadDevices;
         (void)ipcClient->sendPairControl(reload);

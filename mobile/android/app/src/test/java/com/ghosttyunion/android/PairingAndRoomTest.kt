@@ -88,6 +88,27 @@ class PairingAndRoomTest {
         assertTrue(PairingUriValidator.decodeBase64UrlNoPad32("A".repeat(43) + "=").isFailure)
         // Non-canonical trailing bits (last char 'B' = 0x01 has bit 0 set in trailing 2 bits)
         assertTrue(PairingUriValidator.decodeBase64UrlNoPad32("A".repeat(42) + "B").isFailure)
+
+        // Optional &direct= endpoint validation (IPv4 + IPv6 valid, scheme/bad-port/dup rejected).
+        val withDirect = PairingUriValidator.parsePairingUri(
+            makeValidUri() + "&direct=192.168.50.10%3A39471"
+        ).getOrThrow()
+        assertEquals("192.168.50.10:39471", withDirect.directEndpoint)
+        val withV6 = PairingUriValidator.parsePairingUri(
+            makeValidUri() + "&direct=%5Bfd00%3A%3A1%5D%3A39471"
+        ).getOrThrow()
+        assertEquals("[fd00::1]:39471", withV6.directEndpoint)
+        assertEquals("", PairingUriValidator.parsePairingUri(makeValidUri()).getOrThrow().directEndpoint)
+        assertTrue(PairingUriValidator.validateDirectEndpoint("http://192.168.1.1:80").isFailure)
+        assertTrue(PairingUriValidator.validateDirectEndpoint("192.168.1.1:0").isFailure)
+        assertTrue(PairingUriValidator.validateDirectEndpoint("192.168.1.1:70000").isFailure)
+        assertTrue(PairingUriValidator.validateDirectEndpoint("user@192.168.1.1:80").isFailure)
+        assertTrue(PairingUriValidator.parsePairingUri(makeValidUri() + "&direct=bad:0").isFailure)
+        assertTrue(
+            PairingUriValidator.parsePairingUri(
+                makeValidUri() + "&direct=10.0.0.1:1234&direct=10.0.0.2:1234"
+            ).isFailure
+        )
     }
 
     @Test

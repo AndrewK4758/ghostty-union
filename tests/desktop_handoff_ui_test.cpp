@@ -149,12 +149,18 @@ private Q_SLOTS:
         QCOMPARE(defaults->session.daemonEnabled, false);
         QVERIFY(defaults->mobile.relayUrl.isEmpty());
         QCOMPARE(defaults->mobile.idleTimeoutMinutes, 30);
+        QCOMPARE(defaults->mobile.allowRemotePaneManage, true);
+        QVERIFY(defaults->mobile.directListen.isEmpty());
+        QVERIFY(defaults->mobile.directAdvertise.isEmpty());
 
         const QByteArray tpl = generateStarterConfigTemplate();
         QVERIFY(tpl.contains("daemon_enabled = false"));
         QVERIFY(tpl.contains("[mobile]"));
         QVERIFY(tpl.contains("relay_url"));
         QVERIFY(tpl.contains("idle_timeout_minutes = 30"));
+        QVERIFY(tpl.contains("allow_remote_pane_manage = true"));
+        QVERIFY(tpl.contains("direct_listen"));
+        QVERIFY(tpl.contains("direct_advertise"));
 
         const QString validPath = QDir(m_iso.rootPath()).filePath(QStringLiteral("valid-mobile.toml"));
         QVERIFY(writeText(validPath,
@@ -162,7 +168,10 @@ private Q_SLOTS:
                           "daemon_enabled = true\n"
                           "[mobile]\n"
                           "relay_url = \"wss://relay.example.com\"\n"
-                          "idle_timeout_minutes = 45\n"));
+                          "idle_timeout_minutes = 45\n"
+                          "allow_remote_pane_manage = false\n"
+                          "direct_listen = \"192.168.50.10:39471\"\n"
+                          "direct_advertise = \"[fd00::1]:39471\"\n"));
         CliConfigOverrides validOv;
         validOv.configPath = validPath;
         const ConfigLoadResult validRes = loadAppConfig(validOv);
@@ -170,6 +179,9 @@ private Q_SLOTS:
         QCOMPARE(validRes.config->session.daemonEnabled, true);
         QCOMPARE(validRes.config->mobile.relayUrl, QStringLiteral("wss://relay.example.com"));
         QCOMPARE(validRes.config->mobile.idleTimeoutMinutes, 45);
+        QCOMPARE(validRes.config->mobile.allowRemotePaneManage, false);
+        QCOMPARE(validRes.config->mobile.directListen, QStringLiteral("192.168.50.10:39471"));
+        QCOMPARE(validRes.config->mobile.directAdvertise, QStringLiteral("[fd00::1]:39471"));
         QVERIFY(!hasDiagCode(validRes.diagnostics, QStringLiteral("config.key.unknown")));
         QVERIFY(!hasDiagCode(validRes.diagnostics, QStringLiteral("config.field.invalid")));
 
@@ -178,12 +190,18 @@ private Q_SLOTS:
                           "[mobile]\n"
                           "relay_url = \"ws://relay.example.com\"\n"
                           "idle_timeout_minutes = 0\n"
+                          "allow_remote_pane_manage = \"nope\"\n"
+                          "direct_listen = \"http://192.168.1.1:80\"\n"
+                          "direct_advertise = \"192.168.1.1:99999\"\n"
                           "unknown_opt = 1\n"));
         CliConfigOverrides badOv;
         badOv.configPath = badPath;
         const ConfigLoadResult badRes = loadAppConfig(badOv);
         QVERIFY(badRes.config->mobile.relayUrl.isEmpty());
         QCOMPARE(badRes.config->mobile.idleTimeoutMinutes, 30);
+        QCOMPARE(badRes.config->mobile.allowRemotePaneManage, true);
+        QVERIFY(badRes.config->mobile.directListen.isEmpty());
+        QVERIFY(badRes.config->mobile.directAdvertise.isEmpty());
         QVERIFY(hasDiagCode(badRes.diagnostics, QStringLiteral("config.field.invalid")));
         QVERIFY(hasDiagCode(badRes.diagnostics, QStringLiteral("config.key.unknown")));
 
