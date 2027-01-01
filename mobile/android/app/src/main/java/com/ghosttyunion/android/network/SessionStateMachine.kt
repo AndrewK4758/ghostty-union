@@ -3,6 +3,7 @@ package com.ghosttyunion.android.network
 import com.ghosttyunion.android.crypto.PairingUriValidator
 import com.ghosttyunion.android.crypto.ParsedPairingUri
 import com.ghosttyunion.android.crypto.RoomDerivation
+import com.ghosttyunion.android.model.ActiveTransportMode
 import com.ghosttyunion.android.model.ConnectionStatus
 import com.ghosttyunion.android.model.LeaseHolder
 import com.ghosttyunion.android.model.ObservabilityEvent
@@ -25,6 +26,7 @@ class SessionStateMachine(
     internal var overlap: SessionSlot? = null
     internal var status: ConnectionStatus = ConnectionStatus.DISCONNECTED
     internal var statusDetail: String = ""
+    internal var activeTransportMode: ActiveTransportMode = ActiveTransportMode.NONE
     internal var lastErrorReason: String? = null
     internal var panes: List<PaneSummary> = emptyList()
     internal var activePaneId: String? = null
@@ -235,10 +237,73 @@ class SessionStateMachine(
     }
 
     @Synchronized
+    fun onTransportModeSelected(mode: ActiveTransportMode) {
+        if (activeTransportMode != mode) {
+            activeTransportMode = mode
+            publishUi()
+        }
+    }
+
+    @Synchronized
+    fun requestCreateTab(): Boolean {
+        val slot = primary ?: return false
+        if (status != ConnectionStatus.CONNECTED) return false
+        sendEncrypted(
+            slot,
+            RemoteWireFrame.PaneManage(
+                op = WireFrameCodec.PANE_MANAGE_OP_CREATE_TAB,
+                targetPaneId = "",
+                cols = desiredCols.coerceAtLeast(8),
+                rows = desiredRows.coerceAtLeast(3),
+                splitVertical = false
+            )
+        )
+        return true
+    }
+
+    @Synchronized
+    fun requestSplitPane(targetPaneId: String, splitVertical: Boolean = false): Boolean {
+        val slot = primary ?: return false
+        if (status != ConnectionStatus.CONNECTED) return false
+        if (panes.none { it.paneId == targetPaneId }) return false
+        sendEncrypted(
+            slot,
+            RemoteWireFrame.PaneManage(
+                op = WireFrameCodec.PANE_MANAGE_OP_SPLIT_PANE,
+                targetPaneId = targetPaneId,
+                cols = desiredCols.coerceAtLeast(8),
+                rows = desiredRows.coerceAtLeast(3),
+                splitVertical = splitVertical
+            )
+        )
+        return true
+    }
+
+    @Synchronized
+    fun requestCloseExitedPane(targetPaneId: String): Boolean {
+        val slot = primary ?: return false
+        if (status != ConnectionStatus.CONNECTED) return false
+        val target = panes.find { it.paneId == targetPaneId } ?: return false
+        if (target.alive) return false
+        sendEncrypted(
+            slot,
+            RemoteWireFrame.PaneManage(
+                op = WireFrameCodec.PANE_MANAGE_OP_CLOSE_EXITED,
+                targetPaneId = targetPaneId,
+                cols = target.cols.coerceAtLeast(8),
+                rows = target.rows.coerceAtLeast(3),
+                splitVertical = false
+            )
+        )
+        return true
+    }
+
+    @Synchronized
     fun disconnect() {
         reconnect.resetForNewSession()
         closeAllSockets()
         activeProfile = null
+        activeTransportMode = ActiveTransportMode.NONE
         pausedForScreenOff = false
         pendingReconnectFlushPane = null
         awaitingResyncTelemetryPane = null
@@ -263,7 +328,9 @@ class SessionStateMachine(
         activePaneId = activePaneId,
         renderFrame = terminalSink.currentRenderFrame(),
         currentEpoch = primary?.epoch ?: 0L,
-        lastErrorReason = lastErrorReason
+        lastErrorReason = lastErrorReason,
+        activeHostId = activeProfile?.hostId,
+        activeTransportMode = activeTransportMode
     )
 
     internal fun currentUtcSec(): Long = clockUtcSec()
@@ -318,7 +385,14 @@ class SessionStateMachine(
             }
         }
         val realSock = transportFactory.connect(
-            RelayConnectParams(profile.relayUrl, derived.roomId, derived.roomToken, profile.admitHex64),
+            RelayConnectParams(
+                relayUrl = profile.relayUrl,
+                roomId = derived.roomId,
+                roomToken = derived.roomToken,
+                admitHex64 = profile.admitHex64,
+                directEndpoint = profile.directEndpoint,
+                isPairing = isPairing
+            ),
             listener
         )
         deferredSocket.attach(realSock)

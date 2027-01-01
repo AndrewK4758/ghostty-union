@@ -16,6 +16,7 @@ import com.ghosttyunion.android.storage.MobileUiPreferences
 import com.ghosttyunion.android.storage.TerminalDisplaySettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -41,6 +42,8 @@ internal class TerminalGestureState(
     val onSendRawInput: (ByteArray) -> Unit,
     val onTapCanvas: () -> Unit,
     val onScrollToBottom: () -> Unit,
+    val getSelection: () -> TerminalSelection? = { null },
+    val setSelection: (TerminalSelection?) -> Unit = {},
     val getFlingJob: () -> Job?,
     val setFlingJob: (Job?) -> Unit
 ) {
@@ -94,11 +97,25 @@ internal fun Modifier.terminalTouchInput(state: TerminalGestureState): Modifier 
             var axisLock = DragAxisLock.UNDECIDED
             var hadMultiTouch = false
             var movedBeyondSlop = false
+            var selectingMode = false
+            var selectionAnchor: TerminalCellPos? = null
+            var longPressJob: Job? = null
             var scrollRemainderPx = 0f
             var liveZoom = state.zoomFactor()
             var liveFontDp = state.displaySettings().fontSizeDp
             val velocityTracker = VelocityTracker()
             velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+            longPressJob = state.scope.launch {
+                delay(450L)
+                if (!hadMultiTouch && !movedBeyondSlop) {
+                    val (c, r) = state.mapCell(downPos.x, downPos.y)
+                    val wordSel = TerminalTextExtractor.selectWordAt(state.frame(), c, r)
+                    selectingMode = true
+                    selectionAnchor = wordSel.anchor
+                    state.setSelection(wordSel)
+                }
+            }
 
             while (true) {
                 val event = awaitPointerEvent()
@@ -106,6 +123,9 @@ internal fun Modifier.terminalTouchInput(state: TerminalGestureState): Modifier 
                 if (pressed.isEmpty()) break
 
                 if (pressed.size >= 2) {
+                    longPressJob?.cancel()
+                    longPressJob = null
+                    selectingMode = false
                     if (!hadMultiTouch) {
                         liveZoom = state.zoomFactor()
                         liveFontDp = state.displaySettings().fontSizeDp
@@ -153,8 +173,20 @@ internal fun Modifier.terminalTouchInput(state: TerminalGestureState): Modifier 
                 totalDy += delta.y
                 velocityTracker.addPosition(change.uptimeMillis, change.position)
 
+                if (selectingMode) {
+                    val anchor = selectionAnchor
+                    if (anchor != null) {
+                        val (c, r) = state.mapCell(change.position.x, change.position.y)
+                        state.setSelection(TerminalSelection(anchor, TerminalCellPos(c, r)))
+                    }
+                    if (change.positionChanged()) change.consume()
+                    continue
+                }
+
                 if (!movedBeyondSlop && hypot(totalDx, totalDy) >= viewConfiguration.touchSlop) {
                     movedBeyondSlop = true
+                    longPressJob?.cancel()
+                    longPressJob = null
                 }
                 if (axisLock == DragAxisLock.UNDECIDED) {
                     axisLock = TerminalTouchController.resolveDragAxis(
@@ -190,7 +222,18 @@ internal fun Modifier.terminalTouchInput(state: TerminalGestureState): Modifier 
                 }
             }
 
+            longPressJob?.cancel()
+            longPressJob = null
+
+            if (selectingMode) {
+                return@awaitEachGesture
+            }
+
             if (!hadMultiTouch && !movedBeyondSlop) {
+                if (state.getSelection() != null) {
+                    state.setSelection(null)
+                    return@awaitEachGesture
+                }
                 val (col, row) = state.mapCell(downPos.x, downPos.y)
                 when (val tap = TerminalTouchController.routeTap(state.frame(), col, row)) {
                     is TouchTapAction.MouseClick -> {

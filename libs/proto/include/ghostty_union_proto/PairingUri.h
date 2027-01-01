@@ -19,6 +19,7 @@ struct PairingUriPayload {
     Key32 host_static_pubkey{};        // 32 raw bytes
     SecureBytes room_derivation_secret;// 32 raw bytes
     std::string host_name;             // 1..64 UTF-8 bytes, no control chars
+    std::string direct_endpoint;       // optional host:port or [ipv6]:port
 };
 
 struct RelayUrlValidationOptions {
@@ -27,6 +28,8 @@ struct RelayUrlValidationOptions {
 
 Result<void> validateRelayUrl(std::string_view relay_url,
                               RelayUrlValidationOptions options = {});
+
+Result<void> validateDirectEndpoint(std::string_view endpoint);
 
 Result<std::string> serializePairingUri(const PairingUriPayload &payload,
                                         RelayUrlValidationOptions options = {});

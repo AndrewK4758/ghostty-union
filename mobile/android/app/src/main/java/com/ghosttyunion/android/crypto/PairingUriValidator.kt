@@ -15,7 +15,8 @@ data class ParsedPairingUri(
     val hostStaticPubB64Url: String,
     val roomSecretB64Url: String,
     val roomSecretBytes: ByteArray,
-    val hostName: String
+    val hostName: String,
+    val directEndpoint: String = ""
 ) {
     fun wipeSecrets() {
         admitKeyBytes.fill(0)
@@ -23,7 +24,7 @@ data class ParsedPairingUri(
     }
 
     override fun toString(): String =
-        "ParsedPairingUri(relayUrl=$relayUrl, hostName=$hostName, secrets=<redacted>)"
+        "ParsedPairingUri(relayUrl=$relayUrl, hostName=$hostName, directEndpoint=$directEndpoint, secrets=<redacted>)"
 }
 
 data class DerivedRoom(
@@ -75,6 +76,45 @@ object PairingUriValidator {
     private fun isLoopbackHost(host: String): Boolean =
         host == "127.0.0.1" || host == "::1" || host == "[::1]" || host == "localhost"
 
+    fun validateDirectEndpoint(endpoint: String): Result<String> {
+        if (endpoint.isEmpty() || endpoint.length > 256) {
+            return Result.failure(IllegalArgumentException("invalid direct endpoint length"))
+        }
+        for (ch in endpoint) {
+            if (ch.code <= 0x20 || ch.code >= 0x7F || ch in charArrayOf('/', '?', '#', '@', '\\', '"', '<', '>')) {
+                return Result.failure(IllegalArgumentException("forbidden char in direct endpoint"))
+            }
+        }
+        val host: String
+        val portStr: String
+        if (endpoint.startsWith("[")) {
+            val close = endpoint.indexOf(']')
+            if (close <= 1 || close + 1 >= endpoint.length || endpoint[close + 1] != ':') {
+                return Result.failure(IllegalArgumentException("malformed IPv6 direct endpoint"))
+            }
+            host = endpoint.substring(1, close)
+            portStr = endpoint.substring(close + 2)
+        } else {
+            val colon = endpoint.lastIndexOf(':')
+            if (colon <= 0) {
+                return Result.failure(IllegalArgumentException("direct endpoint must be host:port"))
+            }
+            host = endpoint.substring(0, colon)
+            if (host.contains(':') || host.contains('[') || host.contains(']')) {
+                return Result.failure(IllegalArgumentException("malformed direct endpoint host"))
+            }
+            portStr = endpoint.substring(colon + 1)
+        }
+        if (host.isEmpty() || portStr.isEmpty() || portStr.length > 5 || !portStr.all { it in '0'..'9' }) {
+            return Result.failure(IllegalArgumentException("invalid direct endpoint host or port"))
+        }
+        val port = portStr.toIntOrNull() ?: return Result.failure(IllegalArgumentException("invalid port"))
+        if (port !in 1..65535) {
+            return Result.failure(IllegalArgumentException("direct endpoint port out of range"))
+        }
+        return Result.success(endpoint)
+    }
+
     fun parsePairingUri(rawUri: String, allowLoopbackWs: Boolean = false): Result<ParsedPairingUri> {
         val uri = rawUri.trim()
         if (!uri.startsWith(PAIRING_URI_PREFIX)) {
@@ -92,7 +132,7 @@ object PairingUriValidator {
                 return Result.failure(IllegalArgumentException("malformed query parameter"))
             }
             val key = pair.substring(0, eq)
-            if (key !in setOf("relay", "admit", "pub", "secret", "name")) {
+            if (key !in setOf("relay", "admit", "pub", "secret", "name", "direct")) {
                 return Result.failure(IllegalArgumentException("unknown pairing URI parameter"))
             }
             if (params.containsKey(key)) {
@@ -106,9 +146,13 @@ object PairingUriValidator {
             params[key] = decoded
         }
 
-        if (params.size != 5) {
+        val requiredKeys = setOf("relay", "admit", "pub", "secret", "name")
+        if (!params.keys.containsAll(requiredKeys)) {
             return Result.failure(IllegalArgumentException("missing required pairing URI parameter"))
         }
+        val directEndpoint = params["direct"]?.let { rawDirect ->
+            validateDirectEndpoint(rawDirect).getOrElse { return Result.failure(it) }
+        }.orEmpty()
 
         val relayUrl = validateRelayUrl(params.getValue("relay"), allowLoopbackWs).getOrElse {
             return Result.failure(it)
@@ -145,7 +189,8 @@ object PairingUriValidator {
                 hostStaticPubB64Url = pubB64,
                 roomSecretB64Url = secretB64,
                 roomSecretBytes = secretBytes,
-                hostName = hostName
+                hostName = hostName,
+                directEndpoint = directEndpoint
             )
         )
     }

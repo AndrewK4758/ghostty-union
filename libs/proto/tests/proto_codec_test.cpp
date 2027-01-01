@@ -54,7 +54,7 @@ void testAllWireAndLocalFramesRoundTrip() {
                             {{"TERM", "xterm-256color"}}, "/home/user",
                             "/tmp/p.history", 100, 30},
         LocalPaneMetaFrame{kUuidA, "/var/tmp", false, PromptState::Running, 0, false},
-        LocalConfigUpdateFrame{"wss://relay.example.com/v1/relay", 45, true},
+        LocalConfigUpdateFrame{"wss://relay.example.com/v1/relay", 45, true, true, ""},
         LocalPairControlFrame{PairControlOp::CommitPairedDevice, "dev-1",
                               "Pixel", "wss://relay.example.com/v1/relay",
                               "pub_b64", "sec_b64"},
@@ -376,6 +376,95 @@ void testPairingUriAdmitBridgeAndRoomRollover() {
         wrong_epoch.next_epoch = e + 2;
         PROTO_CHECK(!verifyRotatePrepare(secret_a, e, wrong_epoch).ok());
     }
+
+    // Optional &direct= endpoint round-trip & strict validation.
+    auto with_direct = p;
+    with_direct.direct_endpoint = "192.168.50.10:39471";
+    auto uri_direct = serializePairingUri(with_direct);
+    PROTO_CHECK(uri_direct.ok());
+    auto parsed_direct = parsePairingUri(uri_direct.value());
+    PROTO_CHECK(parsed_direct.ok() && parsed_direct.value().direct_endpoint == "192.168.50.10:39471");
+
+    auto with_v6 = p;
+    with_v6.direct_endpoint = "[fd00::1]:39471";
+    auto uri_v6 = serializePairingUri(with_v6);
+    PROTO_CHECK(uri_v6.ok());
+    auto parsed_v6 = parsePairingUri(uri_v6.value());
+    PROTO_CHECK(parsed_v6.ok() && parsed_v6.value().direct_endpoint == "[fd00::1]:39471");
+
+    // 5-param URI without &direct= stays byte-compatible with empty direct_endpoint.
+    PROTO_CHECK(uri.value().find("&direct=") == std::string::npos);
+    PROTO_CHECK(parsePairingUri(uri.value()).value().direct_endpoint.empty());
+
+    for (const std::string bad_ep : {
+             "http://192.168.1.1:8080", "192.168.1.1:0", "192.168.1.1:70000",
+             "192.168.1.1:80/path", "192.168.1.1 80", "user@192.168.1.1:80",
+             ":8080", "[fd00::1]"}) {
+        PROTO_CHECK(!validateDirectEndpoint(bad_ep).ok());
+        auto bad_p = p;
+        bad_p.direct_endpoint = bad_ep;
+        PROTO_CHECK(!serializePairingUri(bad_p).ok());
+    }
+    PROTO_CHECK(!parsePairingUri(uri.value() + "&direct=bad:0").ok());
+    PROTO_CHECK(!parsePairingUri(uri_direct.value() + "&direct=10.0.0.1:1234").ok());
+}
+
+void testPaneManageAndLocalConfigCompat() {
+    const std::string uuid = "123e4567-e89b-12d3-a456-426614174000";
+    PROTO_CHECK(isRemoteWireFrameType(static_cast<uint8_t>(FrameType::PaneManage)));
+    PROTO_CHECK(isMutatingFrameType(FrameType::PaneManage));
+    for (uint8_t t = 0x80; t <= 0x86; ++t) {
+        PROTO_CHECK(!isRemoteWireFrameType(t));
+    }
+
+    for (const auto &pm : {
+             PaneManageFrame{PaneManageOp::CreateTab, "", 100, 32, false},
+             PaneManageFrame{PaneManageOp::SplitPane, uuid, 80, 24, true},
+             PaneManageFrame{PaneManageOp::CloseExitedPane, uuid, 80, 24, false}}) {
+        auto enc = encodeFrame(pm);
+        PROTO_CHECK(enc.ok());
+        auto dec = decodeFrame(enc.value());
+        PROTO_CHECK(dec.ok() && std::holds_alternative<PaneManageFrame>(dec.value()));
+        const auto &out = std::get<PaneManageFrame>(dec.value());
+        PROTO_CHECK_EQ(static_cast<uint8_t>(out.op), static_cast<uint8_t>(pm.op));
+        PROTO_CHECK_EQ(out.target_pane_id, pm.target_pane_id);
+        PROTO_CHECK_EQ(out.cols, pm.cols);
+        PROTO_CHECK_EQ(out.rows, pm.rows);
+        PROTO_CHECK_EQ(out.split_vertical, pm.split_vertical);
+    }
+
+    PROTO_CHECK(!encodeFrame(PaneManageFrame{PaneManageOp::CreateTab, uuid, 80, 24, false}).ok());
+    PROTO_CHECK(!encodeFrame(PaneManageFrame{PaneManageOp::SplitPane, "", 80, 24, false}).ok());
+    PROTO_CHECK(!encodeFrame(PaneManageFrame{PaneManageOp::CloseExitedPane, "bad", 80, 24, false}).ok());
+    PROTO_CHECK(!encodeFrame(PaneManageFrame{static_cast<PaneManageOp>(9), uuid, 80, 24, false}).ok());
+
+    // LocalConfigUpdateFrame round-trip (5 fields) and legacy 3-field decode fallback.
+    LocalConfigUpdateFrame cfg{"wss://relay.example.com", 45, true, false, "192.168.50.10:39471"};
+    auto cfg_enc = encodeFrame(cfg);
+    PROTO_CHECK(cfg_enc.ok());
+    auto cfg_dec = decodeFrame(cfg_enc.value());
+    PROTO_CHECK(cfg_dec.ok() && std::holds_alternative<LocalConfigUpdateFrame>(cfg_dec.value()));
+    const auto &c_out = std::get<LocalConfigUpdateFrame>(cfg_dec.value());
+    PROTO_CHECK_EQ(c_out.relay_url, cfg.relay_url);
+    PROTO_CHECK_EQ(c_out.idle_timeout_minutes, 45u);
+    PROTO_CHECK_EQ(c_out.daemon_enabled, true);
+    PROTO_CHECK_EQ(c_out.allow_remote_pane_manage, false);
+    PROTO_CHECK_EQ(c_out.direct_listen, "192.168.50.10:39471");
+
+    ByteWriter legacy;
+    PROTO_CHECK(legacy.writeString16("wss://old.example.com").ok());
+    legacy.writeU32BE(20);
+    legacy.writeU8(1);
+    auto legacy_raw = encodeRawInnerFrame(FrameType::LocalConfigUpdate, legacy.data());
+    PROTO_CHECK(legacy_raw.ok());
+    auto legacy_dec = decodeFrame(legacy_raw.value());
+    PROTO_CHECK(legacy_dec.ok() && std::holds_alternative<LocalConfigUpdateFrame>(legacy_dec.value()));
+    const auto &l_out = std::get<LocalConfigUpdateFrame>(legacy_dec.value());
+    PROTO_CHECK_EQ(l_out.relay_url, "wss://old.example.com");
+    PROTO_CHECK_EQ(l_out.idle_timeout_minutes, 20u);
+    PROTO_CHECK_EQ(l_out.daemon_enabled, true);
+    PROTO_CHECK_EQ(l_out.allow_remote_pane_manage, true);
+    PROTO_CHECK(l_out.direct_listen.empty());
 }
 
 } // namespace
@@ -386,6 +475,7 @@ int main() {
     testPaneSummaryLayoutAndMetaExtensions();
     testZlibCodecAndZipBombDefense();
     testPairingUriAdmitBridgeAndRoomRollover();
+    testPaneManageAndLocalConfigCompat();
     if (g_failures > 0) {
         std::cerr << "proto_codec_test: " << g_failures << " failure(s)\n";
         return 1;

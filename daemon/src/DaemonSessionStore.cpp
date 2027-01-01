@@ -1,6 +1,10 @@
 #include "ghostty_union_daemon/DaemonSessionStore.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+
+#include <sodium.h>
 
 #include "ghostty_union_daemon/DaemonPaths.h"
 #include "ghostty_union_daemon/PairedDevicesStore.h"
@@ -12,6 +16,47 @@ namespace ghostty_union::daemon {
 namespace {
 
 inline constexpr size_t kSnapshotChunkSliceBytes = 256u * 1024u;
+
+std::string generateRandomUuidV4() {
+    uint8_t b[16]{};
+    randombytes_buf(b, sizeof(b));
+    b[6] = static_cast<uint8_t>((b[6] & 0x0Fu) | 0x40u);
+    b[8] = static_cast<uint8_t>((b[8] & 0x3Fu) | 0x80u);
+    std::string out(36, '\0');
+    std::snprintf(out.data(), out.size() + 1,
+                  "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                  b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                  b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    return out;
+}
+
+std::string resolveSafeDefaultShell() {
+#ifdef _WIN32
+    if (const char *cs = std::getenv("COMSPEC"); cs != nullptr && cs[0] != '\0') {
+        return std::string(cs);
+    }
+    return "cmd.exe";
+#else
+    if (const char *sh = std::getenv("SHELL"); sh != nullptr && sh[0] != '\0') {
+        return std::string(sh);
+    }
+    return "/bin/sh";
+#endif
+}
+
+std::string resolveSafeDefaultHome() {
+#ifdef _WIN32
+    if (const char *up = std::getenv("USERPROFILE"); up != nullptr && up[0] != '\0') {
+        return std::string(up);
+    }
+    return ".";
+#else
+    if (const char *hm = std::getenv("HOME"); hm != nullptr && hm[0] != '\0') {
+        return std::string(hm);
+    }
+    return "/tmp";
+#endif
+}
 
 SessionActionResult errorReply(proto::ErrorCode code, std::string msg) {
     SessionActionResult out;
@@ -68,6 +113,85 @@ proto::Result<SessionActionResult> DaemonSessionStore::spawnPane(
     out.broadcast_frames.push_back(lease);
     out.direct_replies.push_back(snap.meta);
     return out;
+}
+
+proto::Result<SessionActionResult> DaemonSessionStore::spawnRemoteManagedPane(
+    const proto::PaneManageFrame &req) {
+    if (!isValidTerminalDimensions(req.cols, req.rows)) {
+        return {proto::ErrorCode::InvalidArgument, "invalid_dimensions"};
+    }
+    if (panes_.size() >= proto::kMaxPaneCount) {
+        return {proto::ErrorCode::FrameTooLarge, "pane_limit_reached"};
+    }
+    if (req.op == proto::PaneManageOp::SplitPane) {
+        auto *target = findPane(req.target_pane_id);
+        if (!target || !isPaneRemoteVisible(req.target_pane_id)) {
+            return {proto::ErrorCode::InvalidArgument, "pane_not_in_handoff_scope"};
+        }
+        const std::string new_id = generateRandomUuidV4();
+        const std::string shell = resolveSafeDefaultShell();
+        const auto target_meta = target->snapshotMeta().meta;
+        const std::string cwd = target_meta.foreground_cwd.empty()
+            ? resolveSafeDefaultHome()
+            : target_meta.foreground_cwd;
+        proto::LocalSpawnPaneFrame sp;
+        sp.pane_id = new_id;
+        sp.program = shell;
+        sp.argv = {shell};
+        sp.cwd = cwd;
+        sp.cols = req.cols;
+        sp.rows = req.rows;
+        const PaneTabMetadata tab_meta = effectiveTabMeta(req.target_pane_id);
+        auto res = spawnPane(sp);
+        if (!res) return res.error();
+        pane_tabs_[new_id] = tab_meta;
+        res.value().broadcast_frames.clear();
+        if (auto *p = findPane(new_id)) {
+            res.value().broadcast_frames.push_back(buildWorkspaceState());
+            res.value().broadcast_frames.push_back(p->buildLeaseState());
+        }
+        return res;
+    }
+    if (req.op == proto::PaneManageOp::CreateTab) {
+        const std::string new_id = generateRandomUuidV4();
+        const std::string shell = resolveSafeDefaultShell();
+        proto::LocalSpawnPaneFrame sp;
+        sp.pane_id = new_id;
+        sp.program = shell;
+        sp.argv = {shell};
+        sp.cwd = resolveSafeDefaultHome();
+        sp.cols = req.cols;
+        sp.rows = req.rows;
+        uint32_t next_idx = 0;
+        for (const auto &[_, tm] : pane_tabs_) {
+            next_idx = std::max(next_idx, tm.tab_index + 1u);
+        }
+        auto res = spawnPane(sp);
+        if (!res) return res.error();
+        pane_tabs_[new_id] = PaneTabMetadata{
+            "remote-" + new_id.substr(0, 8), "Remote", next_idx};
+        res.value().broadcast_frames.clear();
+        if (auto *p = findPane(new_id)) {
+            res.value().broadcast_frames.push_back(buildWorkspaceState());
+            res.value().broadcast_frames.push_back(p->buildLeaseState());
+        }
+        return res;
+    }
+    return {proto::ErrorCode::InvalidArgument, "unsupported_spawn_op"};
+}
+
+SessionActionResult DaemonSessionStore::handleRemoteCloseExitedPane(
+    std::string_view pane_id) {
+    auto *pane = findPane(pane_id);
+    if (!pane) return errorReply(proto::ErrorCode::InvalidArgument, "unknown_pane");
+    if (!isPaneRemoteVisible(pane_id)) {
+        return errorReply(proto::ErrorCode::InvalidArgument, "pane_not_in_handoff_scope");
+    }
+    (void)pane->pollProcessExit();
+    if (pane->isAlive()) {
+        return errorReply(proto::ErrorCode::InvalidState, "pane_still_alive");
+    }
+    return terminatePane(proto::LocalTerminatePaneFrame{std::string(pane_id), 0});
 }
 
 SessionActionResult DaemonSessionStore::handlePaneAttach(

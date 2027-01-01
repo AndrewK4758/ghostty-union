@@ -155,9 +155,54 @@ Result<void> validateRelayUrl(std::string_view relay_url,
     return {};
 }
 
+Result<void> validateDirectEndpoint(std::string_view endpoint) {
+    if (endpoint.empty() || endpoint.size() > kMaxDirectEndpointBytes) {
+        return Result<void>(ErrorCode::InvalidUri, "direct endpoint length invalid");
+    }
+    for (const unsigned char ch : endpoint) {
+        if (ch <= 0x20 || ch >= 0x7F || ch == '/' || ch == '?' || ch == '#' ||
+            ch == '@' || ch == '\\' || ch == '"' || ch == '<' || ch == '>') {
+            return Result<void>(ErrorCode::InvalidUri,
+                                "direct endpoint contains forbidden character");
+        }
+    }
+    std::string_view host;
+    std::string_view port_str;
+    if (endpoint.front() == '[') {
+        const size_t close = endpoint.find(']');
+        if (close == std::string_view::npos || close <= 1) {
+            return Result<void>(ErrorCode::InvalidUri, "malformed IPv6 direct endpoint");
+        }
+        host = endpoint.substr(1, close - 1);
+        if (close + 1 >= endpoint.size() || endpoint[close + 1] != ':') {
+            return Result<void>(ErrorCode::InvalidUri, "direct endpoint missing port");
+        }
+        port_str = endpoint.substr(close + 2);
+    } else {
+        const size_t colon = endpoint.rfind(':');
+        if (colon == std::string_view::npos || colon == 0) {
+            return Result<void>(ErrorCode::InvalidUri, "direct endpoint must be host:port");
+        }
+        host = endpoint.substr(0, colon);
+        if (host.find(':') != std::string_view::npos ||
+            host.find('[') != std::string_view::npos ||
+            host.find(']') != std::string_view::npos) {
+            return Result<void>(ErrorCode::InvalidUri, "malformed direct endpoint host");
+        }
+        port_str = endpoint.substr(colon + 1);
+    }
+    if (host.empty() || !isValidPort(port_str)) {
+        return Result<void>(ErrorCode::InvalidUri, "invalid direct endpoint host or port");
+    }
+    return {};
+}
+
 Result<std::string> serializePairingUri(const PairingUriPayload &payload,
                                         RelayUrlValidationOptions options) {
     if (auto r = validateRelayUrl(payload.relay_url, options); !r) return r.error();
+    if (!payload.direct_endpoint.empty()) {
+        if (auto r = validateDirectEndpoint(payload.direct_endpoint); !r) return r.error();
+    }
     if (payload.admit_key.size() != kAdmitKeyBytes ||
         payload.room_derivation_secret.size() != kRoomSecretBytes) {
         return Result<std::string>(ErrorCode::InvalidArgument,
@@ -182,6 +227,9 @@ Result<std::string> serializePairingUri(const PairingUriPayload &payload,
         "&pub=" + pub_b64.value() +
         "&secret=" + sec_b64.value() +
         "&name=" + percentEncode(payload.host_name);
+    if (!payload.direct_endpoint.empty()) {
+        uri += "&direct=" + percentEncode(payload.direct_endpoint);
+    }
 
     secureZero(admit_b64.value().data(), admit_b64.value().size());
     secureZero(sec_b64.value().data(), sec_b64.value().size());
@@ -206,7 +254,7 @@ Result<PairingUriPayload> parsePairingUri(std::string_view uri,
     }
 
     std::set<std::string_view> seen;
-    std::string_view raw_relay, raw_admit, raw_pub, raw_secret, raw_name;
+    std::string_view raw_relay, raw_admit, raw_pub, raw_secret, raw_name, raw_direct;
 
     size_t pos = 0;
     while (pos <= query.size()) {
@@ -231,6 +279,7 @@ Result<PairingUriPayload> parsePairingUri(std::string_view uri,
         else if (key == "pub") raw_pub = val;
         else if (key == "secret") raw_secret = val;
         else if (key == "name") raw_name = val;
+        else if (key == "direct") raw_direct = val;
         else {
             return Result<PairingUriPayload>(ErrorCode::InvalidUri,
                                              "unknown pairing URI parameter");
@@ -239,9 +288,20 @@ Result<PairingUriPayload> parsePairingUri(std::string_view uri,
         pos = amp + 1;
     }
 
-    if (seen.size() != 5u) {
+    const size_t required_seen =
+        seen.count("relay") + seen.count("admit") + seen.count("pub") +
+        seen.count("secret") + seen.count("name");
+    if (required_seen != 5u) {
         return Result<PairingUriPayload>(ErrorCode::InvalidUri,
                                          "missing required pairing URI parameter");
+    }
+
+    std::string direct_endpoint;
+    if (!raw_direct.empty()) {
+        auto d = percentDecode(raw_direct);
+        if (!d) return d.error();
+        if (auto r = validateDirectEndpoint(d.value()); !r) return r.error();
+        direct_endpoint = std::move(d.value());
     }
 
     auto relay = percentDecode(raw_relay);
@@ -272,6 +332,7 @@ Result<PairingUriPayload> parsePairingUri(std::string_view uri,
     std::memcpy(out.host_static_pubkey.data(), pub.value().data(), kDhKeyBytes);
     out.room_derivation_secret = std::move(secret.value());
     out.host_name = std::move(name.value());
+    out.direct_endpoint = std::move(direct_endpoint);
     return out;
 }
 

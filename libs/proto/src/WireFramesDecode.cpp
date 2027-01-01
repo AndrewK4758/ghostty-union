@@ -296,6 +296,32 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
                 ep.value(), std::move(rid.value()), std::move(rtok.value()),
             }};
         }
+        case FrameType::PaneManage: {
+            auto op_u8 = r.readU8(); if (!op_u8) return op_u8.error();
+            if (op_u8.value() > static_cast<uint8_t>(PaneManageOp::CloseExitedPane)) {
+                return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                            "invalid pane manage op");
+            }
+            const auto op = static_cast<PaneManageOp>(op_u8.value());
+            auto target = r.readString16(kUuidCanonicalLength);
+            if (!target) return target.error();
+            if (op == PaneManageOp::CreateTab) {
+                if (!target.value().empty()) {
+                    return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                                "CreateTab target_pane_id must be empty");
+                }
+            } else if (!isCanonicalUuid(target.value())) {
+                return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                            "invalid canonical target_pane_id UUID");
+            }
+            auto cols = r.readU16BE(); if (!cols) return cols.error();
+            auto rows = r.readU16BE(); if (!rows) return rows.error();
+            auto split_v = readBoolByte(r); if (!split_v) return split_v.error();
+            if (auto eof = r.expectEof(); !eof) return eof.error();
+            return FrameVariant{PaneManageFrame{
+                op, std::move(target.value()), cols.value(), rows.value(), split_v.value(),
+            }};
+        }
         default:
             return Result<FrameVariant>(ErrorCode::UnknownFrameType,
                                         "unknown inner frame type");

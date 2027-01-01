@@ -131,6 +131,14 @@ struct RotatePrepareFrame {
     std::string next_room_token;
 };
 
+struct PaneManageFrame {
+    PaneManageOp op{PaneManageOp::CreateTab};
+    std::string target_pane_id;
+    uint16_t cols{80};
+    uint16_t rows{24};
+    bool split_vertical{false};
+};
+
 struct LocalSpawnPaneFrame {
     std::string pane_id;
     std::string program;
@@ -156,6 +164,8 @@ struct LocalConfigUpdateFrame {
     std::string relay_url;
     uint32_t idle_timeout_minutes{30};
     bool daemon_enabled{false};
+    bool allow_remote_pane_manage{true};
+    std::string direct_listen;
 };
 
 struct LocalPairControlFrame {
@@ -203,6 +213,7 @@ using FrameVariant = std::variant<
     PongFrame,
     ErrorFrame,
     RotatePrepareFrame,
+    PaneManageFrame,
     LocalSpawnPaneFrame,
     LocalPaneMetaFrame,
     LocalConfigUpdateFrame,

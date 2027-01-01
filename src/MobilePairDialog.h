@@ -8,6 +8,7 @@
 #include <QWidget>
 
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QPaintEvent;
 class QPushButton;
@@ -71,6 +72,7 @@ private:
     QLabel *m_ttlLabel = nullptr;
     QLabel *m_errorLabel = nullptr;
     QListWidget *m_devicesList = nullptr;
+    QLineEdit *m_deviceNameEdit = nullptr;
     QPushButton *m_generateBtn = nullptr;
     QPushButton *m_cancelPairBtn = nullptr;
     QPushButton *m_revokeBtn = nullptr;
