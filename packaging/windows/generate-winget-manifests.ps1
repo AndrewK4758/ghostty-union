@@ -148,6 +148,7 @@ if ($Validate) {
             $_ -notmatch 'The schema header URL does not match the expected pattern\..*winget-manifest\.(version|installer|defaultLocale)\.1\.28\.0\.schema\.json'
         })
         if ($hasSuccessHeader -and $warningLines.Count -gt 0 -and $unexpectedWarnings.Count -eq 0) {
+            $global:LASTEXITCODE = 0
             Write-Host "[winget] Validation succeeded (accepted known runner schema-header URL warning for 1.28.0)."
         } else {
             Fail-Manifest -Reason "winget_validate_failed" -Message "winget validate returned unexpected warnings (exit code $exitCode)"
@@ -158,3 +159,4 @@ if ($Validate) {
 }
 
 Write-Host "[winget] Generated manifests in $OutputDir (SHA256=$sha256)"
+exit 0
