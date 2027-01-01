@@ -1,5 +1,6 @@
 package com.ghosttyunion.android.network
 
+import com.ghosttyunion.android.model.ActiveTransportMode
 import com.ghosttyunion.android.model.ConnectionStatus
 import com.ghosttyunion.android.model.ObservabilityEvent
 import com.ghosttyunion.android.model.PairedHostProfile
@@ -64,10 +65,12 @@ data class RelayConnectParams(
     val roomId: String,
     val roomToken: String,
     val admitHex64: String,
-    val role: String = "client"
+    val role: String = "client",
+    val directEndpoint: String = "",
+    val isPairing: Boolean = false
 ) {
     override fun toString(): String =
-        "RelayConnectParams(relayUrl=$relayUrl, roomId=$roomId, role=$role, secrets=<redacted>)"
+        "RelayConnectParams(relayUrl=$relayUrl, roomId=$roomId, role=$role, directEndpoint=$directEndpoint, secrets=<redacted>)"
 }
 
 interface RelayTransportFactory {
@@ -107,7 +110,9 @@ data class SessionUiSnapshot(
     val activePaneId: String? = null,
     val renderFrame: TerminalRenderFrame = TerminalRenderFrame.EMPTY,
     val currentEpoch: Long = 0L,
-    val lastErrorReason: String? = null
+    val lastErrorReason: String? = null,
+    val activeHostId: String? = null,
+    val activeTransportMode: ActiveTransportMode = ActiveTransportMode.NONE
 )
 
 interface SessionCallbacks {

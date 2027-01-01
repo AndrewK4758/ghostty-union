@@ -186,6 +186,8 @@ public:
         size_t ring_capacity_bytes = proto::kDefaultSeqRingCapacityBytes);
 
     proto::Result<SessionActionResult> spawnPane(const proto::LocalSpawnPaneFrame &req);
+    proto::Result<SessionActionResult> spawnRemoteManagedPane(const proto::PaneManageFrame &req);
+    SessionActionResult handleRemoteCloseExitedPane(std::string_view pane_id);
     SessionActionResult handlePaneAttach(const proto::PaneAttachFrame &req,
                                          std::string_view caller_device_id,
                                          bool is_local_ipc = false);

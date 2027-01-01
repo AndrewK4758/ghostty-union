@@ -232,6 +232,29 @@ Result<std::vector<uint8_t>> encodeFrame(const FrameVariant &frame) {
         w.writeU64BE(f->next_epoch);
         if (auto r = w.writeString16(f->next_room_id); !r) return r.error();
         if (auto r = w.writeString16(f->next_room_token); !r) return r.error();
+    } else if (const auto *f = std::get_if<PaneManageFrame>(&frame)) {
+        type = FrameType::PaneManage;
+        const uint8_t op_u8 = static_cast<uint8_t>(f->op);
+        if (op_u8 > static_cast<uint8_t>(PaneManageOp::CloseExitedPane)) {
+            return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
+                                                "invalid pane manage op");
+        }
+        if (f->op == PaneManageOp::CreateTab) {
+            if (!f->target_pane_id.empty()) {
+                return Result<std::vector<uint8_t>>(
+                    ErrorCode::InvalidArgument, "CreateTab target_pane_id must be empty");
+            }
+        } else if (!isCanonicalUuid(f->target_pane_id)) {
+            return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
+                                                "invalid canonical target_pane_id UUID");
+        }
+        w.writeU8(op_u8);
+        if (auto r = w.writeString16(f->target_pane_id, kUuidCanonicalLength); !r) {
+            return r.error();
+        }
+        w.writeU16BE(f->cols);
+        w.writeU16BE(f->rows);
+        w.writeU8(f->split_vertical ? 1 : 0);
     } else {
         auto local = encodeLocalPayload(frame, type);
         if (!local) return local.error();

@@ -85,6 +85,24 @@ private Q_SLOTS:
         const auto r2 = writer.commitPairedDevice(b);
         QVERIFY(r2.ok);
         QCOMPARE(r2.revision, uint64_t{2});
+        QVERIFY(r2.supersededDeviceIds.isEmpty());
+
+        // Re-pairing with matching case-insensitive deviceName supersedes old entry cleanly.
+        const QString sharedKey = randomB64Key();
+        PairedDeviceEntry aRe{QStringLiteral("dev-a-new"), QStringLiteral("  phone a  "),
+                              sharedKey, randomB64Key(), QStringLiteral("wss://relay.example.com"), QString()};
+        const auto r3 = writer.commitPairedDevice(aRe);
+        QVERIFY(r3.ok);
+        QCOMPARE(r3.supersededDeviceIds, QStringList{devA});
+        QCOMPARE(writer.listDevicesPublic().size(), 2);
+
+        // Re-pairing with matching static_pubkey_b64url supersedes old entry even if name changed.
+        PairedDeviceEntry aKey{QStringLiteral("dev-a-key"), QStringLiteral("Phone Renamed"),
+                               sharedKey, randomB64Key(), QStringLiteral("wss://relay.example.com"), QString()};
+        const auto r4 = writer.commitPairedDevice(aKey);
+        QVERIFY(r4.ok);
+        QCOMPARE(r4.supersededDeviceIds, QStringList{QStringLiteral("dev-a-new")});
+        QCOMPARE(writer.listDevicesPublic().size(), 2);
 
 #ifndef Q_OS_WIN
         struct stat st {};

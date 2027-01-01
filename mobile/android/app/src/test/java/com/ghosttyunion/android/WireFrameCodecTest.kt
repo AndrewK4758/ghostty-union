@@ -249,4 +249,40 @@ class WireFrameCodecTest {
         assertTrue(localRes.isFailure)
         assertTrue(localRes.exceptionOrNull() is SecurityException)
     }
+
+    @Test
+    fun roundTripsPaneManageFrame0x10AndRejectsMalformedVariants() {
+        val uuid = "123e4567-e89b-12d3-a456-426614174000"
+        val cases = listOf(
+            com.ghosttyunion.android.network.RemoteWireFrame.PaneManage(
+                WireFrameCodec.PANE_MANAGE_OP_CREATE_TAB, "", 100, 32, false
+            ),
+            com.ghosttyunion.android.network.RemoteWireFrame.PaneManage(
+                WireFrameCodec.PANE_MANAGE_OP_SPLIT_PANE, uuid, 80, 24, true
+            ),
+            com.ghosttyunion.android.network.RemoteWireFrame.PaneManage(
+                WireFrameCodec.PANE_MANAGE_OP_CLOSE_EXITED, uuid, 80, 24, false
+            )
+        )
+        for (c in cases) {
+            val enc = WireFrameCodec.encode(c).getOrThrow()
+            assertEquals(WireFrameCodec.TYPE_PANE_MANAGE, enc[0].toInt() and 0xFF)
+            val dec = WireFrameCodec.decode(enc).getOrThrow()
+            assertEquals(c, dec)
+        }
+        assertTrue(
+            WireFrameCodec.encode(
+                com.ghosttyunion.android.network.RemoteWireFrame.PaneManage(
+                    WireFrameCodec.PANE_MANAGE_OP_CREATE_TAB, uuid, 80, 24, false
+                )
+            ).isFailure
+        )
+        assertTrue(
+            WireFrameCodec.encode(
+                com.ghosttyunion.android.network.RemoteWireFrame.PaneManage(
+                    WireFrameCodec.PANE_MANAGE_OP_SPLIT_PANE, "", 80, 24, false
+                )
+            ).isFailure
+        )
+    }
 }

@@ -6,6 +6,7 @@
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QPainter>
 #include <QPushButton>
@@ -115,6 +116,16 @@ MobilePairDialog::MobilePairDialog(MobileHandoffController *controller, QWidget 
     devCol->addWidget(m_revokeBtn);
     body->addLayout(devCol, 1);
     root->addLayout(body);
+
+    auto *nameRow = new QHBoxLayout();
+    auto *nameLbl = new QLabel(QStringLiteral("Device name:"), card);
+    m_deviceNameEdit = new QLineEdit(card);
+    m_deviceNameEdit->setObjectName(QStringLiteral("mobilePairDeviceNameEdit"));
+    m_deviceNameEdit->setPlaceholderText(QStringLiteral("Android Phone"));
+    m_deviceNameEdit->setText(QStringLiteral("Android Phone"));
+    nameRow->addWidget(nameLbl);
+    nameRow->addWidget(m_deviceNameEdit, 1);
+    root->addLayout(nameRow);
 
     m_errorLabel = new QLabel(card);
     m_errorLabel->setObjectName(QStringLiteral("mobilePairError"));
@@ -259,7 +270,8 @@ void MobilePairDialog::refreshPairedDevices() {
 void MobilePairDialog::onGenerateClicked() {
     m_errorLabel->hide();
     if (!m_controller) return;
-    const auto res = m_controller->startPairing();
+    const QString devName = m_deviceNameEdit ? m_deviceNameEdit->text().trimmed() : QString();
+    const auto res = m_controller->startPairing(devName);
     if (!res.ok) {
         m_errorLabel->setText(res.error);
         m_errorLabel->show();

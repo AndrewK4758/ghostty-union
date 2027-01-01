@@ -88,6 +88,25 @@ class KeystoreAndInputTest {
         val loaded = store.loadProfiles().getOrThrow()
         assertEquals(listOf(profile), loaded)
 
+        // Saving profile with same hostStaticPubB64Url deduplicates and preserves directEndpoint.
+        val updatedWithDirect = profile.copy(directEndpoint = "192.168.50.10:39471")
+        assertTrue(store.saveProfile(updatedWithDirect).isSuccess)
+        val repairSameKey = profile.copy(hostId = "host-alpha-new", directEndpoint = "")
+        assertTrue(store.saveProfile(repairSameKey).isSuccess)
+        val afterDedup = store.loadProfiles().getOrThrow()
+        assertEquals(1, afterDedup.size)
+        assertEquals("host-alpha-new", afterDedup[0].hostId)
+        assertEquals("192.168.50.10:39471", afterDedup[0].directEndpoint)
+
+        // v1 (9-field) payload decodes seamlessly with empty directEndpoint.
+        val v1Raw = "v1\n" + listOf(
+            "h1", "Box", "wss://relay.example.com", "a".repeat(64),
+            "A".repeat(43), "B".repeat(43), "C".repeat(43), "D".repeat(43), "1700000000"
+        ).joinToString(separator = "") { "${it.length}:$it|" } + "\n"
+        val v1Decoded = DeviceKeystoreStore.decodeProfiles(v1Raw)
+        assertEquals(1, v1Decoded.size)
+        assertEquals("", v1Decoded[0].directEndpoint)
+
         // Flip 1 byte in ciphertext -> GCM authentication must fail closed and emit DELTA_AUDIT_GAP.
         rawDisk[rawDisk.lastIndex] = (rawDisk[rawDisk.lastIndex].toInt() xor 0x01).toByte()
         file.writeBytes(rawDisk)
@@ -137,6 +156,7 @@ class KeystoreAndInputTest {
     fun wireCodecRejectsLocalIpcFramesOnWanAndDecodesRenderFrame() {
         assertTrue(WireFrameCodec.isRemoteWireFrameType(0x01))
         assertTrue(WireFrameCodec.isRemoteWireFrameType(0x0F))
+        assertTrue(WireFrameCodec.isRemoteWireFrameType(0x10))
         assertFalse(WireFrameCodec.isRemoteWireFrameType(0x80))
         assertFalse(WireFrameCodec.isRemoteWireFrameType(0x83))
         assertTrue(WireFrameCodec.decode(byteArrayOf(0x83.toByte(), 0, 0, 0, 0)).isFailure)

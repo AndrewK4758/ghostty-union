@@ -161,6 +161,7 @@ public:
     void attachDaemonBackend(GhosttyUnionHandoff::TerminalBackend *backend);
     [[nodiscard]] GhosttyUnionHandoff::TerminalBackend *backend() const { return m_backend; }
     [[nodiscard]] bool isDaemonBacked() const noexcept;
+    [[nodiscard]] bool hasExited() const noexcept { return m_exitedEmitted; }
     [[nodiscard]] bool isMobileLeased() const noexcept;
     [[nodiscard]] QSize leasedMobileDimensions() const noexcept;
     [[nodiscard]] QString leaseHolderDeviceId() const;

@@ -4,7 +4,9 @@ import android.graphics.Paint
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +44,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.roundToInt
 
 @Composable
 fun TerminalCanvas(
@@ -60,6 +63,7 @@ fun TerminalCanvas(
     onDebouncedGridResize: (cols: Int, rows: Int) -> Unit,
     onTapCanvas: () -> Unit = {},
     onScrollToBottom: () -> Unit = {},
+    onCopySelection: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -74,6 +78,18 @@ fun TerminalCanvas(
     var lastCanvasWidth by remember { mutableIntStateOf(0) }
     var panXPx by remember { mutableFloatStateOf(0f) }
     var flingJob by remember { mutableStateOf<Job?>(null) }
+    var activeSelection by remember { mutableStateOf<TerminalSelection?>(null) }
+    var copiedBannerVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activePaneId) {
+        activeSelection = null
+    }
+    LaunchedEffect(copiedBannerVisible) {
+        if (copiedBannerVisible) {
+            delay(1400L)
+            copiedBannerVisible = false
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { flingJob?.cancel() }
@@ -272,6 +288,8 @@ fun TerminalCanvas(
             onSendRawInput = { latestOnSendRawInput(it) },
             onTapCanvas = { latestOnTapCanvas() },
             onScrollToBottom = { latestOnScrollToBottom() },
+            getSelection = { activeSelection },
+            setSelection = { activeSelection = it },
             getFlingJob = { flingJob },
             setFlingJob = { flingJob = it }
         )
@@ -366,6 +384,128 @@ fun TerminalCanvas(
                         else -> drawRect(cursorColor, Offset(cx, cy), Size(cellWidthPx, cellHeightPx))
                     }
                 }
+            }
+
+            val sel = activeSelection
+            if (sel != null) {
+                val s = sel.start
+                val e = sel.end
+                val selColor = Color(0x66F5A97F)
+                val minRow = s.row.coerceIn(0, maxOf(0, frame.rows - 1))
+                val maxRow = e.row.coerceIn(0, maxOf(0, frame.rows - 1))
+                for (r in minRow..maxRow) {
+                    val y = r * cellHeightPx - viewportOffsetY
+                    if (y + cellHeightPx < 0f || y > size.height) continue
+                    val colStart = if (r == s.row) s.col.coerceIn(0, maxOf(0, frame.cols - 1)) else 0
+                    val colEnd = if (r == e.row) e.col.coerceIn(0, maxOf(0, frame.cols - 1)) else maxOf(0, frame.cols - 1)
+                    if (colEnd >= colStart) {
+                        val x = xOrigin + colStart * cellWidthPx
+                        val w = (colEnd - colStart + 1) * cellWidthPx
+                        drawRect(color = selColor, topLeft = Offset(x, y), size = Size(w, cellHeightPx))
+                    }
+                }
+            }
+        }
+
+        val currentSel = activeSelection
+        if (currentSel != null) {
+            Surface(
+                color = Color(0xEE1A1E27),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, SolarAccent),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Copy",
+                        color = SolarAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable {
+                                val text = TerminalTextExtractor.extractSelectedText(frame, currentSel)
+                                if (text.isNotEmpty()) {
+                                    onCopySelection(text)
+                                    copiedBannerVisible = true
+                                }
+                                activeSelection = null
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                    Text(
+                        text = "Line",
+                        color = Color(0xFFE6E9EF),
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clickable {
+                                activeSelection = TerminalTextExtractor.selectLineAt(frame, currentSel.start.row)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                    Text(
+                        text = "All",
+                        color = Color(0xFFE6E9EF),
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clickable {
+                                activeSelection = TerminalTextExtractor.selectAll(frame)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                    Text(
+                        text = "Clear",
+                        color = Color(0xFF9AA4B2),
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clickable { activeSelection = null }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        } else if (copiedBannerVisible) {
+            Surface(
+                color = Color(0xEE1B3326),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, Color(0xFF4ADE80)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+            ) {
+                Text(
+                    text = "Copied",
+                    color = Color(0xFF4ADE80),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        if (zoomFactor > 1.01f) {
+            Surface(
+                color = Color(0xE01A1E27),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, Color(0xFF343E52)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 10.dp, top = 8.dp)
+                    .clickable {
+                        panXPx = 0f
+                        onZoomFactorChange(1f)
+                    }
+            ) {
+                Text(
+                    text = "${(zoomFactor * 100f).roundToInt()}% · Reset",
+                    color = SolarAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
             }
         }
 

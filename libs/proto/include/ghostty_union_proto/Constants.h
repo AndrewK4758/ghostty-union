@@ -28,6 +28,7 @@ enum class FrameType : uint8_t {
     Pong = 0x0D,
     Error = 0x0E,
     RotatePrepare = 0x0F,
+    PaneManage = 0x10,
 
     LocalSpawnPane = 0x80,
     LocalPaneMeta = 0x81,
@@ -59,6 +60,12 @@ enum class LeaseHolder : uint8_t {
     None = 0,
     Desktop = 1,
     Mobile = 2,
+};
+
+enum class PaneManageOp : uint8_t {
+    CreateTab = 0,
+    SplitPane = 1,
+    CloseExitedPane = 2,
 };
 
 enum class PairControlOp : uint8_t {
@@ -108,6 +115,7 @@ inline constexpr size_t kMaxVtVersionBytes = 64;
 inline constexpr size_t kMaxDeviceIdBytes = 128;
 inline constexpr size_t kMaxDeviceNameBytes = 128;
 inline constexpr size_t kMaxRelayUrlBytes = 2048;
+inline constexpr size_t kMaxDirectEndpointBytes = 256;
 inline constexpr size_t kMaxArgBytes = 8192;
 inline constexpr size_t kMaxEnvKeyBytes = 1024;
 inline constexpr size_t kMaxEnvValBytes = 16384;
@@ -134,7 +142,8 @@ inline constexpr std::string_view kPairingUriPrefix = "ghostty-union://pair/v1";
 inline constexpr bool isMutatingFrameType(FrameType type) noexcept {
     return type == FrameType::PaneInput ||
            type == FrameType::LeaseAcquire ||
-           type == FrameType::LeaseRelease;
+           type == FrameType::LeaseRelease ||
+           type == FrameType::PaneManage;
 }
 
 inline constexpr bool isSupportedCodec(uint8_t codec) noexcept {
@@ -143,7 +152,7 @@ inline constexpr bool isSupportedCodec(uint8_t codec) noexcept {
 }
 
 inline constexpr bool isRemoteWireFrameType(uint8_t raw) noexcept {
-    return raw >= 0x01 && raw <= 0x0F;
+    return raw >= 0x01 && raw <= 0x10;
 }
 
 inline constexpr bool isLocalIpcFrameType(uint8_t raw) noexcept {

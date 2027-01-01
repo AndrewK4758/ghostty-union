@@ -549,7 +549,7 @@ void testAutoStandbyAndWsKeepaliveTimeoutReconnect() {
         DAEMON_CHECK_EQ(srv.relayBridge()->openConnectionCount(), 0u);
 
         DAEMON_CHECK(cli_a.sendFrame(proto::LocalConfigUpdateFrame{
-            "wss://relay.example.com/v1/relay", 30, true}));
+            "wss://relay.example.com/v1/relay", 30, true, true, ""}));
         for (int i = 0; i < 5; ++i) srv.runOnce(5);
         DAEMON_CHECK(!srv.relayBridge()->isStandby());
         DAEMON_CHECK_EQ(srv.relayBridge()->openConnectionCount(), 0u);
@@ -558,7 +558,7 @@ void testAutoStandbyAndWsKeepaliveTimeoutReconnect() {
         LocalIpcTestClient cli_b;
         DAEMON_CHECK(cli_b.connectTo(srv.socketPath()));
         DAEMON_CHECK(cli_b.sendFrame(proto::LocalConfigUpdateFrame{
-            "wss://relay.example.com/v1/relay", 30, true}));
+            "wss://relay.example.com/v1/relay", 30, true, true, ""}));
         for (int i = 0; i < 10 && !srv.relayBridge()->isStandby(); ++i) srv.runOnce(5);
         DAEMON_CHECK(srv.relayBridge()->isStandby());
         DAEMON_CHECK(!srv.relayBridge()->isHandoffActive());

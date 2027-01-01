@@ -84,6 +84,9 @@ public:
 
     bool sendFrameToDevice(std::string_view device_id, const proto::FrameVariant &frame);
     void broadcastFrame(const proto::FrameVariant &frame);
+    void broadcastFrameExcluding(
+        const proto::FrameVariant &frame,
+        const std::function<bool(std::string_view)> &should_skip);
     void broadcastToPaneSubscribers(std::string_view pane_id,
                                     const proto::FrameVariant &frame);
     void subscribeDeviceToPane(std::string_view device_id, std::string_view pane_id,

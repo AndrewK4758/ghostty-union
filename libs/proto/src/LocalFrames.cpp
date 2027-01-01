@@ -83,6 +83,10 @@ Result<std::vector<uint8_t>> encodeLocalPayload(const FrameVariant &frame,
         }
         w.writeU32BE(f->idle_timeout_minutes);
         w.writeU8(f->daemon_enabled ? 1 : 0);
+        w.writeU8(f->allow_remote_pane_manage ? 1 : 0);
+        if (auto r = w.writeString16(f->direct_listen, kMaxDirectEndpointBytes); !r) {
+            return r.error();
+        }
         return w.take();
     }
     if (const auto *f = std::get_if<LocalPairControlFrame>(&frame)) {
@@ -212,6 +216,16 @@ Result<FrameVariant> decodeLocalPayload(FrameType type,
             auto url = r.readString16(kMaxRelayUrlBytes); if (!url) return url.error();
             auto mins = r.readU32BE(); if (!mins) return mins.error();
             auto enabled = readBoolByte(r); if (!enabled) return enabled.error();
+            if (r.remaining() > 0) {
+                auto allow_pm = readBoolByte(r); if (!allow_pm) return allow_pm.error();
+                auto direct = r.readString16(kMaxDirectEndpointBytes);
+                if (!direct) return direct.error();
+                f.allow_remote_pane_manage = allow_pm.value();
+                f.direct_listen = std::move(direct.value());
+            } else {
+                f.allow_remote_pane_manage = true;
+                f.direct_listen.clear();
+            }
             if (auto eof = r.expectEof(); !eof) return eof.error();
             f.relay_url = std::move(url.value());
             f.idle_timeout_minutes = mins.value();

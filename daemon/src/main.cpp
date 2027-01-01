@@ -23,6 +23,7 @@ void printUsage() {
         << "  --paired-devices <path>  Override read-only paired-devices.json path\n"
         << "  --relay-env <path>       Override read-only relay.env path\n"
         << "  --host-key <path>        Override daemon host identity key path\n"
+        << "  --direct-listen <h:p>    Optional direct LAN/WireGuard Noise_IK bind address\n"
         << "  --no-auto-standby        Do not connect to relay standby on startup\n"
         << "  --version                Print daemon version\n"
         << "  --help                   Show this help message\n";
@@ -63,6 +64,8 @@ int main(int argc, char **argv) {
             if (!needValue(opts.paths.relay_env_path)) return 2;
         } else if (arg == "--host-key") {
             if (!needValue(opts.paths.host_key_path)) return 2;
+        } else if (arg == "--direct-listen") {
+            if (!needValue(opts.direct_listen)) return 2;
         } else if (arg == "--no-auto-standby") {
             opts.auto_standby_on_start = false;
         } else {
