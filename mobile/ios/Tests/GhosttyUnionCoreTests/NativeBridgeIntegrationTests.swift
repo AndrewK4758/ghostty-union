@@ -48,11 +48,14 @@ final class NativeBridgeIntegrationTests: XCTestCase {
         let frame = term.currentRenderFrame()
         XCTAssertEqual(frame.cols, 40)
         XCTAssertEqual(frame.rows, 10)
-        let row0 = frame.cells
-            .filter { $0.row == 0 }
-            .sorted { $0.col < $1.col }
-            .map(\.text)
-            .joined()
+        var row0Chars = Array(repeating: Character(" "), count: Int(frame.cols))
+        for cell in frame.cells where cell.row == 0 {
+            let idx = Int(cell.col)
+            if idx >= 0 && idx < row0Chars.count, let ch = cell.text.first {
+                row0Chars[idx] = ch
+            }
+        }
+        let row0 = String(row0Chars)
         XCTAssertTrue(row0.contains("hello ios"), "Expected row 0 to contain 'hello ios', got '\(row0)'")
     }
 }
