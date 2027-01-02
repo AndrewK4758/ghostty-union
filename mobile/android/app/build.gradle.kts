@@ -8,12 +8,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val cmakeVersionRegex = Regex("""^project\(ghostty-union\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)\b""")
-val defaultAppVersionName = rootProject.file("../../CMakeLists.txt")
+val semverRegex = Regex("""^[0-9]+\.[0-9]+\.[0-9]+$""")
+val defaultAppVersionName = rootProject.file("../../VERSION")
     .takeIf { it.isFile }
-    ?.useLines { lines ->
-        lines.mapNotNull { cmakeVersionRegex.find(it.trim())?.groupValues?.get(1) }.firstOrNull()
-    }
+    ?.readText()
+    ?.trim()
+    ?.takeIf { semverRegex.matches(it) }
     ?: "1.9.0"
 
 val gradleVersionCodeProp = providers.gradleProperty("versionCode").orNull

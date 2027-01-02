@@ -8,6 +8,7 @@
 #include <QClipboard>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QLabel>
 #include <QProcess>
 #include <QPushButton>
@@ -377,6 +378,47 @@ private Q_SLOTS:
                          QStringLiteral("/opt/custom/ghostty-union"),
                          QStringLiteral("/home/alice/.local")),
                  QStringLiteral("/opt/custom/ghostty-union"));
+    }
+
+    static void testCanonicalVersionFileAndMetadataSync() {
+        const QDir root(QStringLiteral(GHOSTTY_UNION_SOURCE_DIR));
+        const auto readUtf8 = [&](const QString &relPath) -> QString {
+            QFile f(root.filePath(relPath));
+            if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                return {};
+            }
+            return QString::fromUtf8(f.readAll());
+        };
+
+        const QString ver = readUtf8(QStringLiteral("VERSION")).trimmed();
+        const QRegularExpression semverRe(QStringLiteral(R"(^(\d+)\.(\d+)\.(\d+)$)"));
+        const QRegularExpressionMatch semverMatch = semverRe.match(ver);
+        QVERIFY2(semverMatch.hasMatch(), qPrintable(ver));
+        QCOMPARE(ver, QStringLiteral(GHOSTTY_UNION_VERSION));
+
+        const int expectedBuildNum = semverMatch.captured(1).toInt() * 100 +
+                                     semverMatch.captured(2).toInt() * 10 +
+                                     semverMatch.captured(3).toInt();
+
+        const QString iosProject = readUtf8(QStringLiteral("mobile/ios/project.yml"));
+        QVERIFY(iosProject.contains(QStringLiteral("MARKETING_VERSION: \"%1\"").arg(ver)));
+        QVERIFY(iosProject.contains(
+            QStringLiteral("CURRENT_PROJECT_VERSION: \"%1\"").arg(expectedBuildNum)));
+
+        const QString pkgbuild = readUtf8(QStringLiteral("packaging/arch/PKGBUILD"));
+        QVERIFY(pkgbuild.contains(QStringLiteral("pkgver=%1").arg(ver)));
+
+        const QString formula = readUtf8(QStringLiteral("packaging/homebrew/ghostty-union.rb"));
+        QVERIFY(formula.contains(QStringLiteral("version \"%1\"").arg(ver)));
+        QVERIFY(formula.contains(QStringLiteral("archive/refs/tags/v%1.tar.gz").arg(ver)));
+
+        const QString installPs1Path = root.filePath(QStringLiteral("scripts/install.ps1"));
+        const QFileInfo installPs1Info(installPs1Path);
+        QVERIFY(installPs1Info.exists());
+        QVERIFY2(installPs1Info.size() < 100000,
+                 qPrintable(QStringLiteral("scripts/install.ps1 too large: %1").arg(installPs1Info.size())));
+        const QString installPs1 = readUtf8(QStringLiteral("scripts/install.ps1"));
+        QVERIFY(!installPs1.contains(QLatin1String("$embeddedIcoBase64")));
     }
 };
 

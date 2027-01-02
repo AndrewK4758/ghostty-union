@@ -1,7 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(ghostty-union-daemon VERSION 1.9.0 LANGUAGES CXX)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/GhosttyUnionVersion.cmake")
+    ghostty_union_read_version(GHOSTTY_UNION_DAEMON_PROJECT_VERSION "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    project(ghostty-union-daemon VERSION ${GHOSTTY_UNION_DAEMON_PROJECT_VERSION} LANGUAGES CXX)
     set(CMAKE_CXX_STANDARD 20)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     set(CMAKE_CXX_EXTENSIONS OFF)
