@@ -7,48 +7,60 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(GHOSTTY_UNION_RELAY_STATIC "Link ghostty-union-relay statically" OFF)
 
-if(GHOSTTY_UNION_RELAY_STATIC)
-    set(_gu_saved_suffixes "${CMAKE_FIND_LIBRARY_SUFFIXES}")
-    set(CMAKE_FIND_LIBRARY_SUFFIXES .a)
-    find_path(LIBSODIUM_INCLUDE_DIR NAMES sodium.h)
-    find_library(LIBSODIUM_STATIC_LIBRARY NAMES sodium libsodium)
-    set(CMAKE_FIND_LIBRARY_SUFFIXES "${_gu_saved_suffixes}")
-    if(LIBSODIUM_INCLUDE_DIR AND LIBSODIUM_STATIC_LIBRARY)
-        add_library(gu_relay_libsodium STATIC IMPORTED)
-        set_target_properties(gu_relay_libsodium PROPERTIES
-            IMPORTED_LOCATION "${LIBSODIUM_STATIC_LIBRARY}"
-            INTERFACE_INCLUDE_DIRECTORIES "${LIBSODIUM_INCLUDE_DIR}"
-        )
-        set(GU_RELAY_SODIUM_TARGET gu_relay_libsodium)
-    else()
-        message(FATAL_ERROR "Static libsodium archive is required when GHOSTTY_UNION_RELAY_STATIC=ON")
-    endif()
-else()
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(LIBSODIUM QUIET IMPORTED_TARGET libsodium)
-    endif()
-    if(TARGET PkgConfig::LIBSODIUM)
-        set(GU_RELAY_SODIUM_TARGET PkgConfig::LIBSODIUM)
-    else()
+if(NOT TARGET libsodium::libsodium)
+    if(GHOSTTY_UNION_RELAY_STATIC)
+        set(_gu_saved_suffixes "${CMAKE_FIND_LIBRARY_SUFFIXES}")
+        set(CMAKE_FIND_LIBRARY_SUFFIXES .a)
         find_path(LIBSODIUM_INCLUDE_DIR NAMES sodium.h)
-        find_library(LIBSODIUM_LIBRARY NAMES sodium libsodium)
-        if(LIBSODIUM_INCLUDE_DIR AND LIBSODIUM_LIBRARY)
-            add_library(gu_relay_libsodium UNKNOWN IMPORTED)
-            set_target_properties(gu_relay_libsodium PROPERTIES
-                IMPORTED_LOCATION "${LIBSODIUM_LIBRARY}"
+        find_library(LIBSODIUM_STATIC_LIBRARY NAMES sodium libsodium)
+        set(CMAKE_FIND_LIBRARY_SUFFIXES "${_gu_saved_suffixes}")
+        if(LIBSODIUM_INCLUDE_DIR AND LIBSODIUM_STATIC_LIBRARY)
+            add_library(libsodium::libsodium STATIC IMPORTED)
+            set_target_properties(libsodium::libsodium PROPERTIES
+                IMPORTED_LOCATION "${LIBSODIUM_STATIC_LIBRARY}"
                 INTERFACE_INCLUDE_DIRECTORIES "${LIBSODIUM_INCLUDE_DIR}"
             )
-            set(GU_RELAY_SODIUM_TARGET gu_relay_libsodium)
         else()
-            message(FATAL_ERROR "libsodium is required to build ghostty-union-relay")
+            message(FATAL_ERROR "Static libsodium archive is required when GHOSTTY_UNION_RELAY_STATIC=ON")
+        endif()
+    else()
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(LIBSODIUM QUIET IMPORTED_TARGET libsodium)
+        endif()
+        if(TARGET PkgConfig::LIBSODIUM)
+            add_library(libsodium::libsodium ALIAS PkgConfig::LIBSODIUM)
+        else()
+            find_path(LIBSODIUM_INCLUDE_DIR NAMES sodium.h)
+            find_library(LIBSODIUM_LIBRARY NAMES sodium libsodium)
+            if(LIBSODIUM_INCLUDE_DIR AND LIBSODIUM_LIBRARY)
+                add_library(libsodium::libsodium UNKNOWN IMPORTED)
+                set_target_properties(libsodium::libsodium PROPERTIES
+                    IMPORTED_LOCATION "${LIBSODIUM_LIBRARY}"
+                    INTERFACE_INCLUDE_DIRECTORIES "${LIBSODIUM_INCLUDE_DIR}"
+                )
+            else()
+                message(FATAL_ERROR "libsodium is required to build ghostty-union-relay")
+            endif()
         endif()
     endif()
 endif()
 
+if(NOT TARGET ghostty-union-proto-core)
+    set(GHOSTTY_UNION_PROTO_BUILD_VT OFF)
+    set(GHOSTTY_UNION_PROTO_BUILD_TESTS OFF)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../libs/proto"
+                     "${CMAKE_CURRENT_BINARY_DIR}/proto-core-build")
+endif()
+
+if(NOT TARGET ghostty-union-net-ws)
+    set(GHOSTTY_UNION_NET_WS_BUILD_TESTS OFF)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../libs/net-ws"
+                     "${CMAKE_CURRENT_BINARY_DIR}/net-ws-build")
+endif()
+
 add_library(ghostty-union-relay-lib STATIC
     src/relay_log.cpp
-    src/ws_sha1.cpp
     src/ws_handshake.cpp
     src/ws_frame.cpp
     src/relay_server.cpp
@@ -58,7 +70,10 @@ set_target_properties(ghostty-union-relay-lib PROPERTIES AUTOMOC OFF)
 target_include_directories(ghostty-union-relay-lib PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
-target_link_libraries(ghostty-union-relay-lib PUBLIC "${GU_RELAY_SODIUM_TARGET}")
+target_link_libraries(ghostty-union-relay-lib PUBLIC
+    ghostty-union-proto-core
+    ghostty-union-net-ws
+)
 target_compile_options(ghostty-union-relay-lib PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(ghostty-union-relay src/main.cpp)

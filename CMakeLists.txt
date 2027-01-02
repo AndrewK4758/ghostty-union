@@ -356,19 +356,22 @@ endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionPackaging.cmake")
 
-if(GHOSTTY_UNION_PACKAGED)
-    set(_gu_relay_default "OFF")
-else()
+set(_gu_relay_default "OFF")
+if(NOT GHOSTTY_UNION_PACKAGED)
     set(_gu_relay_default "AUTO")
 endif()
 set(GHOSTTY_UNION_BUILD_RELAY "${_gu_relay_default}" CACHE STRING
     "Build standalone blind WebSocket relay on UNIX (AUTO, ON, OFF)")
 set_property(CACHE GHOSTTY_UNION_BUILD_RELAY PROPERTY STRINGS AUTO ON OFF)
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionProto.cmake")
+
 if(UNIX AND NOT GHOSTTY_UNION_BUILD_RELAY STREQUAL "OFF")
     find_package(PkgConfig QUIET)
     set(_gu_have_sodium FALSE)
-    if(PkgConfig_FOUND)
+    if(TARGET ghostty-union-proto-core)
+        set(_gu_have_sodium TRUE)
+    elseif(PkgConfig_FOUND)
         pkg_check_modules(_GU_SODIUM QUIET libsodium)
         if(_GU_SODIUM_FOUND)
             set(_gu_have_sodium TRUE)
@@ -398,6 +401,5 @@ if(UNIX AND NOT GHOSTTY_UNION_BUILD_RELAY STREQUAL "OFF")
     endif()
 endif()
 
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionProto.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionDaemon.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionHandoff.cmake")

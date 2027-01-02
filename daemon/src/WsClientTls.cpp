@@ -1,18 +1,12 @@
 #include "WsClientCodec.h"
 
-#include <cerrno>
-#include <limits>
-#include <mutex>
-
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
+#include "ghostty_union_net_ws/NativeSocket.h"
+
 #ifndef _WIN32
 #include <arpa/inet.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #else
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -29,79 +23,15 @@ bool isIpLiteral(const std::string &host) noexcept {
            ::inet_pton(AF_INET6, host.c_str(), &v6) == 1;
 }
 
-#ifdef _WIN32
-void ensureWinsockInitialized() {
-    static std::once_flag flag;
-    std::call_once(flag, []() {
-        WSADATA wsa{};
-        (void)::WSAStartup(MAKEWORD(2, 2), &wsa);
-    });
-}
-#endif
-
 } // namespace
 
 void closePlatformSocket(int sock) noexcept {
     if (sock < 0) return;
-#ifndef _WIN32
-    ::close(sock);
-#else
-    ::closesocket(static_cast<SOCKET>(sock));
-#endif
+    net_ws::closeNativeSocket(static_cast<net_ws::NativeSocketHandle>(sock));
 }
 
 int dialNonBlockingTcp(const std::string &host, uint16_t port, bool &out_connected_now) {
-    out_connected_now = false;
-#ifdef _WIN32
-    ensureWinsockInitialized();
-#endif
-    struct addrinfo hints {};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    struct addrinfo *res = nullptr;
-    const std::string port_s = std::to_string(port);
-    if (::getaddrinfo(host.c_str(), port_s.c_str(), &hints, &res) != 0 || !res) return -1;
-
-    int sock = -1;
-    for (struct addrinfo *it = res; it != nullptr; it = it->ai_next) {
-#ifdef _WIN32
-        const SOCKET raw = ::socket(it->ai_family, it->ai_socktype, it->ai_protocol);
-        if (raw == INVALID_SOCKET) continue;
-        if (raw > static_cast<SOCKET>(std::numeric_limits<int>::max())) {
-            ::closesocket(raw);
-            continue;
-        }
-        u_long nb = 1;
-        if (::ioctlsocket(raw, FIONBIO, &nb) != 0) {
-            ::closesocket(raw);
-            continue;
-        }
-        sock = static_cast<int>(raw);
-        const int crc = ::connect(raw, it->ai_addr, static_cast<int>(it->ai_addrlen));
-        if (crc == 0) { out_connected_now = true; break; }
-        const int werr = ::WSAGetLastError();
-        if (werr == WSAEWOULDBLOCK || werr == WSAEINPROGRESS) break;
-        ::closesocket(raw);
-        sock = -1;
-#else
-        sock = static_cast<int>(::socket(it->ai_family, it->ai_socktype, it->ai_protocol));
-        if (sock < 0) continue;
-        ::fcntl(sock, F_SETFD, FD_CLOEXEC);
-#if defined(SO_NOSIGPIPE)
-        int one = 1;
-        (void)::setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-#endif
-        const int flags = ::fcntl(sock, F_GETFL, 0);
-        if (flags >= 0) ::fcntl(sock, F_SETFL, flags | O_NONBLOCK);
-        const int crc = ::connect(sock, it->ai_addr, it->ai_addrlen);
-        if (crc == 0) { out_connected_now = true; break; }
-        if (errno == EINPROGRESS) break;
-        closePlatformSocket(sock);
-        sock = -1;
-#endif
-    }
-    ::freeaddrinfo(res);
-    return sock;
+    return net_ws::dialNonBlockingTcp(host, port, out_connected_now);
 }
 
 bool initVerifiedTlsSocket(int fd,

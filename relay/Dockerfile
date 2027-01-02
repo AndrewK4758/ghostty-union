@@ -9,6 +9,8 @@ RUN apk add --no-cache \
     pkgconf
 
 WORKDIR /src
+COPY libs/proto/ /src/libs/proto/
+COPY libs/net-ws/ /src/libs/net-ws/
 COPY relay/ /src/relay/
 
 RUN cmake -S /src/relay -B /build -G Ninja \

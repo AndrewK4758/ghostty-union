@@ -4,42 +4,12 @@
 
 namespace ghostty_union::proto {
 
-namespace {
-
-Result<void> writeUuid(ByteWriter &w, std::string_view uuid) {
-    if (!isCanonicalUuid(uuid)) {
-        return Result<void>(ErrorCode::InvalidArgument, "invalid canonical UUID");
-    }
-    return w.writeString16(uuid, kUuidCanonicalLength);
-}
-
-Result<std::string> readUuid(ByteReader &r) {
-    auto s = r.readString16(kUuidCanonicalLength);
-    if (!s) return s.error();
-    if (!isCanonicalUuid(s.value())) {
-        return Result<std::string>(ErrorCode::MalformedFrame,
-                                   "invalid canonical UUID");
-    }
-    return s;
-}
-
-Result<bool> readBoolByte(ByteReader &r) {
-    auto v = r.readU8();
-    if (!v) return v.error();
-    if (v.value() > 1) {
-        return Result<bool>(ErrorCode::MalformedFrame, "invalid boolean byte");
-    }
-    return v.value() == 1;
-}
-
-} // namespace
-
 Result<std::vector<uint8_t>> encodeLocalPayload(const FrameVariant &frame,
                                                 FrameType &out_type) {
     ByteWriter w;
     if (const auto *f = std::get_if<LocalSpawnPaneFrame>(&frame)) {
         out_type = FrameType::LocalSpawnPane;
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         if (auto r = w.writeString16(f->program, kMaxPathBytes); !r) return r.error();
         if (f->argv.size() > kMaxArgvCount || f->env.size() > kMaxEnvCount) {
             return Result<std::vector<uint8_t>>(ErrorCode::FrameTooLarge,
@@ -62,7 +32,7 @@ Result<std::vector<uint8_t>> encodeLocalPayload(const FrameVariant &frame,
     }
     if (const auto *f = std::get_if<LocalPaneMetaFrame>(&frame)) {
         out_type = FrameType::LocalPaneMeta;
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         if (auto r = w.writeString16(f->foreground_cwd, kMaxPathBytes); !r) {
             return r.error();
         }
@@ -107,12 +77,12 @@ Result<std::vector<uint8_t>> encodeLocalPayload(const FrameVariant &frame,
     }
     if (const auto *f = std::get_if<LocalDetachPaneFrame>(&frame)) {
         out_type = FrameType::LocalDetachPane;
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         return w.take();
     }
     if (const auto *f = std::get_if<LocalTerminatePaneFrame>(&frame)) {
         out_type = FrameType::LocalTerminatePane;
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         w.writeI32BE(f->signal);
         return w.take();
     }
@@ -138,7 +108,7 @@ Result<std::vector<uint8_t>> encodeLocalPayload(const FrameVariant &frame,
             total_panes += tab.pane_ids.size();
             w.writeU16BE(static_cast<uint16_t>(tab.pane_ids.size()));
             for (const auto &pid : tab.pane_ids) {
-                if (auto r = writeUuid(w, pid); !r) return r.error();
+                if (auto r = w.writeUuid(pid); !r) return r.error();
             }
         }
         return w.take();
@@ -153,7 +123,7 @@ Result<FrameVariant> decodeLocalPayload(FrameType type,
     switch (type) {
         case FrameType::LocalSpawnPane: {
             LocalSpawnPaneFrame f;
-            auto id = readUuid(r); if (!id) return id.error();
+            auto id = r.readUuid(); if (!id) return id.error();
             auto prog = r.readString16(kMaxPathBytes); if (!prog) return prog.error();
             auto argc = r.readU16BE(); if (!argc) return argc.error();
             if (argc.value() > kMaxArgvCount) {
@@ -189,16 +159,16 @@ Result<FrameVariant> decodeLocalPayload(FrameType type,
         }
         case FrameType::LocalPaneMeta: {
             LocalPaneMetaFrame f;
-            auto id = readUuid(r); if (!id) return id.error();
+            auto id = r.readUuid(); if (!id) return id.error();
             auto cwd = r.readString16(kMaxPathBytes); if (!cwd) return cwd.error();
-            auto echo_off = readBoolByte(r); if (!echo_off) return echo_off.error();
+            auto echo_off = r.readBoolByte(); if (!echo_off) return echo_off.error();
             auto ps_u8 = r.readU8(); if (!ps_u8) return ps_u8.error();
             if (ps_u8.value() > static_cast<uint8_t>(PromptState::WaitingForInput)) {
                 return Result<FrameVariant>(ErrorCode::MalformedFrame,
                                             "invalid prompt_state");
             }
             auto code = r.readI32BE(); if (!code) return code.error();
-            auto exited = readBoolByte(r); if (!exited) return exited.error();
+            auto exited = r.readBoolByte(); if (!exited) return exited.error();
             auto fg_proc = r.readUtf8String16(kMaxForegroundProcessBytes);
             if (!fg_proc) return fg_proc.error();
             if (auto eof = r.expectEof(); !eof) return eof.error();
@@ -215,9 +185,9 @@ Result<FrameVariant> decodeLocalPayload(FrameType type,
             LocalConfigUpdateFrame f;
             auto url = r.readString16(kMaxRelayUrlBytes); if (!url) return url.error();
             auto mins = r.readU32BE(); if (!mins) return mins.error();
-            auto enabled = readBoolByte(r); if (!enabled) return enabled.error();
+            auto enabled = r.readBoolByte(); if (!enabled) return enabled.error();
             if (r.remaining() > 0) {
-                auto allow_pm = readBoolByte(r); if (!allow_pm) return allow_pm.error();
+                auto allow_pm = r.readBoolByte(); if (!allow_pm) return allow_pm.error();
                 auto direct = r.readString16(kMaxDirectEndpointBytes);
                 if (!direct) return direct.error();
                 f.allow_remote_pane_manage = allow_pm.value();
@@ -254,12 +224,12 @@ Result<FrameVariant> decodeLocalPayload(FrameType type,
             return FrameVariant{std::move(f)};
         }
         case FrameType::LocalDetachPane: {
-            auto id = readUuid(r); if (!id) return id.error();
+            auto id = r.readUuid(); if (!id) return id.error();
             if (auto eof = r.expectEof(); !eof) return eof.error();
             return FrameVariant{LocalDetachPaneFrame{std::move(id.value())}};
         }
         case FrameType::LocalTerminatePane: {
-            auto id = readUuid(r); if (!id) return id.error();
+            auto id = r.readUuid(); if (!id) return id.error();
             auto sig = r.readI32BE(); if (!sig) return sig.error();
             if (auto eof = r.expectEof(); !eof) return eof.error();
             return FrameVariant{LocalTerminatePaneFrame{std::move(id.value()),
@@ -291,7 +261,7 @@ Result<FrameVariant> decodeLocalPayload(FrameType type,
                 entry.tab_index = tidx.value();
                 entry.pane_ids.reserve(pcount.value());
                 for (uint16_t j = 0; j < pcount.value(); ++j) {
-                    auto pid = readUuid(r); if (!pid) return pid.error();
+                    auto pid = r.readUuid(); if (!pid) return pid.error();
                     entry.pane_ids.push_back(std::move(pid.value()));
                 }
                 f.tabs.push_back(std::move(entry));

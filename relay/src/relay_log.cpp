@@ -3,16 +3,14 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <sodium.h>
+
+#include "ghostty_union_proto/ByteBuffer.h"
+#include "ghostty_union_proto/CryptoUtil.h"
 
 namespace ghostty_union::relay {
 
 bool isLowerHex(std::string_view sv, size_t expected_len) noexcept {
-    if (sv.size() != expected_len) return false;
-    for (unsigned char c : sv) {
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-    }
-    return true;
+    return proto::isLowerHex(sv, expected_len);
 }
 
 int64_t monotonicNowMs() noexcept {
@@ -21,10 +19,7 @@ int64_t monotonicNowMs() noexcept {
 }
 
 void wipeString(std::string& s) noexcept {
-    if (!s.empty()) {
-        sodium_memzero(s.data(), s.size());
-        s.clear();
-    }
+    proto::secureWipeString(s);
 }
 
 namespace {
