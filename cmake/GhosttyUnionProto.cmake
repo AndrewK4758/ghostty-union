@@ -1,3 +1,5 @@
+include("${CMAKE_CURRENT_LIST_DIR}/GhosttyUnionFindDeps.cmake")
+
 set(GHOSTTY_UNION_BUILD_PROTO "AUTO" CACHE STRING
     "Build pure C++20 protocol library (AUTO|ON|OFF; AUTO skips when packaged or deps absent)")
 set_property(CACHE GHOSTTY_UNION_BUILD_PROTO PROPERTY STRINGS AUTO ON OFF)
@@ -12,15 +14,8 @@ elseif(GHOSTTY_UNION_BUILD_PROTO STREQUAL "AUTO")
         message(STATUS "Ghostty Union: GHOSTTY_UNION_BUILD_PROTO=AUTO skipped under GHOSTTY_UNION_PACKAGED=ON")
     else()
         find_package(ZLIB QUIET)
-        find_package(PkgConfig QUIET)
-        if(PkgConfig_FOUND)
-            pkg_check_modules(_GU_PROTO_SODIUM QUIET libsodium)
-        endif()
-        find_path(_GU_PROTO_SODIUM_INC NAMES sodium.h
-            PATHS "$ENV{LIBSODIUM_PREFIX}/include" /usr/include /usr/local/include /opt/homebrew/include)
-        find_library(_GU_PROTO_SODIUM_LIB NAMES sodium libsodium
-            PATHS "$ENV{LIBSODIUM_PREFIX}/lib" /usr/lib /usr/local/lib /opt/homebrew/lib)
-        if(ZLIB_FOUND AND (_GU_PROTO_SODIUM_FOUND OR (_GU_PROTO_SODIUM_INC AND _GU_PROTO_SODIUM_LIB)))
+        ghostty_union_probe_libsodium(_gu_proto_have_sodium)
+        if(ZLIB_FOUND AND _gu_proto_have_sodium)
             add_subdirectory(libs/proto)
             add_subdirectory(libs/net-ws)
             add_subdirectory(libs/platform-fs)
