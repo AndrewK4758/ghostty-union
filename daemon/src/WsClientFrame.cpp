@@ -108,12 +108,14 @@ WsClientFrameDecoder::Decoded WsClientFrameDecoder::drainNext() {
         if (len == 126) {
             if (avail < 4) return {StepKind::NeedMoreData, 0, {}};
             len = (static_cast<uint64_t>(p[2]) << 8) | p[3];
+            if (len < 126u) return {StepKind::ProtocolError, kWsCloseProtocolError, {}};
             hdr_len = 4;
         } else if (len == 127) {
             if (avail < 10) return {StepKind::NeedMoreData, 0, {}};
             if ((p[2] & 0x80u) != 0) return {StepKind::ProtocolError, kWsCloseProtocolError, {}};
             len = 0;
             for (int i = 0; i < 8; ++i) len = (len << 8) | p[2 + i];
+            if (len < 65536u) return {StepKind::ProtocolError, kWsCloseProtocolError, {}};
             hdr_len = 10;
         }
 

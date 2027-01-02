@@ -95,6 +95,27 @@ sealed interface RemoteWireFrame {
         val rows: Int,
         val splitVertical: Boolean
     ) : RemoteWireFrame
+
+    enum class PaneNotificationKind(val wireValue: Int) {
+        COMMAND_FINISHED(0),
+        NEEDS_ATTENTION(1),
+        TERMINAL_NOTIFICATION(2);
+
+        companion object {
+            fun fromWire(value: Int): PaneNotificationKind? =
+                entries.firstOrNull { it.wireValue == value }
+        }
+    }
+
+    data class PaneNotification(
+        val paneId: String,
+        val kind: PaneNotificationKind,
+        val hasExitCode: Boolean,
+        val exitCode: Int,
+        val title: String,
+        val body: String,
+        val eventId: Long
+    ) : RemoteWireFrame
 }
 
 object WireFrameCodec {
@@ -123,12 +144,16 @@ object WireFrameCodec {
     const val TYPE_ERROR = 0x0E
     const val TYPE_ROTATE_PREPARE = 0x0F
     const val TYPE_PANE_MANAGE = 0x10
+    const val TYPE_PANE_NOTIFICATION = 0x11
+
+    const val MAX_NOTIFICATION_TITLE_BYTES = 128
+    const val MAX_NOTIFICATION_BODY_BYTES = 256
 
     const val PANE_MANAGE_OP_CREATE_TAB = 0
     const val PANE_MANAGE_OP_SPLIT_PANE = 1
     const val PANE_MANAGE_OP_CLOSE_EXITED = 2
 
-    fun isRemoteWireFrameType(rawType: Int): Boolean = rawType in 0x01..0x10
+    fun isRemoteWireFrameType(rawType: Int): Boolean = rawType in 0x01..0x11
 
     fun encodeWorkspaceState(panes: List<PaneSummary>): Result<ByteArray> =
         WireUtf8.encodeWorkspaceStateFrame(panes)
@@ -193,6 +218,29 @@ object WireFrameCodec {
                 writeU16(body, frame.rows)
                 body.write(if (frame.splitVertical) 1 else 0)
                 TYPE_PANE_MANAGE
+            }
+            is RemoteWireFrame.PaneNotification -> {
+                if (!WireUtf8.isCanonicalUuid(frame.paneId)) {
+                    return Result.failure(IllegalArgumentException("invalid canonical paneId"))
+                }
+                val titleBytes = frame.title.toByteArray(Charsets.UTF_8)
+                val bodyBytes = frame.body.toByteArray(Charsets.UTF_8)
+                if (titleBytes.size > MAX_NOTIFICATION_TITLE_BYTES ||
+                    bodyBytes.size > MAX_NOTIFICATION_BODY_BYTES ||
+                    hasAsciiControlChar(frame.title) || hasAsciiControlChar(frame.body)
+                ) {
+                    return Result.failure(IllegalArgumentException("invalid pane notification text"))
+                }
+                writeString16(body, frame.paneId)
+                body.write(frame.kind.wireValue)
+                body.write(if (frame.hasExitCode) 1 else 0)
+                writeU32(body, frame.exitCode)
+                writeU16(body, titleBytes.size)
+                body.write(titleBytes)
+                writeU16(body, bodyBytes.size)
+                body.write(bodyBytes)
+                writeU64(body, frame.eventId)
+                TYPE_PANE_NOTIFICATION
             }
             else -> return Result.failure(IllegalArgumentException("unsupported outbound frame"))
         }
@@ -315,6 +363,34 @@ object WireFrameCodec {
                     }
                     RemoteWireFrame.PaneManage(op, target, cols, rows, splitRaw == 1)
                 }
+                TYPE_PANE_NOTIFICATION -> {
+                    val paneId = readString16(bb)
+                    if (!WireUtf8.isCanonicalUuid(paneId)) {
+                        return Result.failure(IllegalArgumentException("invalid canonical paneId"))
+                    }
+                    val kind = RemoteWireFrame.PaneNotificationKind.fromWire(bb.get().toInt() and 0xFF)
+                        ?: return Result.failure(IllegalArgumentException("invalid pane notification kind"))
+                    val hasExitRaw = bb.get().toInt() and 0xFF
+                    if (hasExitRaw > 1) {
+                        return Result.failure(IllegalArgumentException("invalid boolean byte"))
+                    }
+                    val exitCode = bb.int
+                    val title = readString16StrictUtf8(bb, MAX_NOTIFICATION_TITLE_BYTES)
+                    val textBody = readString16StrictUtf8(bb, MAX_NOTIFICATION_BODY_BYTES)
+                    if (hasAsciiControlChar(title) || hasAsciiControlChar(textBody)) {
+                        return Result.failure(IllegalArgumentException("control char in notification text"))
+                    }
+                    val eventId = bb.long
+                    RemoteWireFrame.PaneNotification(
+                        paneId = paneId,
+                        kind = kind,
+                        hasExitCode = hasExitRaw == 1,
+                        exitCode = exitCode,
+                        title = title,
+                        body = textBody,
+                        eventId = eventId
+                    )
+                }
                 else -> return Result.failure(IllegalArgumentException("unexpected inbound frame $rawType"))
             }
             if (bb.remaining() != 0) {
@@ -358,6 +434,21 @@ object WireFrameCodec {
     }
 
     private fun readU16(bb: ByteBuffer): Int = bb.short.toInt() and 0xFFFF
+
+    private fun hasAsciiControlChar(s: String): Boolean =
+        s.any { it.code < 0x20 || it.code == 0x7F }
+
+    private fun readString16StrictUtf8(bb: ByteBuffer, maxBytes: Int): String {
+        val len = readU16(bb)
+        if (len > maxBytes || bb.remaining() < len) {
+            throw IllegalArgumentException("string exceeds limit or truncated")
+        }
+        val tmp = ByteArray(len).also { bb.get(it) }
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        return decoder.decode(ByteBuffer.wrap(tmp)).toString()
+    }
 
     private fun readString16(bb: ByteBuffer): String {
         val len = readU16(bb)

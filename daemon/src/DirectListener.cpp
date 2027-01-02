@@ -473,7 +473,8 @@ void DirectListener::handleOuterMessage(PeerConn &peer,
         return;
     }
     // Strictly reject Noise_XX pairing frames on the direct TCP port.
-    if (outer[0] == static_cast<uint8_t>(proto::OuterMessageType::NoiseXX)) {
+    const uint8_t outer_tag = outer[0];
+    if (outer_tag == static_cast<uint8_t>(proto::OuterMessageType::NoiseXX)) {
         if (logger_) logger_->emitAuthRejected("direct_noise_xx_rejected");
         alive = false;
         return;
@@ -512,7 +513,8 @@ void DirectListener::handleOuterMessage(PeerConn &peer,
     if (hr.value().inner_frame_bytes.has_value()) {
         if (promoted_to_auth) {
             peer.deferred_inner = *hr.value().inner_frame_bytes;
-        } else if (peer.authenticated) {
+        } else if (peer.authenticated &&
+                   outer_tag == static_cast<uint8_t>(proto::OuterMessageType::NoiseTransport)) {
             dispatchDecryptedInner(peer, *hr.value().inner_frame_bytes);
         }
     }

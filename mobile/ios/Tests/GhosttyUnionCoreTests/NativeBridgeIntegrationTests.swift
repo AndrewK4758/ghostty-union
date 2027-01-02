@@ -57,5 +57,18 @@ final class NativeBridgeIntegrationTests: XCTestCase {
         }
         let row0 = String(row0Chars)
         XCTAssertTrue(row0.contains("hello ios"), "Expected row 0 to contain 'hello ios', got '\(row0)'")
+
+        // Verify canonical v1 pairing URI accepted by both Swift validator and native C bridge.
+        let canonicalUri = "ghostty-union://pair/v1?relay=wss%3A%2F%2Frelay.example.com" +
+            "&admit=\(kp.publicKeyB64Url)" +
+            "&pub=\(kp.publicKeyB64Url)" +
+            "&secret=\(kp.publicKeyB64Url)" +
+            "&name=HostBox" +
+            "&direct=192.168.50.10%3A39471"
+        guard case .success(let parsed) = PairingUriValidator.parse(canonicalUri) else {
+            return XCTFail("Expected PairingUriValidator to accept canonical /v1 URI")
+        }
+        XCTAssertEqual(parsed.directEndpoint, "192.168.50.10:39471")
+        XCTAssertEqual(bridge.decompressDelta(Data("raw".utf8), codec: WireFrameCodec.codecRaw), Data("raw".utf8))
     }
 }

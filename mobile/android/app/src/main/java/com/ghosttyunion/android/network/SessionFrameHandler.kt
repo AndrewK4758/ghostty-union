@@ -98,6 +98,7 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
             is RemoteWireFrame.LeaseState -> handleLeaseState(slot, frame)
             is RemoteWireFrame.Error -> handleWireError(slot, frame)
             is RemoteWireFrame.RotatePrepare -> handleRotatePrepare(slot, frame)
+            is RemoteWireFrame.PaneNotification -> sm.callbacks.onPaneNotification(frame)
             else -> Unit
         }
     }

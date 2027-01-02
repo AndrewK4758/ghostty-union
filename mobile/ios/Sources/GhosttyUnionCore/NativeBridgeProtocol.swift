@@ -48,6 +48,7 @@ public struct DerivedRoomInfo: Equatable, Sendable {
 public protocol GhosttyUnionNativeBridge: AnyObject {
     func generateKeypair() -> (privateKeyB64Url: String, publicKeyB64Url: String)?
     func deriveRoom(roomSecretB64Url: String, epoch: UInt64) -> DerivedRoomInfo?
+    func decompressDelta(_ payload: Data, codec: UInt8) -> Data?
     func createNoiseSession(clientPrivateKeyB64Url: String, expectedHostPubB64Url: String) -> NoiseBridgeSession?
     func createTerminal(cols: UInt16, rows: UInt16) -> TerminalBridgeHandle?
 }
@@ -110,6 +111,22 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
         return DerivedRoomInfo(epoch: room.epoch, roomId: String(cString: idPtr), roomToken: String(cString: tokPtr))
     }
 
+    public func decompressDelta(_ payload: Data, codec: UInt8) -> Data? {
+        if codec == WireFrameCodec.codecRaw { return payload }
+        guard codec == WireFrameCodec.codecZlib else { return nil }
+        var out = GuIosBytes()
+        var err = GuIosString()
+        defer {
+            gu_ios_free_bytes(&out)
+            gu_ios_free_string(&err)
+        }
+        let ok = payload.withUnsafeBytes { raw in
+            gu_ios_decompress_delta(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, codec, &out, &err)
+        }
+        guard ok, let p = out.data else { return nil }
+        return Data(bytes: p, count: out.len)
+    }
+
     public func createNoiseSession(clientPrivateKeyB64Url: String, expectedHostPubB64Url: String) -> NoiseBridgeSession? {
         var err = GuIosString()
         defer { gu_ios_free_string(&err) }
@@ -125,11 +142,20 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
     }
 
     private final class CNoiseSession: NoiseBridgeSession {
+        private let lock = NSLock()
         private var handle: OpaquePointer?
         init(handle: OpaquePointer) { self.handle = handle }
-        deinit { if let h = handle { gu_ios_noise_destroy(h) } }
+        deinit {
+            lock.lock()
+            let h = handle
+            handle = nil
+            lock.unlock()
+            if let h { gu_ios_noise_destroy(h) }
+        }
 
         func startXX() -> Data? {
+            lock.lock()
+            defer { lock.unlock() }
             guard let h = handle else { return nil }
             var out = GuIosBytes()
             var err = GuIosString()
@@ -139,6 +165,8 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
         }
 
         func startIK() -> Data? {
+            lock.lock()
+            defer { lock.unlock() }
             guard let h = handle else { return nil }
             var out = GuIosBytes()
             var err = GuIosString()
@@ -148,6 +176,8 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
         }
 
         func handleOuter(_ outer: Data) -> HandshakeStepOutput? {
+            lock.lock()
+            defer { lock.unlock() }
             guard let h = handle else { return nil }
             var step = GuIosHandshakeStep()
             var err = GuIosString()
@@ -168,6 +198,8 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
         }
 
         func encryptInner(_ inner: Data) -> Data? {
+            lock.lock()
+            defer { lock.unlock() }
             guard let h = handle else { return nil }
             var out = GuIosBytes()
             var err = GuIosString()
@@ -180,17 +212,28 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
         }
 
         var hasActiveTransport: Bool {
+            lock.lock()
+            defer { lock.unlock() }
             guard let h = handle else { return false }
             return gu_ios_noise_has_transport(h)
         }
     }
 
     private final class CTerminalHandle: TerminalBridgeHandle {
+        private let lock = NSLock()
         private var handle: OpaquePointer?
         init(handle: OpaquePointer) { self.handle = handle }
-        deinit { if let h = handle { gu_ios_term_destroy(h) } }
+        deinit {
+            lock.lock()
+            let h = handle
+            handle = nil
+            lock.unlock()
+            if let h { gu_ios_term_destroy(h) }
+        }
 
         func feedVt(_ bytes: Data) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
             guard let h = handle else { return false }
             var err = GuIosString()
             defer { gu_ios_free_string(&err) }
@@ -200,6 +243,8 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
         }
 
         func resize(cols: UInt16, rows: UInt16) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
             guard let h = handle else { return false }
             var err = GuIosString()
             defer { gu_ios_free_string(&err) }
@@ -207,6 +252,8 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
         }
 
         func scrollDelta(_ lines: Int32) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
             guard let h = handle else { return false }
             var err = GuIosString()
             defer { gu_ios_free_string(&err) }
@@ -214,6 +261,8 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
         }
 
         func scrollToBottom() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
             guard let h = handle else { return false }
             var err = GuIosString()
             defer { gu_ios_free_string(&err) }
@@ -221,6 +270,8 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
         }
 
         func encodePaste(_ text: String, allowUnsafe: Bool) -> Data? {
+            lock.lock()
+            defer { lock.unlock() }
             guard let h = handle else { return nil }
             var out = GuIosBytes()
             var err = GuIosString()
@@ -230,6 +281,8 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
         }
 
         func currentRenderFrame() -> RenderFrame {
+            lock.lock()
+            defer { lock.unlock() }
             guard let h = handle else { return .empty }
             var out = GuIosBytes()
             var err = GuIosString()
