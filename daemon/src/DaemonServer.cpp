@@ -1,5 +1,6 @@
 #include "ghostty_union_daemon/DaemonServer.h"
 
+#include <ctime>
 #include <unordered_map>
 #include <vector>
 
@@ -49,6 +50,7 @@ proto::Result<void> DaemonServer::start() {
     rcfg.idle_timeout_minutes = opts_.idle_timeout_minutes;
     rcfg.allow_loopback_ws = opts_.allow_loopback_ws;
     allow_remote_pane_manage_ = opts_.allow_remote_pane_manage;
+    allow_remote_file_open_ = opts_.allow_remote_file_open;
 
     relay_ = std::make_unique<RelayBridge>(std::move(rcfg), &logger_,
                                            opts_.ws_factory, opts_.clock_fn,
@@ -62,6 +64,9 @@ proto::Result<void> DaemonServer::start() {
     });
     relay_->setHandoffStoppedCallback([this](std::string_view dev_id) {
         if (!dev_id.empty() && direct_ && direct_->hasConnectedDevice(dev_id)) return;
+        if (!dev_id.empty()) {
+            file_transfers_.clearDevice(dev_id);
+        }
         for (const auto &u : sessions_.releaseMobileLeases(dev_id)) {
             broadcastFrameToPeers(u);
         }
@@ -91,6 +96,7 @@ proto::Result<void> DaemonServer::start() {
         if (relay_ && relay_->isHandoffActive() && relay_->hasReadyDevice(device_id)) {
             return;
         }
+        file_transfers_.clearDevice(device_id);
         for (const auto &u : sessions_.releaseMobileLeases(device_id)) {
             broadcastFrameToPeers(u);
         }
@@ -319,6 +325,7 @@ void DaemonServer::handleLocalFrame(uint64_t client_id, const proto::FrameVarian
     }
     if (const auto *cfg = std::get_if<proto::LocalConfigUpdateFrame>(&frame)) {
         allow_remote_pane_manage_ = cfg->allow_remote_pane_manage;
+        allow_remote_file_open_ = cfg->allow_remote_file_open;
         if (direct_ && cfg->direct_listen != direct_listen_addr_) {
             if (cfg->direct_listen.empty()) {
                 direct_->stop();
@@ -354,6 +361,49 @@ void DaemonServer::handleLocalFrame(uint64_t client_id, const proto::FrameVarian
         ipc_.sendFrame(client_id, proto::PongFrame{ping->nonce});
         return;
     }
+    if (const auto *sf = std::get_if<proto::LocalSendFileFrame>(&frame)) {
+        std::string target_dev = sf->target_device_id;
+        if (!target_dev.empty()) {
+            const bool on_direct = direct_ && direct_->hasConnectedDevice(target_dev);
+            const bool on_relay = relay_ && relay_->hasReadyDevice(target_dev);
+            if (!on_direct && !on_relay) {
+                ipc_.sendFrame(client_id, proto::ErrorFrame{
+                    proto::ErrorCode::InvalidState, "target_device_not_connected"});
+                return;
+            }
+        } else {
+            if (direct_) {
+                const auto devs = direct_->connectedDeviceIds();
+                if (!devs.empty()) target_dev = devs.front();
+            }
+            if (target_dev.empty() && relay_) {
+                const auto devs = relay_->connectedDeviceIds();
+                if (!devs.empty()) target_dev = devs.front();
+            }
+            if (target_dev.empty()) {
+                ipc_.sendFrame(client_id, proto::ErrorFrame{
+                    proto::ErrorCode::InvalidState, "no_mobile_device_connected"});
+                return;
+            }
+        }
+        auto offer = file_transfers_.startTransfer(target_dev, 0, sf->path, "", nowUtcSeconds());
+        if (!offer) {
+            ipc_.sendFrame(client_id, proto::ErrorFrame{offer.code(), offer.error().message});
+            return;
+        }
+        if (!sendFrameToRemoteDevice(target_dev, offer.value())) {
+            file_transfers_.cancelTransfer(offer.value().transfer_id);
+            ipc_.sendFrame(client_id, proto::ErrorFrame{
+                proto::ErrorCode::InvalidState, "failed_to_send_file_offer"});
+            return;
+        }
+        ipc_.sendFrame(client_id, proto::LocalSendFileFrame{offer.value().filename, target_dev});
+        return;
+    }
+}
+
+int64_t DaemonServer::nowUtcSeconds() const noexcept {
+    return opts_.clock_fn ? opts_.clock_fn() : static_cast<int64_t>(std::time(nullptr));
 }
 
 void DaemonServer::handleRemoteFrame(const std::string &device_id,
@@ -435,6 +485,42 @@ void DaemonServer::handleRemoteFrame(const std::string &device_id,
         (void)sendFrameToRemoteDevice(
             device_id, proto::ErrorFrame{proto::ErrorCode::InvalidArgument,
                                          "invalid_pane_manage_op"});
+        return;
+    }
+    if (const auto *req = std::get_if<proto::FileOpenRequestFrame>(&frame)) {
+        if (!allow_remote_file_open_) {
+            (void)sendFrameToRemoteDevice(
+                device_id, proto::ErrorFrame{proto::ErrorCode::AuthRejected,
+                                             "remote_file_open_disabled"});
+            return;
+        }
+        std::string pane_cwd;
+        if (!req->pane_id.empty()) {
+            auto *pane = sessions_.findPane(req->pane_id);
+            if (!pane || !sessions_.isPaneRemoteVisible(req->pane_id)) {
+                (void)sendFrameToRemoteDevice(
+                    device_id, proto::ErrorFrame{proto::ErrorCode::InvalidArgument,
+                                                 "pane_not_in_handoff_scope"});
+                return;
+            }
+            pane_cwd = pane->buildSummary().cwd;
+        }
+        auto offer = file_transfers_.startTransfer(
+            device_id, req->request_id, req->path, pane_cwd, nowUtcSeconds());
+        if (!offer) {
+            (void)sendFrameToRemoteDevice(
+                device_id, proto::ErrorFrame{offer.code(), offer.error().message});
+            return;
+        }
+        if (!sendFrameToRemoteDevice(device_id, offer.value())) {
+            file_transfers_.cancelTransfer(offer.value().transfer_id);
+        }
+        return;
+    }
+    if (const auto *ack = std::get_if<proto::FileAckFrame>(&frame)) {
+        if (auto reply = file_transfers_.handleAck(device_id, *ack, nowUtcSeconds())) {
+            (void)sendFrameToRemoteDevice(device_id, *reply);
+        }
         return;
     }
     (void)sendFrameToRemoteDevice(
@@ -554,6 +640,7 @@ void DaemonServer::runOnce(int poll_timeout_ms) {
 #endif
     sessions_.flushAllPtyWrites();
     fanOutPtyOutputs();
+    file_transfers_.pruneExpired(nowUtcSeconds());
     if (direct_) direct_->tick();
     if (relay_) relay_->tick();
 }

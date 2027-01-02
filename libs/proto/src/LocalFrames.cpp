@@ -57,6 +57,7 @@ Result<std::vector<uint8_t>> encodeLocalPayload(const FrameVariant &frame,
         if (auto r = w.writeString16(f->direct_listen, kMaxDirectEndpointBytes); !r) {
             return r.error();
         }
+        w.writeU8(f->allow_remote_file_open ? 1 : 0);
         return w.take();
     }
     if (const auto *f = std::get_if<LocalPairControlFrame>(&frame)) {
@@ -110,6 +111,18 @@ Result<std::vector<uint8_t>> encodeLocalPayload(const FrameVariant &frame,
             for (const auto &pid : tab.pane_ids) {
                 if (auto r = w.writeUuid(pid); !r) return r.error();
             }
+        }
+        return w.take();
+    }
+    if (const auto *f = std::get_if<LocalSendFileFrame>(&frame)) {
+        out_type = FrameType::LocalSendFile;
+        if (f->path.empty() || hasAsciiControlChar(f->path)) {
+            return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
+                                                "invalid local send file path");
+        }
+        if (auto r = w.writeUtf8String16(f->path, kMaxPathBytes); !r) return r.error();
+        if (auto r = w.writeString16(f->target_device_id, kMaxDeviceIdBytes); !r) {
+            return r.error();
         }
         return w.take();
     }
@@ -192,9 +205,16 @@ Result<FrameVariant> decodeLocalPayload(FrameType type,
                 if (!direct) return direct.error();
                 f.allow_remote_pane_manage = allow_pm.value();
                 f.direct_listen = std::move(direct.value());
+                if (r.remaining() > 0) {
+                    auto allow_fo = r.readBoolByte(); if (!allow_fo) return allow_fo.error();
+                    f.allow_remote_file_open = allow_fo.value();
+                } else {
+                    f.allow_remote_file_open = false;
+                }
             } else {
                 f.allow_remote_pane_manage = true;
                 f.direct_listen.clear();
+                f.allow_remote_file_open = false;
             }
             if (auto eof = r.expectEof(); !eof) return eof.error();
             f.relay_url = std::move(url.value());
@@ -268,6 +288,19 @@ Result<FrameVariant> decodeLocalPayload(FrameType type,
             }
             if (auto eof = r.expectEof(); !eof) return eof.error();
             return FrameVariant{std::move(f)};
+        }
+        case FrameType::LocalSendFile: {
+            auto path = r.readUtf8String16(kMaxPathBytes); if (!path) return path.error();
+            if (path.value().empty() || hasAsciiControlChar(path.value())) {
+                return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                            "invalid local send file path");
+            }
+            auto dev = r.readString16(kMaxDeviceIdBytes); if (!dev) return dev.error();
+            if (auto eof = r.expectEof(); !eof) return eof.error();
+            return FrameVariant{LocalSendFileFrame{
+                std::move(path.value()),
+                std::move(dev.value()),
+            }};
         }
         default:
             return Result<FrameVariant>(ErrorCode::UnknownFrameType,

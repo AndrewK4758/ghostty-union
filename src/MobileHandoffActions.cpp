@@ -85,7 +85,8 @@ void MobileHandoffController::applyConfig(
                                       static_cast<uint32_t>(m_config->mobile.idleTimeoutMinutes),
                                       m_config->session.daemonEnabled,
                                       m_config->mobile.allowRemotePaneManage,
-                                      m_config->mobile.directListen);
+                                      m_config->mobile.directListen,
+                                      m_config->mobile.allowRemoteFileOpen);
     }
 #endif
 }
@@ -374,6 +375,34 @@ bool MobileHandoffController::setDaemonAutostart(bool enable, QString *detailOut
         *detailOut = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
     }
     Q_EMIT daemonAutostartChanged(enable);
+    return true;
+#endif
+}
+
+bool MobileHandoffController::sendFileToPhone(const QString &filePath,
+                                              const QString &targetDeviceId,
+                                              QString *errorOut) {
+#if !GHOSTTY_UNION_HAS_HANDOFF
+    (void)filePath;
+    (void)targetDeviceId;
+    if (errorOut) {
+        *errorOut = QStringLiteral("Mobile handoff is disabled in this packaged build.");
+    }
+    return false;
+#else
+    if (!m_ipc || !m_ipc->isConnected()) {
+        if (errorOut) *errorOut = QStringLiteral("Not connected to ghostty-uniond.");
+        return false;
+    }
+    const QString absPath = QFileInfo(filePath).absoluteFilePath();
+    if (absPath.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid file path.");
+        return false;
+    }
+    if (!m_ipc->sendFileToPhone(absPath, targetDeviceId)) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to send file request to daemon.");
+        return false;
+    }
     return true;
 #endif
 }

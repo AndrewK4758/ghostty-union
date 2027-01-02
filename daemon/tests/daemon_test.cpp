@@ -1,6 +1,7 @@
 #include "DaemonTestUtil.h"
 #include "DaemonRegressionsAutostartWake.h"
 #include "DaemonRegressionsDirect.h"
+#include "DaemonRegressionsFileTransfer.h"
 #include "DaemonRegressionsNet.h"
 #include "DaemonRegressionsNotify.h"
 #include "DaemonRegressionsResizeScope.h"
@@ -383,6 +384,7 @@ int main() {
     testRemotePaneManageGuardsAndHeadlessSpawn();
     testDaemonAutostartRenderersAndLifecycle();
     testSleepWakeReconnectAndMultiEpochJump();
+    testRemoteFileTransferPolicyAndManager();
     if (g_failures > 0) {
         std::cerr << "daemon_test: " << g_failures << " failure(s)\n";
         return 1;

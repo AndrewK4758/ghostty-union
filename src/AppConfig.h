@@ -143,6 +143,7 @@ struct MobileConfig {
     bool allowRemotePaneManage = true;
     QString directListen;
     QString directAdvertise;
+    bool allowRemoteFileOpen = false;
 };
 
 struct TelemetryConfig {

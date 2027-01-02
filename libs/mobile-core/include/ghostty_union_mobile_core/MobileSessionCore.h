@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "ghostty_union_mobile_core/FileTransferBridge.h"
 #include "ghostty_union_mobile_core/ProtoBridge.h"
 #include "ghostty_union_mobile_core/TerminalBridge.h"
 #include "ghostty_union_proto/Constants.h"
@@ -27,6 +28,10 @@ struct MobileSessionEvent {
         PingReceived,
         PongReceived,
         SnapshotFallbackRequested,
+        FileOfferReceived,
+        FileTransferProgress,
+        FileReceived,
+        FileTransferFailed,
     };
 
     Kind kind{Kind::PongReceived};
@@ -36,6 +41,11 @@ struct MobileSessionEvent {
     proto::RotatePrepareFrame rotate_prepare;
     proto::PaneNotificationFrame pane_notification;
     proto::ErrorFrame error_frame;
+    proto::FileOfferFrame file_offer;
+    CompletedRemoteFile completed_file;
+    std::string file_error_reason;
+    uint64_t file_received_bytes{0};
+    uint64_t file_total_bytes{0};
     uint64_t ping_pong_nonce{0};
     std::string pane_id;
     uint64_t seq{0};
@@ -100,6 +110,13 @@ public:
 
     proto::Result<std::vector<uint8_t>> sendPing(uint64_t nonce);
 
+    proto::Result<std::vector<uint8_t>> requestOpenFile(
+        std::string_view pane_id,
+        std::string_view path,
+        uint64_t *out_request_id = nullptr);
+
+    void resetFileTransfers() noexcept { file_receiver_.resetAll(); }
+
     proto::Result<void> resizeTerminal(uint16_t cols, uint16_t rows);
     proto::Result<void> scrollViewportDelta(int32_t delta_lines);
     proto::Result<void> scrollToBottom();
@@ -128,11 +145,13 @@ private:
 
     std::unique_ptr<MobileNoiseSession> noise_;
     MobileSnapshotAssembler snapshot_assembler_;
+    MobileFileReceiver file_receiver_;
     TerminalBridge terminal_;
     std::string client_instance_id_;
     std::string active_pane_id_;
     uint64_t last_seen_seq_{0};
     uint64_t next_input_seq_{1};
+    uint64_t next_file_request_id_{1};
 };
 
 } // namespace ghostty_union::mobile_core

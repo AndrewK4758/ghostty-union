@@ -14,15 +14,20 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTextStream>
+#include <QTimer>
 #include <cstdio>
 #include <cstring>
 #include <optional>
+#if GHOSTTY_UNION_HAS_HANDOFF
+#include "DaemonIpcClient.h"
+#endif
 #if defined(Q_OS_WIN)
 #include <windows.h>
 #else
@@ -109,6 +114,79 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--open-on-phone") == 0 ||
+            std::strncmp(argv[i], "--open-on-phone=", 16) == 0) {
+            QCoreApplication coreApp(argc, argv);
+            QCoreApplication::setApplicationName(QStringLiteral("ghostty-union"));
+            QCoreApplication::setApplicationVersion(QStringLiteral(GHOSTTY_UNION_VERSION));
+            QCommandLineParser cliParser;
+            cliParser.addHelpOption();
+            const QCommandLineOption openOpt(QStringLiteral("open-on-phone"),
+                                             QStringLiteral("Send a local file to a connected mobile device"),
+                                             QStringLiteral("file"));
+            const QCommandLineOption devOpt(QStringLiteral("device"),
+                                            QStringLiteral("Optional target mobile device ID"),
+                                            QStringLiteral("device-id"));
+            cliParser.addOption(openOpt);
+            cliParser.addOption(devOpt);
+            cliParser.process(coreApp);
+#if !GHOSTTY_UNION_HAS_HANDOFF
+            QTextStream(stderr) << "ghostty-union: mobile handoff is disabled in this packaged build.\n";
+            return 1;
+#else
+            const QString fileArg = cliParser.value(openOpt).trimmed();
+            const QString devArg = cliParser.value(devOpt).trimmed();
+            if (fileArg.isEmpty()) {
+                QTextStream(stderr) << "ghostty-union: --open-on-phone requires a file path.\n";
+                return 1;
+            }
+            const QString absPath = QFileInfo(fileArg).absoluteFilePath();
+            GhosttyUnionHandoff::DaemonIpcClient client;
+            if (!client.connectToDaemon(/*autoSpawn=*/false, 1500)) {
+                QTextStream(stderr) << "ghostty-union: could not connect to running ghostty-uniond.\n";
+                return 1;
+            }
+            bool ok = false;
+            QString msg;
+            QEventLoop loop;
+            QObject::connect(&client, &GhosttyUnionHandoff::DaemonIpcClient::localSendFileAckReceived,
+                             &loop, [&](const QString &fname, const QString &devId) {
+                                 ok = true;
+                                 msg = QStringLiteral("Sent %1 to %2").arg(fname, devId);
+                                 loop.quit();
+                             });
+            QObject::connect(&client, &GhosttyUnionHandoff::DaemonIpcClient::errorReceived,
+                             &loop, [&](uint16_t, const QString &reason) {
+                                 ok = false;
+                                 msg = reason;
+                                 loop.quit();
+                             });
+            QObject::connect(&client, &GhosttyUnionHandoff::DaemonIpcClient::disconnectedUnexpectedly,
+                             &loop, [&]() {
+                                 ok = false;
+                                 msg = QStringLiteral("daemon disconnected");
+                                 loop.quit();
+                             });
+            if (!client.sendFileToPhone(absPath, devArg)) {
+                QTextStream(stderr) << "ghostty-union: failed sending file request.\n";
+                return 1;
+            }
+            QTimer::singleShot(5000, &loop, [&]() {
+                if (msg.isEmpty()) msg = QStringLiteral("timed out waiting for daemon acknowledgement");
+                loop.quit();
+            });
+            loop.exec();
+            if (ok) {
+                QTextStream(stdout) << msg << "\n";
+                return 0;
+            }
+            QTextStream(stderr) << "ghostty-union: " << msg << "\n";
+            return 1;
+#endif
+        }
+    }
+
     // Set application & desktop identity BEFORE constructing QApplication so Qt6 Wayland
     // binds xdg_toplevel app_id = "ghostty-union" cleanly on the initial surface commit.
     QCoreApplication::setApplicationName(QStringLiteral("ghostty-union"));
@@ -143,6 +221,12 @@ int main(int argc, char *argv[]) {
                               QStringLiteral("Start fresh without restoring the saved session layout"));
     const QCommandLineOption noUpdateCheckOpt(QStringLiteral("no-update-check"),
                               QStringLiteral("Skip the startup check for newer Ghostty Union releases"));
+    const QCommandLineOption openOnPhoneOpt(QStringLiteral("open-on-phone"),
+                              QStringLiteral("Send a local file to a connected mobile device and exit"),
+                              QStringLiteral("file"));
+    const QCommandLineOption deviceOpt(QStringLiteral("device"),
+                              QStringLiteral("Optional target mobile device ID for --open-on-phone"),
+                              QStringLiteral("device-id"));
     parser.addOption(configOpt);
     parser.addOption(cwdOpt);
     parser.addOption(themeOpt);
@@ -150,6 +234,8 @@ int main(int argc, char *argv[]) {
     parser.addOption(shellOpt);
     parser.addOption(noRestoreOpt);
     parser.addOption(noUpdateCheckOpt);
+    parser.addOption(openOnPhoneOpt);
+    parser.addOption(deviceOpt);
     parser.process(app);
 
     std::optional<GhosttyUnionTheme::TerminalThemeId> themeOverride;

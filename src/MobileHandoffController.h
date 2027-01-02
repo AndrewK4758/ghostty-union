@@ -68,6 +68,9 @@ public:
     bool revokeDevice(const QString &deviceId, QString *errorOut = nullptr);
     bool startHandoff(const QString &targetDeviceId = {}, QString *errorOut = nullptr);
     bool stopHandoff(const QString &targetDeviceId = {});
+    bool sendFileToPhone(const QString &filePath,
+                         const QString &targetDeviceId = {},
+                         QString *errorOut = nullptr);
 
     [[nodiscard]] DaemonBackedSession *createSession(const QString &paneId = {}, QObject *parent = nullptr);
     [[nodiscard]] DaemonIpcClient *ipcClient() const { return m_ipc; }

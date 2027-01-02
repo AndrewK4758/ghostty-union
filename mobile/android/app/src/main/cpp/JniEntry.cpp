@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "ghostty_union_mobile_core/FileTransferBridge.h"
 #include "ghostty_union_mobile_core/ProtoBridge.h"
 #include "ghostty_union_mobile_core/TerminalBridge.h"
 
@@ -59,6 +60,22 @@ void appendU32Le(std::vector<uint8_t> &out, uint32_t v) {
     out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
     out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
     out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+}
+
+void appendU64Le(std::vector<uint8_t> &out, uint64_t v) {
+    for (int i = 0; i < 8; ++i) {
+        out.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFFu));
+    }
+}
+
+void appendLenBytesLe(std::vector<uint8_t> &out, std::span<const uint8_t> bytes) {
+    appendU32Le(out, static_cast<uint32_t>(bytes.size()));
+    if (!bytes.empty()) out.insert(out.end(), bytes.begin(), bytes.end());
+}
+
+void appendLenStrLe(std::vector<uint8_t> &out, std::string_view s) {
+    appendLenBytesLe(out, std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t *>(s.data()), s.size()));
 }
 
 } // namespace
@@ -369,6 +386,77 @@ Java_com_ghosttyunion_android_nativebridge_NativeBridge_nativeTerminalPackRender
     if (!t) return nullptr;
     auto r = t->packRenderFrame();
     return r ? toJByteArray(env, r.value()) : nullptr;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_ghosttyunion_android_nativebridge_NativeBridge_nativeFileReceiverCreate(
+    JNIEnv *, jobject) {
+    return reinterpret_cast<jlong>(new MobileFileReceiver());
+}
+
+JNIEXPORT void JNICALL
+Java_com_ghosttyunion_android_nativebridge_NativeBridge_nativeFileReceiverDestroy(
+    JNIEnv *, jobject, jlong handle) {
+    delete reinterpret_cast<MobileFileReceiver *>(handle);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ghosttyunion_android_nativebridge_NativeBridge_nativeFileReceiverReset(
+    JNIEnv *, jobject, jlong handle) {
+    auto *rx = reinterpret_cast<MobileFileReceiver *>(handle);
+    if (rx) rx->resetAll();
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_ghosttyunion_android_nativebridge_NativeBridge_nativeFileReceiverOnOffer(
+    JNIEnv *env, jobject, jlong handle, jstring jtid, jlong req_id,
+    jstring jname, jstring jmime, jlong uncompressed_size, jint codec, jbyteArray jsha) {
+    auto *rx = reinterpret_cast<MobileFileReceiver *>(handle);
+    if (!rx || uncompressed_size < 0 || codec < 0 || codec > 255) return nullptr;
+    auto sha = fromJByteArray(env, jsha);
+    if (sha.size() != proto::kSha256Bytes) return nullptr;
+    proto::FileOfferFrame offer;
+    offer.transfer_id = fromJString(env, jtid);
+    offer.request_id = static_cast<uint64_t>(req_id);
+    offer.filename = fromJString(env, jname);
+    offer.mime_type = fromJString(env, jmime);
+    offer.uncompressed_size = static_cast<uint64_t>(uncompressed_size);
+    offer.codec = static_cast<proto::CompressionCodec>(codec);
+    std::memcpy(offer.uncompressed_sha256.data(), sha.data(), proto::kSha256Bytes);
+    const auto ack = rx->handleOffer(offer);
+    auto enc = encodeFileAckBridge(ack.transfer_id, ack.status, ack.next_chunk_index, ack.reason);
+    return enc ? toJByteArray(env, enc.value()) : nullptr;
+}
+
+// Packs: [u8 completed][u32le ackLen][ackBytes][u32le idLen][id][u64le reqId][u32le nameLen][name][u32le mimeLen][mime][u32le payloadLen][payload]
+JNIEXPORT jbyteArray JNICALL
+Java_com_ghosttyunion_android_nativebridge_NativeBridge_nativeFileReceiverOnChunk(
+    JNIEnv *env, jobject, jlong handle, jstring jtid, jint chunk_index,
+    jboolean is_last, jbyteArray jdata) {
+    auto *rx = reinterpret_cast<MobileFileReceiver *>(handle);
+    if (!rx || chunk_index < 0) return nullptr;
+    proto::FileChunkFrame chunk;
+    chunk.transfer_id = fromJString(env, jtid);
+    chunk.chunk_index = static_cast<uint32_t>(chunk_index);
+    chunk.is_last = (is_last == JNI_TRUE);
+    chunk.data = fromJByteArray(env, jdata);
+    auto step = rx->handleChunk(chunk);
+    auto ack_enc = encodeFileAckBridge(
+        step.ack.transfer_id, step.ack.status, step.ack.next_chunk_index, step.ack.reason);
+    if (!ack_enc) return nullptr;
+
+    std::vector<uint8_t> packed;
+    packed.reserve(1 + 4 + ack_enc.value().size() + (step.completed ? step.completed->bytes.size() + 64 : 0));
+    packed.push_back(step.completed.has_value() ? 1u : 0u);
+    appendLenBytesLe(packed, ack_enc.value());
+    if (step.completed.has_value()) {
+        appendLenStrLe(packed, step.completed->transfer_id);
+        appendU64Le(packed, step.completed->request_id);
+        appendLenStrLe(packed, step.completed->filename);
+        appendLenStrLe(packed, step.completed->mime_type);
+        appendLenBytesLe(packed, step.completed->bytes);
+    }
+    return toJByteArray(env, packed);
 }
 
 } // extern "C"

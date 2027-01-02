@@ -58,6 +58,7 @@ public:
     [[nodiscard]] uint16_t boundPort() const noexcept { return bound_port_; }
 
     [[nodiscard]] bool hasConnectedDevice(std::string_view device_id) const noexcept;
+    [[nodiscard]] std::vector<std::string> connectedDeviceIds() const;
     [[nodiscard]] size_t connectedDeviceCount() const noexcept { return peers_by_device_.size(); }
     [[nodiscard]] size_t pendingPeerCount() const noexcept { return pending_.size(); }
 

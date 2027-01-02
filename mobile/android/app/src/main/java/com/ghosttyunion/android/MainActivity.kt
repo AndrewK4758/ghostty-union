@@ -33,6 +33,7 @@ import com.ghosttyunion.android.model.PairedHostProfile
 import com.ghosttyunion.android.model.PaneSummary
 import com.ghosttyunion.android.model.TerminalRenderFrame
 import com.ghosttyunion.android.nativebridge.NativeBridge
+import com.ghosttyunion.android.nativebridge.NativeFileReceiverBridge
 import com.ghosttyunion.android.nativebridge.NativeNoiseBridge
 import com.ghosttyunion.android.nativebridge.NativeSnapshotAssemblerBridge
 import com.ghosttyunion.android.nativebridge.NativeTerminalBridge
@@ -53,6 +54,7 @@ import com.ghosttyunion.android.storage.AndroidKeystoreCryptoEngine
 import com.ghosttyunion.android.storage.DeviceKeystoreStore
 import com.ghosttyunion.android.storage.MobileUiPreferences
 import com.ghosttyunion.android.storage.NotificationSettings
+import com.ghosttyunion.android.storage.SharedFileCache
 import com.ghosttyunion.android.storage.TerminalDisplaySettings
 import com.ghosttyunion.android.ui.HostSwitcherSheet
 import com.ghosttyunion.android.ui.MobileSettingsSheet
@@ -67,6 +69,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var uiPrefs: MobileUiPreferences
     private lateinit var terminalBridge: NativeTerminalBridge
     private lateinit var snapshotAssembler: NativeSnapshotAssemblerBridge
+    private lateinit var fileReceiver: NativeFileReceiverBridge
     private lateinit var sessionMachine: SessionStateMachine
     private lateinit var monitor: AndroidNetworkAndScreenMonitor
     private lateinit var paneNotifier: AndroidPaneNotifier
@@ -125,6 +128,7 @@ class MainActivity : ComponentActivity() {
             "Failed to initialize native terminal bridge"
         }
         snapshotAssembler = NativeBridge.openSnapshotAssembler()
+        fileReceiver = NativeBridge.openFileReceiver()
 
         store = DeviceKeystoreStore(
             storeFile = File(filesDir, "paired_hosts.enc"),
@@ -267,11 +271,42 @@ class MainActivity : ComponentActivity() {
                         paneNotifier.post(alert)
                     }
                 }
+
+                override fun onFileReceived(filename: String, mimeType: String, bytes: ByteArray) {
+                    val saved = try {
+                        SharedFileCache.writeFile(applicationContext, filename, bytes)
+                    } catch (e: Exception) {
+                        recordObservabilityEvent(
+                            ObservabilityEvent(
+                                com.ghosttyunion.android.model.ObservabilitySeamType.BOUNDARY_FAULT,
+                                "handoff.file.write_failed",
+                                e.javaClass.simpleName
+                            )
+                        )
+                        return
+                    }
+                    runOnUiThread {
+                        if (!SharedFileCache.openInExternalApp(applicationContext, saved, mimeType)) {
+                            recordObservabilityEvent(
+                                ObservabilityEvent(
+                                    com.ghosttyunion.android.model.ObservabilitySeamType.BOUNDARY_FAULT,
+                                    "handoff.file.open_failed",
+                                    "no_viewer"
+                                )
+                            )
+                        }
+                    }
+                }
+
+                override fun onClearSharedFiles() {
+                    SharedFileCache.wipeAll(applicationContext)
+                }
             },
             pauseOnScreenOff = {
                 val ns = notificationSettings.value
                 !(ns.notificationsEnabled && ns.keepAlertsOnScreenOff)
-            }
+            },
+            fileReceiver = fileReceiver
         )
 
         monitor = AndroidNetworkAndScreenMonitor(
@@ -380,6 +415,8 @@ class MainActivity : ComponentActivity() {
                         onOpenHostSwitcher = { showHostSwitcher = true },
                         bufferedPromptMode = promptMode,
                         onBufferedPromptModeChange = ::handleBufferedPromptModeChanged,
+                        onRequestOpenFile = { sessionMachine.requestOpenFile(it) },
+                        onDismissFileTransferStatus = { sessionMachine.dismissFileTransferStatus() },
                         onDisconnect = { sessionMachine.disconnect() }
                     )
                 }
@@ -644,5 +681,6 @@ class MainActivity : ComponentActivity() {
         if (::sessionMachine.isInitialized) sessionMachine.close()
         if (::snapshotAssembler.isInitialized) snapshotAssembler.close()
         if (::terminalBridge.isInitialized) terminalBridge.close()
+        SharedFileCache.wipeAll(applicationContext)
     }
 }

@@ -202,7 +202,7 @@ void parseMobileSection(const toml::table &tbl,
                         QList<ConfigDiagnostic> &ioDiagnostics) {
     warnUnknownKeys(ioDiagnostics, sourcePath, tbl, QStringLiteral("mobile"),
                     {"relay_url", "idle_timeout_minutes", "allow_remote_pane_manage",
-                     "direct_listen", "direct_advertise"});
+                     "direct_listen", "direct_advertise", "allow_remote_file_open"});
 
     if (const toml::node *n = tbl.get("relay_url")) {
         const auto *sv = n->as_string();
@@ -245,6 +245,16 @@ void parseMobileSection(const toml::table &tbl,
             warnField(ioDiagnostics, sourcePath, QStringLiteral("config.field.invalid"),
                       QStringLiteral("Expected boolean for [mobile].allow_remote_pane_manage"), *n);
             ioMobile.allowRemotePaneManage = true;
+        }
+    }
+
+    if (const toml::node *n = tbl.get("allow_remote_file_open")) {
+        if (const auto *bv = n->as_boolean()) {
+            ioMobile.allowRemoteFileOpen = bv->get();
+        } else {
+            warnField(ioDiagnostics, sourcePath, QStringLiteral("config.field.invalid"),
+                      QStringLiteral("Expected boolean for [mobile].allow_remote_file_open"), *n);
+            ioMobile.allowRemoteFileOpen = false;
         }
     }
 

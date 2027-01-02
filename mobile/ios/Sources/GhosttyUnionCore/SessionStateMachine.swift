@@ -1,6 +1,20 @@
 import Foundation
 import Network
 
+public struct FileTransferUiState: Equatable, Sendable {
+    public let filename: String
+    public let receivedBytes: UInt64
+    public let totalBytes: UInt64
+    public let error: String?
+
+    public init(filename: String, receivedBytes: UInt64, totalBytes: UInt64, error: String? = nil) {
+        self.filename = filename
+        self.receivedBytes = receivedBytes
+        self.totalBytes = totalBytes
+        self.error = error
+    }
+}
+
 public struct SessionSnapshot: Equatable, Sendable {
     public var status: SessionConnectionState = .disconnected
     public var activeTransportMode: ActiveTransportMode = .none
@@ -10,6 +24,7 @@ public struct SessionSnapshot: Equatable, Sendable {
     public var activePaneId: String?
     public var renderFrame: RenderFrame = .empty
     public var lastError: String?
+    public var fileTransferStatus: FileTransferUiState?
 
     public init() {}
 }
@@ -17,6 +32,13 @@ public struct SessionSnapshot: Equatable, Sendable {
 public protocol SessionStateDelegate: AnyObject {
     func sessionDidUpdate(_ snapshot: SessionSnapshot)
     func sessionDidPair(_ host: PairedHostRecord)
+    func sessionDidReceiveFile(url: URL, filename: String, mimeType: String)
+    func sessionDidClearSharedFiles()
+}
+
+public extension SessionStateDelegate {
+    func sessionDidReceiveFile(url: URL, filename: String, mimeType: String) {}
+    func sessionDidClearSharedFiles() {}
 }
 
 public final class SessionStateMachine: RelayTransportListener {
@@ -32,11 +54,15 @@ public final class SessionStateMachine: RelayTransportListener {
     private var socket: RelaySocket?
     private var noiseSession: NoiseBridgeSession?
     private var terminal: TerminalBridgeHandle?
+    private var fileReceiver: FileReceiverBridgeHandle?
     private var activeHost: PairedHostRecord?
     private var snapshot = SessionSnapshot()
     private var isPairingMode = false
     private var pendingMsg1: Data?
     private var nextInputSeq: UInt64 = 1
+    private var nextFileRequestId: UInt64 = 1
+    private var activeFileName: String?
+    private var activeFileTotalBytes: UInt64 = 0
     private var lastSeenSeqByPane: [String: UInt64] = [:]
     private var desiredCols: UInt16 = 80
     private var desiredRows: UInt16 = 24
@@ -219,6 +245,40 @@ public final class SessionStateMachine: RelayTransportListener {
         publish(pendingSnap)
     }
 
+    public static var sharedFilesDirectory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("shared_files", isDirectory: true)
+    }
+
+    public static func sanitizeSharedFilename(_ raw: String) -> String {
+        let afterSlash = raw.split(separator: "/").last.map(String.init) ?? raw
+        let afterBackslash = afterSlash.split(separator: "\\").last.map(String.init) ?? afterSlash
+        let cleanedScalars = afterBackslash.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }
+        let trimmed = String(String.UnicodeScalarView(cleanedScalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "." || trimmed == ".." {
+            return "file.bin"
+        }
+        return String(trimmed.prefix(255))
+    }
+
+    public static func writeSharedFile(filename: String, data: Data) -> URL? {
+        let dir = sharedFilesDirectory
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(sanitizeSharedFilename(filename))
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    public static func wipeSharedFiles() {
+        let dir = sharedFilesDirectory
+        if FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
     public func disconnect() {
         let oldSocket: RelaySocket?
         let snap: SessionSnapshot
@@ -226,12 +286,17 @@ public final class SessionStateMachine: RelayTransportListener {
         cancelReconnectLocked()
         reconnectAttempt = 0
         oldSocket = detachSocketLocked()
+        fileReceiver?.reset()
+        activeFileName = nil
+        activeFileTotalBytes = 0
         activeHost = nil
         isPairingMode = false
         snapshot = SessionSnapshot()
         snap = snapshot
         lock.unlock()
         oldSocket?.close(code: 1000, reason: "closing")
+        Self.wipeSharedFiles()
+        delegate?.sessionDidClearSharedFiles()
         publish(snap)
     }
 
@@ -298,6 +363,49 @@ public final class SessionStateMachine: RelayTransportListener {
         sendPaneManage(op: .closeExitedPane, targetPaneId: targetPaneId, splitVertical: false)
     }
 
+    @discardableResult
+    public func requestOpenFile(path: String) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        var outer: Data?
+        let snap: SessionSnapshot?
+        lock.lock()
+        if snapshot.status == .connected {
+            let reqId = nextFileRequestId
+            nextFileRequestId += 1
+            let paneId = snapshot.activePaneId ?? ""
+            if case .success(let inner) = WireFrameCodec.encode(
+                .fileOpenRequest(paneId: paneId, path: trimmed, requestId: reqId)
+            ) {
+                outer = encryptLocked(inner)
+                let name = TerminalFileLinkDetector.displayBasename(trimmed)
+                snapshot.fileTransferStatus = FileTransferUiState(
+                    filename: name,
+                    receivedBytes: 0,
+                    totalBytes: 0,
+                    error: nil
+                )
+                snap = snapshot
+            } else {
+                snap = nil
+            }
+        } else {
+            snap = nil
+        }
+        lock.unlock()
+        if let outer { sendRawOuter(outer) }
+        if let snap { publish(snap) }
+        return outer != nil
+    }
+
+    public func dismissFileTransferStatus() {
+        lock.lock()
+        snapshot.fileTransferStatus = nil
+        let snap = snapshot
+        lock.unlock()
+        publish(snap)
+    }
+
     public func updateViewport(cols: UInt16, rows: UInt16) {
         var outer: Data?
         lock.lock()
@@ -344,6 +452,7 @@ public final class SessionStateMachine: RelayTransportListener {
         var outboundFrames: [Data] = []
         var pairedHost: PairedHostRecord?
         var snapToPublish: SessionSnapshot?
+        var receivedFile: (url: URL, filename: String, mimeType: String)?
 
         lock.lock()
         guard let noise = noiseSession, let step = noise.handleOuter(data) else {
@@ -368,9 +477,10 @@ public final class SessionStateMachine: RelayTransportListener {
             snapToPublish = snapshot
         }
         if let inner = step.innerFrame {
-            let (replies, updatedSnap) = handleInnerFrameLocked(inner)
+            let (replies, updatedSnap, completedFile) = handleInnerFrameLocked(inner)
             outboundFrames.append(contentsOf: replies)
             if let updatedSnap { snapToPublish = updatedSnap }
+            if let completedFile { receivedFile = completedFile }
         }
         let sock = socket
         lock.unlock()
@@ -383,6 +493,13 @@ public final class SessionStateMachine: RelayTransportListener {
         }
         if let snapToPublish {
             publish(snapToPublish)
+        }
+        if let receivedFile {
+            delegate?.sessionDidReceiveFile(
+                url: receivedFile.url,
+                filename: receivedFile.filename,
+                mimeType: receivedFile.mimeType
+            )
         }
     }
 
@@ -429,6 +546,9 @@ public final class SessionStateMachine: RelayTransportListener {
         )
         if terminal == nil {
             terminal = nativeBridge?.createTerminal(cols: desiredCols, rows: desiredRows)
+        }
+        if fileReceiver == nil {
+            fileReceiver = nativeBridge?.createFileReceiver()
         }
         let req = RelayConnectRequest(
             relayUrl: host.relayUrl,
@@ -511,8 +631,8 @@ public final class SessionStateMachine: RelayTransportListener {
         if let outer { sendRawOuter(outer) }
     }
 
-    private func handleInnerFrameLocked(_ raw: Data) -> ([Data], SessionSnapshot?) {
-        guard case .success(let frame) = WireFrameCodec.decode(raw) else { return ([], nil) }
+    private func handleInnerFrameLocked(_ raw: Data) -> ([Data], SessionSnapshot?, (URL, String, String)?) {
+        guard case .success(let frame) = WireFrameCodec.decode(raw) else { return ([], nil, nil) }
         switch frame {
         case .workspaceState(let panes):
             var replies: [Data] = []
@@ -523,7 +643,7 @@ public final class SessionStateMachine: RelayTransportListener {
                     replies.append(attach)
                 }
             }
-            return (replies, snapshot)
+            return (replies, snapshot, nil)
         case .paneDelta(let paneId, let seq, let codec, let data):
             let plain: Data?
             if codec == WireFrameCodec.codecRaw {
@@ -533,25 +653,132 @@ public final class SessionStateMachine: RelayTransportListener {
             } else {
                 plain = nil
             }
-            guard let plain else { return ([], nil) }
+            guard let plain else { return ([], nil, nil) }
             lastSeenSeqByPane[paneId] = seq
             if paneId == snapshot.activePaneId, let term = terminal {
                 _ = term.feedVt(plain)
                 snapshot.renderFrame = term.currentRenderFrame()
-                return ([], snapshot)
+                return ([], snapshot, nil)
             }
-            return ([], nil)
+            return ([], nil, nil)
         case .ping(let nonce):
             if case .success(let pong) = WireFrameCodec.encode(.pong(nonce)),
                let outer = encryptLocked(pong) {
-                return ([outer], nil)
+                return ([outer], nil, nil)
             }
-            return ([], nil)
+            return ([], nil, nil)
         case .error(_, let reason):
             snapshot.lastError = reason
-            return ([], snapshot)
+            let fileErrors: Set<String> = [
+                "remote_file_open_disabled",
+                "file_denied_by_policy",
+                "file_exceeds_16mib_limit",
+                "file_not_found",
+                "not_a_regular_file",
+                "symlink_rejected",
+            ]
+            if fileErrors.contains(reason) {
+                snapshot.fileTransferStatus = FileTransferUiState(
+                    filename: activeFileName ?? "file",
+                    receivedBytes: 0,
+                    totalBytes: 0,
+                    error: reason
+                )
+            }
+            return ([], snapshot, nil)
+        case .fileOffer(let transferId, let requestId, let filename, let mimeType, let uncompressedSize, let codec, let sha256):
+            guard let receiver = fileReceiver,
+                  let ackBytes = receiver.onOffer(
+                      transferId: transferId,
+                      requestId: requestId,
+                      filename: filename,
+                      mimeType: mimeType,
+                      uncompressedSize: uncompressedSize,
+                      codec: codec,
+                      sha256: sha256
+                  ) else {
+                snapshot.fileTransferStatus = FileTransferUiState(
+                    filename: filename,
+                    receivedBytes: 0,
+                    totalBytes: uncompressedSize,
+                    error: "file_receiver_unavailable"
+                )
+                return ([], snapshot, nil)
+            }
+            var replies: [Data] = []
+            if let outer = encryptLocked(ackBytes) {
+                replies.append(outer)
+            }
+            activeFileName = filename
+            activeFileTotalBytes = uncompressedSize
+            if case .success(.fileAck(_, let status, _, let reason)) = WireFrameCodec.decode(ackBytes),
+               status == .rejected {
+                snapshot.fileTransferStatus = FileTransferUiState(
+                    filename: filename,
+                    receivedBytes: 0,
+                    totalBytes: uncompressedSize,
+                    error: reason.isEmpty ? "rejected_offer" : reason
+                )
+            } else {
+                snapshot.fileTransferStatus = FileTransferUiState(
+                    filename: filename,
+                    receivedBytes: 0,
+                    totalBytes: uncompressedSize,
+                    error: nil
+                )
+            }
+            return (replies, snapshot, nil)
+        case .fileChunk(let transferId, let chunkIndex, let isLast, let data):
+            guard let receiver = fileReceiver,
+                  let step = receiver.onChunk(
+                      transferId: transferId,
+                      chunkIndex: chunkIndex,
+                      isLast: isLast,
+                      data: data
+                  ) else {
+                return ([], nil, nil)
+            }
+            var replies: [Data] = []
+            if let outer = encryptLocked(step.ackFrame) {
+                replies.append(outer)
+            }
+            if let completed = step.completedFile {
+                activeFileName = nil
+                activeFileTotalBytes = 0
+                if let url = Self.writeSharedFile(filename: completed.filename, data: completed.payload) {
+                    snapshot.fileTransferStatus = nil
+                    return (replies, snapshot, (url, completed.filename, completed.mimeType))
+                }
+                snapshot.fileTransferStatus = FileTransferUiState(
+                    filename: completed.filename,
+                    receivedBytes: 0,
+                    totalBytes: 0,
+                    error: "write_failed"
+                )
+                return (replies, snapshot, nil)
+            }
+            if case .success(.fileAck(_, let status, _, let reason)) = WireFrameCodec.decode(step.ackFrame),
+               status == .rejected {
+                snapshot.fileTransferStatus = FileTransferUiState(
+                    filename: activeFileName ?? "file",
+                    receivedBytes: 0,
+                    totalBytes: activeFileTotalBytes,
+                    error: reason.isEmpty ? "transfer_failed" : reason
+                )
+                activeFileName = nil
+                activeFileTotalBytes = 0
+                return (replies, snapshot, nil)
+            }
+            let prev = snapshot.fileTransferStatus?.receivedBytes ?? 0
+            snapshot.fileTransferStatus = FileTransferUiState(
+                filename: activeFileName ?? "file",
+                receivedBytes: prev + UInt64(data.count),
+                totalBytes: activeFileTotalBytes,
+                error: nil
+            )
+            return (replies, snapshot, nil)
         default:
-            return ([], nil)
+            return ([], nil, nil)
         }
     }
 
