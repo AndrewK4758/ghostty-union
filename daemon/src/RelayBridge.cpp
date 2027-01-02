@@ -446,6 +446,18 @@ size_t RelayBridge::readyConnectionCount() const noexcept {
     return n;
 }
 
+bool RelayBridge::hasConnectedDevice(std::string_view device_id) const noexcept {
+    if (!handoff_active_) return false;
+    auto is_ready = [](const RoomConn &c) noexcept {
+        return c.ws && c.ws->state() == WsConnState::Open &&
+               c.noise && c.noise->hasActiveTransport();
+    };
+    const auto it = device_slots_.find(std::string(device_id));
+    if (it == device_slots_.end()) return false;
+    return is_ready(it->second.primary) ||
+           (it->second.overlap && is_ready(*it->second.overlap));
+}
+
 bool RelayBridge::hasReadyDevice(std::string_view device_id) const noexcept {
     auto is_open = [](const std::unique_ptr<IWsConnection> &ws) noexcept {
         return ws && ws->state() == WsConnState::Open;

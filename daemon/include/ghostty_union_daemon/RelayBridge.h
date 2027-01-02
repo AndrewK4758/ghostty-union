@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ghostty_union_daemon/DaemonLog.h"
+#include "ghostty_union_daemon/IRemoteTransport.h"
 #include "ghostty_union_daemon/PairedDevicesStore.h"
 #include "ghostty_union_daemon/WsClient.h"
 #include "ghostty_union_proto/Constants.h"
@@ -29,23 +30,6 @@ inline constexpr int64_t kMinReconnectBackoffSeconds = 1;
 inline constexpr int64_t kMaxReconnectBackoffSeconds = 30;
 inline constexpr int64_t kWsKeepaliveIntervalSeconds = 30;
 inline constexpr int64_t kWsKeepaliveTimeoutSeconds = 15;
-inline constexpr int64_t kSleepWakeJumpThresholdSeconds = 15;
-
-using UtcClockFn = std::function<int64_t()>;
-using SteadyClockFn = std::function<int64_t()>;
-using SystemWakeCallback = std::function<void()>;
-using RemoteFrameCallback =
-    std::function<void(const std::string &device_id, const proto::FrameVariant &frame)>;
-using CommitPairedCallback =
-    std::function<void(const proto::LocalPairControlFrame &commit_frame)>;
-using HandoffStoppedCallback = std::function<void(std::string_view device_id)>;
-using PeerReadyCallback = std::function<void(const std::string &device_id)>;
-
-struct RelayPollEntry {
-    int fd{-1};
-    bool want_read{false};
-    bool want_write{false};
-};
 
 struct RelayBridgeConfig {
     proto::X25519Keypair host_keypair;
@@ -55,22 +39,23 @@ struct RelayBridgeConfig {
     bool allow_loopback_ws{false};
 };
 
-class RelayBridge {
+class RelayBridge : public IRemoteTransport {
 public:
     RelayBridge(RelayBridgeConfig cfg,
                 const DaemonLogger *logger = nullptr,
                 WsConnectionFactory ws_factory = {},
                 UtcClockFn clock_fn = {},
                 SteadyClockFn steady_clock_fn = {});
-    ~RelayBridge();
+    ~RelayBridge() override;
 
     RelayBridge(const RelayBridge &) = delete;
     RelayBridge &operator=(const RelayBridge &) = delete;
 
-    void setRemoteFrameCallback(RemoteFrameCallback cb);
+    [[nodiscard]] std::string_view transportName() const noexcept override { return "relay"; }
+    void setRemoteFrameCallback(RemoteFrameCallback cb) override;
     void setCommitPairedCallback(CommitPairedCallback cb);
     void setHandoffStoppedCallback(HandoffStoppedCallback cb);
-    void setPeerReadyCallback(PeerReadyCallback cb);
+    void setPeerReadyCallback(PeerReadyCallback cb) override;
     void setSystemWakeCallback(SystemWakeCallback cb);
 
     proto::Result<void> updateConfig(std::string_view relay_url,
@@ -81,36 +66,37 @@ public:
     proto::Result<proto::LocalPairControlFrame> startPairing(
         const proto::LocalPairControlFrame &req);
     void cancelPairing();
-    void reloadPairedDevices(PairedDevicesSnapshot snapshot);
-    void revokeDevice(std::string_view device_id);
+    void reloadPairedDevices(PairedDevicesSnapshot snapshot) override;
+    void revokeDevice(std::string_view device_id) override;
     proto::Result<void> startStandby(bool reset_retry_block = true);
     proto::Result<void> startHandoff(std::string_view target_device_id = {});
     void stopHandoff(std::string_view target_device_id = {});
 
-    bool sendFrameToDevice(std::string_view device_id, const proto::FrameVariant &frame);
-    void broadcastFrame(const proto::FrameVariant &frame);
+    bool sendFrameToDevice(std::string_view device_id, const proto::FrameVariant &frame) override;
+    void broadcastFrame(const proto::FrameVariant &frame) override;
     void broadcastFrameExcluding(
         const proto::FrameVariant &frame,
-        const std::function<bool(std::string_view)> &should_skip);
+        const std::function<bool(std::string_view)> &should_skip) override;
     void broadcastToPaneSubscribers(std::string_view pane_id,
                                     const proto::FrameVariant &frame);
     void subscribeDeviceToPane(std::string_view device_id, std::string_view pane_id,
-                               bool allow_zlib);
-    [[nodiscard]] bool deviceSupportsZlib(std::string_view device_id) const noexcept;
+                               bool allow_zlib) override;
+    [[nodiscard]] bool deviceSupportsZlib(std::string_view device_id) const noexcept override;
     [[nodiscard]] std::vector<std::string> subscribersForPane(
-        std::string_view pane_id) const;
+        std::string_view pane_id) const override;
 
-    void tick();
-    void handleSystemWake();
-    [[nodiscard]] std::vector<RelayPollEntry> pollEntries() const;
+    void tick() override;
+    void handleSystemWake() override;
+    [[nodiscard]] std::vector<RelayPollEntry> pollEntries() const override;
 
     [[nodiscard]] bool isHandoffActive() const noexcept { return handoff_active_; }
     [[nodiscard]] bool isStandby() const noexcept { return standby_; }
     [[nodiscard]] bool isPairingActive() const noexcept { return pairing_slot_.has_value(); }
     [[nodiscard]] size_t openConnectionCount() const noexcept;
     [[nodiscard]] size_t readyConnectionCount() const noexcept;
+    [[nodiscard]] bool hasConnectedDevice(std::string_view device_id) const noexcept override;
     [[nodiscard]] bool hasReadyDevice(std::string_view device_id) const noexcept;
-    [[nodiscard]] std::vector<std::string> connectedDeviceIds() const;
+    [[nodiscard]] std::vector<std::string> connectedDeviceIds() const override;
     [[nodiscard]] size_t activeRoomSlotCount() const noexcept { return device_slots_.size(); }
     [[nodiscard]] uint64_t currentEpochForDevice(std::string_view device_id) const noexcept;
     [[nodiscard]] bool isRetryBlockedForDevice(std::string_view device_id) const noexcept;

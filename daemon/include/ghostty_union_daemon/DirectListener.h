@@ -12,8 +12,8 @@
 #include <vector>
 
 #include "ghostty_union_daemon/DaemonLog.h"
+#include "ghostty_union_daemon/IRemoteTransport.h"
 #include "ghostty_union_daemon/PairedDevicesStore.h"
-#include "ghostty_union_daemon/RelayBridge.h"
 #include "ghostty_union_proto/CryptoUtil.h"
 #include "ghostty_union_proto/Error.h"
 #include "ghostty_union_proto/NoiseSession.h"
@@ -25,7 +25,7 @@ inline constexpr size_t kMaxDirectPendingPeers = 8;
 inline constexpr size_t kMaxDirectSendQueueBytes = 8u * 1024u * 1024u;
 inline constexpr int64_t kDirectHandshakeTimeoutSeconds = 5;
 
-using DirectDisconnectedCallback = std::function<void(const std::string &device_id)>;
+using DirectDisconnectedCallback = RemoteDisconnectedCallback;
 
 /**
  * Optional direct LAN / WireGuard TCP listener carrying raw length-prefixed
@@ -35,21 +35,22 @@ using DirectDisconnectedCallback = std::function<void(const std::string &device_
  * Noise_XX pairing frames and unknown static keys; requires an already-paired
  * peer identity from paired-devices.json.
  */
-class DirectListener {
+class DirectListener : public IRemoteTransport {
 public:
     DirectListener(proto::X25519Keypair host_keypair,
                    const DaemonLogger *logger = nullptr,
                    UtcClockFn clock_fn = {});
-    ~DirectListener();
+    ~DirectListener() override;
 
     DirectListener(const DirectListener &) = delete;
     DirectListener &operator=(const DirectListener &) = delete;
 
-    void setRemoteFrameCallback(RemoteFrameCallback cb);
-    void setPeerReadyCallback(PeerReadyCallback cb);
+    [[nodiscard]] std::string_view transportName() const noexcept override { return "direct"; }
+    void setRemoteFrameCallback(RemoteFrameCallback cb) override;
+    void setPeerReadyCallback(PeerReadyCallback cb) override;
     void setPeerDisconnectedCallback(DirectDisconnectedCallback cb);
 
-    void reloadPairedDevices(PairedDevicesSnapshot snapshot);
+    void reloadPairedDevices(PairedDevicesSnapshot snapshot) override;
     proto::Result<void> start(std::string_view bind_endpoint);
     void stop() noexcept;
 
@@ -57,25 +58,28 @@ public:
     [[nodiscard]] std::string boundEndpoint() const { return bound_endpoint_; }
     [[nodiscard]] uint16_t boundPort() const noexcept { return bound_port_; }
 
-    [[nodiscard]] bool hasConnectedDevice(std::string_view device_id) const noexcept;
-    [[nodiscard]] std::vector<std::string> connectedDeviceIds() const;
+    [[nodiscard]] bool hasConnectedDevice(std::string_view device_id) const noexcept override;
+    [[nodiscard]] std::vector<std::string> connectedDeviceIds() const override;
     [[nodiscard]] size_t connectedDeviceCount() const noexcept { return peers_by_device_.size(); }
     [[nodiscard]] size_t pendingPeerCount() const noexcept { return pending_.size(); }
 
-    bool sendFrameToDevice(std::string_view device_id, const proto::FrameVariant &frame);
-    void broadcastFrame(const proto::FrameVariant &frame);
+    bool sendFrameToDevice(std::string_view device_id, const proto::FrameVariant &frame) override;
+    void broadcastFrame(const proto::FrameVariant &frame) override;
+    void broadcastFrameExcluding(
+        const proto::FrameVariant &frame,
+        const std::function<bool(std::string_view)> &should_skip) override;
     void subscribeDeviceToPane(std::string_view device_id, std::string_view pane_id,
-                               bool allow_zlib);
-    [[nodiscard]] bool deviceSupportsZlib(std::string_view device_id) const noexcept;
+                               bool allow_zlib) override;
+    [[nodiscard]] bool deviceSupportsZlib(std::string_view device_id) const noexcept override;
     [[nodiscard]] std::vector<std::string> subscribersForPane(
-        std::string_view pane_id) const;
+        std::string_view pane_id) const override;
 
-    void revokeDevice(std::string_view device_id);
+    void revokeDevice(std::string_view device_id) override;
     void stopAll();
-    void handleSystemWake();
+    void handleSystemWake() override;
 
-    void tick();
-    [[nodiscard]] std::vector<RelayPollEntry> pollEntries() const;
+    void tick() override;
+    [[nodiscard]] std::vector<RelayPollEntry> pollEntries() const override;
 
 private:
     struct PeerConn {

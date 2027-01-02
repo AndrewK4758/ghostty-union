@@ -312,6 +312,15 @@ void DirectListener::broadcastFrame(const proto::FrameVariant &frame) {
     }
 }
 
+void DirectListener::broadcastFrameExcluding(
+    const proto::FrameVariant &frame,
+    const std::function<bool(std::string_view)> &should_skip) {
+    for (auto &[id, peer] : peers_by_device_) {
+        if (should_skip && should_skip(id)) continue;
+        (void)sendEncrypted(*peer, frame);
+    }
+}
+
 void DirectListener::subscribeDeviceToPane(std::string_view device_id,
                                            std::string_view pane_id,
                                            bool allow_zlib) {
@@ -369,44 +378,15 @@ void DirectListener::acceptPending() {
 
 void DirectListener::dispatchDecryptedInner(PeerConn &peer,
                                             const std::vector<uint8_t> &inner_bytes) {
-    if (inner_bytes.empty()) return;
-    const uint8_t raw_type = inner_bytes[0];
-    if (!proto::isRemoteWireFrameType(raw_type)) {
-        if (logger_) logger_->emitAuthRejected("direct_local_ipc_frame_rejected");
-        (void)sendEncrypted(
-            peer,
-            proto::ErrorFrame{proto::ErrorCode::AuthRejected, "local_frame_disallowed_on_wan"});
-        return;
-    }
-    auto decoded = proto::decodeFrame(inner_bytes);
-    if (!decoded) {
-        if (decoded.code() == proto::ErrorCode::FrameTooLarge && logger_) {
-            logger_->emitCodecLimit("direct_inner_frame_too_large");
-        }
-        (void)sendEncrypted(peer, proto::ErrorFrame{decoded.code(), decoded.error().message});
-        return;
-    }
-    if (std::holds_alternative<proto::WorkspaceStateFrame>(decoded.value())) {
-        if (logger_) logger_->emitAuthRejected("direct_workspace_state_rejected");
-        (void)sendEncrypted(
-            peer,
-            proto::ErrorFrame{proto::ErrorCode::AuthRejected, "workspace_state_read_only"});
-        return;
-    }
-    if (const auto *ping = std::get_if<proto::PingFrame>(&decoded.value())) {
-        (void)sendEncrypted(peer, proto::PongFrame{ping->nonce});
-        return;
-    }
-    if (std::holds_alternative<proto::PongFrame>(decoded.value())) return;
-
-    if (!std::holds_alternative<proto::PaneAttachFrame>(decoded.value()) &&
-        !std::holds_alternative<proto::PaneInputFrame>(decoded.value()) &&
-        !std::holds_alternative<proto::LeaseAcquireFrame>(decoded.value()) &&
-        !std::holds_alternative<proto::LeaseReleaseFrame>(decoded.value()) &&
-        !std::holds_alternative<proto::PaneManageFrame>(decoded.value())) {
-        return;
-    }
-    if (remote_cb_) remote_cb_(peer.device_id, decoded.value());
+    auto validated = dispatchDecryptedRemoteInnerFrame(
+        inner_bytes,
+        "direct",
+        logger_,
+        [this, &peer](const proto::FrameVariant &reply) {
+            (void)sendEncrypted(peer, reply);
+        });
+    if (!validated) return;
+    if (remote_cb_) remote_cb_(peer.device_id, *validated);
 }
 
 void DirectListener::handleOuterMessage(PeerConn &peer,

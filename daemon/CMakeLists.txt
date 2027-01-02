@@ -45,18 +45,29 @@ set(DAEMON_SOURCES
     src/WsClient.cpp
     src/DirectListener.cpp
     src/RemoteFileTransfer.cpp
+    src/RemoteTransportMux.cpp
     src/RelayBridge.cpp
     src/RelayBridgeEvents.cpp
+    src/LocalIpcServer.cpp
     src/DaemonServer.cpp
     src/PtyHostWin.cpp
-    src/LocalIpcServerWin.cpp
 )
-if(UNIX)
+if(WIN32)
+    list(APPEND DAEMON_SOURCES
+        src/LocalIpcBackendWin.cpp
+        src/DaemonAutostartWin.cpp
+    )
+elseif(UNIX)
     list(APPEND DAEMON_SOURCES
         src/PtyHostPosix.cpp
         src/PtyProcessInfoPosix.cpp
-        src/LocalIpcServerPosix.cpp
+        src/LocalIpcBackendPosix.cpp
     )
+    if(APPLE)
+        list(APPEND DAEMON_SOURCES src/DaemonAutostartMac.cpp)
+    else()
+        list(APPEND DAEMON_SOURCES src/DaemonAutostartLinux.cpp)
+    endif()
 endif()
 
 add_library(ghostty-union-daemon-lib STATIC ${DAEMON_SOURCES})

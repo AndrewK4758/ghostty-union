@@ -14,6 +14,7 @@
 #include "ghostty_union_daemon/PtyHost.h"
 #include "ghostty_union_daemon/RelayBridge.h"
 #include "ghostty_union_daemon/RemoteFileTransfer.h"
+#include "ghostty_union_daemon/RemoteTransportMux.h"
 #include "ghostty_union_proto/Error.h"
 
 namespace ghostty_union::daemon {
@@ -75,6 +76,7 @@ private:
     LocalIpcServer ipc_;
     std::unique_ptr<RelayBridge> relay_;
     std::unique_ptr<DirectListener> direct_;
+    RemoteTransportMux remote_mux_;
     RemoteFileTransferManager file_transfers_;
 
     std::string paired_devices_path_;
