@@ -2,6 +2,7 @@
 #include "DaemonRegressionsAutostartWake.h"
 #include "DaemonRegressionsDirect.h"
 #include "DaemonRegressionsNet.h"
+#include "DaemonRegressionsNotify.h"
 #include "DaemonRegressionsResizeScope.h"
 #include "DaemonRegressionsState.h"
 #include "DaemonRegressionsTabs.h"
@@ -372,6 +373,7 @@ int main() {
     testLocalIpcPermsUidAuthAndHistoryLifecycle();
     testWsDecoderAndLocalIpcPipelinedBuffers();
     testNoiseIkMsg1ReplayDoesNotDispatch();
+    testPaneNotificationsAndScrubbing();
     testOverlapRolloverAndHandoffLeaseLifecycle();
     testPtyFailureDedupRelayEnvAuditAndJsonUnicode();
     testInitialWorkspaceStatePushRegressions();

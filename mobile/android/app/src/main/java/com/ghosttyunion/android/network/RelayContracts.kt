@@ -119,4 +119,5 @@ interface SessionCallbacks {
     fun onUiChanged(snapshot: SessionUiSnapshot)
     fun onPaired(profile: PairedHostProfile)
     fun onObservabilityEvent(event: ObservabilityEvent)
+    fun onPaneNotification(notification: RemoteWireFrame.PaneNotification) {}
 }

@@ -19,7 +19,8 @@ class SessionStateMachine(
     internal val callbacks: SessionCallbacks,
     private val clockUtcSec: () -> Long = { System.currentTimeMillis() / 1000L },
     val inputQueue: InputDedupQueue = InputDedupQueue(),
-    reconnectScheduler: ReconnectScheduler = ExecutorReconnectScheduler()
+    reconnectScheduler: ReconnectScheduler = ExecutorReconnectScheduler(),
+    private val pauseOnScreenOff: () -> Boolean = { true }
 ) {
     internal var activeProfile: PairedHostProfile? = null
     internal var primary: SessionSlot? = null
@@ -62,7 +63,8 @@ class SessionStateMachine(
             roomSecretB64Url = parsed.roomSecretB64Url,
             clientPrivateKeyB64Url = clientPrivateKeyB64,
             clientPublicKeyB64Url = clientPublicKeyB64,
-            pairedAtUtcSec = now
+            pairedAtUtcSec = now,
+            directEndpoint = parsed.directEndpoint
         )
         reconnect.resetForNewSession()
         closeAllSockets()
@@ -106,6 +108,7 @@ class SessionStateMachine(
 
     @Synchronized
     fun onScreenOff() {
+        if (!pauseOnScreenOff()) return
         if (pausedForScreenOff) return
         pausedForScreenOff = true
         reconnect.cancel()

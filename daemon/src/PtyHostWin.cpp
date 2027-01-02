@@ -1,6 +1,9 @@
 #include "ghostty_union_daemon/PtyHost.h"
 
 #ifdef _WIN32
+#include <algorithm>
+#include <cwctype>
+#include <map>
 #include <windows.h>
 #endif
 
@@ -70,6 +73,51 @@ std::wstring utf8ToWide(std::string_view s) {
     return out;
 }
 
+std::wstring toUpperWide(std::wstring_view s) {
+    std::wstring out(s);
+    for (auto &ch : out) {
+        ch = static_cast<wchar_t>(::towupper(ch));
+    }
+    return out;
+}
+
+std::vector<wchar_t> buildWindowsEnvBlock(
+    const std::vector<std::pair<std::string, std::string>> &overrides) {
+    if (overrides.empty()) return {};
+    struct WideKeyLess {
+        bool operator()(const std::wstring &a, const std::wstring &b) const {
+            return toUpperWide(a) < toUpperWide(b);
+        }
+    };
+    std::map<std::wstring, std::wstring, WideKeyLess> merged;
+    if (LPWCH raw_env = ::GetEnvironmentStringsW()) {
+        for (const wchar_t *p = raw_env; *p != L'\0';) {
+            const std::wstring_view entry(p);
+            const size_t eq = entry.find(L'=', entry.starts_with(L'=') ? 1 : 0);
+            if (eq != std::wstring_view::npos && eq > 0) {
+                merged[std::wstring(entry.substr(0, eq))] = std::wstring(entry.substr(eq + 1));
+            }
+            p += entry.size() + 1;
+        }
+        ::FreeEnvironmentStringsW(raw_env);
+    }
+    for (const auto &[k, v] : overrides) {
+        const std::wstring wk = utf8ToWide(k);
+        if (wk.empty() || wk.find(L'=') != std::wstring::npos) continue;
+        merged[wk] = utf8ToWide(v);
+    }
+    std::vector<wchar_t> block;
+    for (const auto &[k, v] : merged) {
+        block.insert(block.end(), k.begin(), k.end());
+        block.push_back(L'=');
+        block.insert(block.end(), v.begin(), v.end());
+        block.push_back(L'\0');
+    }
+    if (block.empty()) block.push_back(L'\0');
+    block.push_back(L'\0');
+    return block;
+}
+
 class WinConPtyHost final : public IPtyHost {
 public:
     WinConPtyHost() = default;
@@ -130,10 +178,17 @@ public:
                                        "ConPTY attribute init failed");
         }
 
+        std::vector<wchar_t> env_block = buildWindowsEnvBlock(spec.env);
+        DWORD create_flags = EXTENDED_STARTUPINFO_PRESENT;
+        LPVOID env_ptr = nullptr;
+        if (!env_block.empty()) {
+            create_flags |= CREATE_UNICODE_ENVIRONMENT;
+            env_ptr = env_block.data();
+        }
         PROCESS_INFORMATION pi{};
         const BOOL ok = ::CreateProcessW(
             nullptr, wcmd.data(), nullptr, nullptr, FALSE,
-            EXTENDED_STARTUPINFO_PRESENT, nullptr,
+            create_flags, env_ptr,
             wcwd.empty() ? nullptr : wcwd.c_str(), &si.StartupInfo, &pi);
         ::DeleteProcThreadAttributeList(attr_list);
         if (!ok) {

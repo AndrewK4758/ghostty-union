@@ -54,10 +54,12 @@ class PairingAndRoomTest {
                 makeValidUri(relay = "ws%3A%2F%2Frelay.example.com")
             ).isFailure
         )
-        // Loopback ws:// rejected by default, allowed only when explicitly enabled for tests
+        // Loopback ws:// rejected by default, allowed only for 127.0.0.1 / [::1] when explicitly enabled
         val loopbackUri = makeValidUri(relay = "ws%3A%2F%2F127.0.0.1%3A8080")
         assertTrue(PairingUriValidator.parsePairingUri(loopbackUri, allowLoopbackWs = false).isFailure)
         assertTrue(PairingUriValidator.parsePairingUri(loopbackUri, allowLoopbackWs = true).isSuccess)
+        assertTrue(PairingUriValidator.validateRelayUrl("ws://[::1]:8080", allowLoopbackWs = true).isSuccess)
+        assertTrue(PairingUriValidator.validateRelayUrl("ws://localhost:8080", allowLoopbackWs = true).isFailure)
 
         // Userinfo, query, fragment, non-ASCII, and invalid port in relay rejected
         assertTrue(PairingUriValidator.validateRelayUrl("wss://user@relay.example.com").isFailure)

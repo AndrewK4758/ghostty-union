@@ -54,7 +54,9 @@ public enum PairingUriError: Error, Equatable, CustomStringConvertible, Sendable
 }
 
 public enum PairingUriValidator {
-    public static let maxUriLength = 2048
+    public static let pairingUriPrefix = "ghostty-union://pair/v1?"
+    public static let maxUriLength = 4096
+    public static let maxRelayUrlBytes = 2048
     public static let maxDirectEndpointBytes = 256
 
     public static func validateDirectEndpoint(_ raw: String) -> Bool {
@@ -92,19 +94,61 @@ public enum PairingUriValidator {
     }
 
     public static func validateRelayUrl(_ raw: String, allowLoopbackWs: Bool = false) -> Bool {
-        guard !raw.isEmpty, raw.utf8.count <= 512,
-              let comps = URLComponents(string: raw),
-              let scheme = comps.scheme?.lowercased(),
-              let host = comps.host, !host.isEmpty,
-              comps.user == nil, comps.password == nil, comps.fragment == nil else {
-            return false
+        guard !raw.isEmpty, raw.utf8.count <= maxRelayUrlBytes else { return false }
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if v <= 0x20 || v >= 0x7F { return false }
+            if v == 0x5C || v == 0x22 || v == 0x3C || v == 0x3E { return false } // \ " < >
         }
-        if scheme == "wss" { return true }
-        if allowLoopbackWs && scheme == "ws" {
-            let h = host.lowercased()
-            return h == "127.0.0.1" || h == "localhost" || h == "::1"
+        if raw.contains("?") || raw.contains("#") || raw.contains("@") { return false }
+        let isWss = raw.hasPrefix("wss://")
+        let isWs = raw.hasPrefix("ws://")
+        guard isWss || isWs else { return false }
+
+        let rest = raw.dropFirst(isWss ? 6 : 5)
+        let authority = rest.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+        guard !authority.isEmpty, !authority.contains("@") else { return false }
+        let host: Substring
+        if authority.hasPrefix("[") {
+            guard let closeIdx = authority.firstIndex(of: "]") else { return false }
+            let afterClose = authority.index(after: closeIdx)
+            if afterClose < authority.endIndex {
+                guard authority[afterClose] == ":" else { return false }
+                let portSub = authority[authority.index(after: afterClose)...]
+                guard isValidPort(portSub) else { return false }
+            }
+            host = authority[...closeIdx]
+        } else if let colonIdx = authority.lastIndex(of: ":") {
+            let portSub = authority[authority.index(after: colonIdx)...]
+            guard isValidPort(portSub) else { return false }
+            host = authority[..<colonIdx]
+            guard !host.contains(":") else { return false }
+        } else {
+            host = authority
+        }
+        guard !host.isEmpty else { return false }
+        if isWss { return true }
+        if allowLoopbackWs && isWs {
+            return host == "127.0.0.1" || host == "[::1]"
         }
         return false
+    }
+
+    private static func isValidPort(_ portSub: Substring) -> Bool {
+        guard !portSub.isEmpty, portSub.count <= 5,
+              portSub.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let port = Int(portSub), port >= 1, port <= 65535 else {
+            return false
+        }
+        return true
+    }
+
+    private static func percentDecode(_ raw: String) -> String? {
+        guard let decoded = raw.removingPercentEncoding else { return nil }
+        for scalar in decoded.unicodeScalars {
+            if scalar.value < 0x20 || scalar.value == 0x7F { return nil }
+        }
+        return decoded
     }
 
     public static func parse(_ rawUri: String, allowLoopbackWs: Bool = false) -> Result<ParsedPairingUri, PairingUriError> {
@@ -112,26 +156,41 @@ public enum PairingUriValidator {
         guard !trimmed.isEmpty, trimmed.utf8.count <= maxUriLength else {
             return .failure(.emptyOrTooLong)
         }
-        guard let comps = URLComponents(string: trimmed),
-              comps.scheme?.lowercased() == "ghostty-union",
-              comps.host?.lowercased() == "pair",
-              (comps.path.isEmpty || comps.path == "/") else {
+        guard trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }) else {
+            return .failure(.invalidSchemeOrHost)
+        }
+        guard trimmed.hasPrefix(pairingUriPrefix) else {
+            return .failure(.invalidSchemeOrHost)
+        }
+        let query = String(trimmed.dropFirst(pairingUriPrefix.count))
+        guard !query.isEmpty, !query.contains("#") else {
             return .failure(.invalidSchemeOrHost)
         }
 
+        let allowedKeys: Set<String> = ["relay", "admit", "pub", "secret", "name", "direct"]
         var params: [String: String] = [:]
-        for item in comps.queryItems ?? [] {
-            if params[item.name] != nil {
-                return .failure(.duplicateOrMissingParam(item.name))
+        for part in query.split(separator: "&", omittingEmptySubsequences: false) {
+            guard !part.isEmpty, let eqIdx = part.firstIndex(of: "=") else {
+                return .failure(.duplicateOrMissingParam("malformed"))
             }
-            params[item.name] = item.value ?? ""
+            let key = String(part[..<eqIdx])
+            let val = String(part[part.index(after: eqIdx)...])
+            guard !key.isEmpty, !val.isEmpty, allowedKeys.contains(key) else {
+                return .failure(.duplicateOrMissingParam(key))
+            }
+            if params[key] != nil {
+                return .failure(.duplicateOrMissingParam(key))
+            }
+            params[key] = val
         }
 
-        guard params["v"] == "1" else { return .failure(.invalidVersion) }
-        guard let relay = params["relay"], !relay.isEmpty else {
-            return .failure(.duplicateOrMissingParam("relay"))
+        for reqKey in ["relay", "admit", "pub", "secret", "name"] {
+            if params[reqKey] == nil {
+                return .failure(.duplicateOrMissingParam(reqKey))
+            }
         }
-        guard validateRelayUrl(relay, allowLoopbackWs: allowLoopbackWs) else {
+        guard let rawRelay = params["relay"], let relay = percentDecode(rawRelay),
+              validateRelayUrl(relay, allowLoopbackWs: allowLoopbackWs) else {
             return .failure(.invalidRelayUrl)
         }
         guard let admitB64 = params["admit"], let admitBytes = decodeBase64Url32(admitB64) else {
@@ -140,16 +199,19 @@ public enum PairingUriValidator {
         guard let pubB64 = params["pub"], decodeBase64Url32(pubB64) != nil else {
             return .failure(.invalidKeyOrSecret("pub"))
         }
-        guard let secB64 = params["sec"], decodeBase64Url32(secB64) != nil else {
-            return .failure(.invalidKeyOrSecret("sec"))
+        guard let secB64 = params["secret"], decodeBase64Url32(secB64) != nil else {
+            return .failure(.invalidKeyOrSecret("secret"))
         }
-        guard let host = params["host"], !host.isEmpty, host.utf8.count <= 64,
-              host.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }) else {
+        guard let rawName = params["name"], let hostName = percentDecode(rawName),
+              !hostName.isEmpty, hostName.utf8.count <= 64 else {
             return .failure(.invalidHostName)
         }
-        let direct = params["direct"] ?? ""
-        if !direct.isEmpty && !validateDirectEndpoint(direct) {
-            return .failure(.invalidDirectEndpoint)
+        var direct = ""
+        if let rawDirect = params["direct"] {
+            guard let decodedDirect = percentDecode(rawDirect), validateDirectEndpoint(decodedDirect) else {
+                return .failure(.invalidDirectEndpoint)
+            }
+            direct = decodedDirect
         }
 
         let admitHex = admitBytes.map { String(format: "%02x", $0) }.joined()
@@ -158,7 +220,7 @@ public enum PairingUriValidator {
             admitHex64: admitHex,
             hostStaticPubB64Url: pubB64,
             roomSecretB64Url: secB64,
-            hostName: host,
+            hostName: hostName,
             directEndpoint: direct
         ))
     }
@@ -171,6 +233,13 @@ public enum PairingUriValidator {
                   ($0.value >= 48 && $0.value <= 57) ||
                   $0 == "-" || $0 == "_"
               }) else {
+            return nil
+        }
+        // Reject non-canonical trailing bits (2 unused LSBs in the 43rd base64url char).
+        guard let lastChar = b64url.last else { return nil }
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        guard let lastIdx = alphabet.firstIndex(of: lastChar),
+              (alphabet.distance(from: alphabet.startIndex, to: lastIdx) & 0x03) == 0 else {
             return nil
         }
         var std = b64url.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")

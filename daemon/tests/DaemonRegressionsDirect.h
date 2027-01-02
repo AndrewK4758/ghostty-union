@@ -305,6 +305,27 @@ inline void testRemotePaneManageGuardsAndHeadlessSpawn() {
     DAEMON_CHECK(rej_f.ok() && std::holds_alternative<proto::ErrorFrame>(rej_f.value()) &&
                  std::get<proto::ErrorFrame>(rej_f.value()).code == proto::ErrorCode::AuthRejected);
 
+    // 1b. Replaying Noise_IK Msg1 with non-mutating inner payload on an already-authenticated direct peer must NOT dispatch.
+    {
+        proto::NoisePeerSession replay_cli(proto::NoiseRole::Initiator, phone_kp, {host_pub});
+        auto smuggled_ping = proto::encodeFrame(proto::PingFrame{99999u}).value();
+        auto ik_msg1 = replay_cli.startIK(host_pub, smuggled_ping);
+        DAEMON_CHECK(ik_msg1.ok());
+        DAEMON_CHECK(sendFramed(s, ik_msg1.value()));
+        // Drain Noise_IK Msg2 response (tag 0x02).
+        DAEMON_CHECK(recvFramed(s, tmp, &server));
+        DAEMON_CHECK(!tmp.empty() && tmp[0] == static_cast<uint8_t>(proto::OuterMessageType::NoiseIK));
+        // Send a confirmed NoiseTransport Ping(100000); the very next frame must be Pong(100000), never Pong(99999).
+        auto real_ping = cli.encryptTransport(proto::encodeFrame(proto::PingFrame{100000u}).value()).value();
+        DAEMON_CHECK(sendFramed(s, real_ping));
+        DAEMON_CHECK(recvFramed(s, tmp, &server));
+        auto p_hr = cli.handleOuterMessage(tmp);
+        DAEMON_CHECK(p_hr.ok() && p_hr.value().inner_frame_bytes.has_value());
+        auto p_f = proto::decodeFrame(*p_hr.value().inner_frame_bytes);
+        DAEMON_CHECK(p_f.ok() && std::holds_alternative<proto::PongFrame>(p_f.value()) &&
+                     std::get<proto::PongFrame>(p_f.value()).nonce == 100000u);
+    }
+
     // 2. Unit test sessionStore headless spawn, alive CloseExitedPane rejection, and cleanup after exit.
     auto created = server.sessionStore().spawnRemoteManagedPane(
         proto::PaneManageFrame{proto::PaneManageOp::CreateTab, "", 80, 24, false});

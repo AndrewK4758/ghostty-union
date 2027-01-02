@@ -29,6 +29,7 @@ enum class FrameType : uint8_t {
     Error = 0x0E,
     RotatePrepare = 0x0F,
     PaneManage = 0x10,
+    PaneNotification = 0x11,
 
     LocalSpawnPane = 0x80,
     LocalPaneMeta = 0x81,
@@ -66,6 +67,12 @@ enum class PaneManageOp : uint8_t {
     CreateTab = 0,
     SplitPane = 1,
     CloseExitedPane = 2,
+};
+
+enum class PaneNotificationKind : uint8_t {
+    CommandFinished = 0,
+    NeedsAttention = 1,
+    TerminalNotification = 2,
 };
 
 enum class PairControlOp : uint8_t {
@@ -106,6 +113,8 @@ inline constexpr size_t kDefaultSeqRingCapacityBytes = 4194304;// 4 MiB
 inline constexpr size_t kContinuationMaxBytes = 1048576;       // 1 MiB
 inline constexpr uint64_t kMobileKittyImageStorageLimitBytes = 16777216; // 16 MiB
 inline constexpr size_t kMaxErrorReasonBytes = 512;
+inline constexpr size_t kMaxNotificationTitleBytes = 128;
+inline constexpr size_t kMaxNotificationBodyBytes = 256;
 inline constexpr size_t kMaxTitleBytes = 512;
 inline constexpr size_t kMaxTabIdBytes = 64;
 inline constexpr size_t kMaxTabTitleBytes = 512;
@@ -152,7 +161,7 @@ inline constexpr bool isSupportedCodec(uint8_t codec) noexcept {
 }
 
 inline constexpr bool isRemoteWireFrameType(uint8_t raw) noexcept {
-    return raw >= 0x01 && raw <= 0x10;
+    return raw >= 0x01 && raw <= 0x11;
 }
 
 inline constexpr bool isLocalIpcFrameType(uint8_t raw) noexcept {

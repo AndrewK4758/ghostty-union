@@ -47,6 +47,7 @@ import com.ghosttyunion.android.input.QuickKeyItem
 import com.ghosttyunion.android.input.QuickKeyStripConfig
 import com.ghosttyunion.android.storage.AccessoryBarMode
 import com.ghosttyunion.android.storage.MobileUiPreferences
+import com.ghosttyunion.android.storage.NotificationSettings
 import com.ghosttyunion.android.storage.TerminalDisplaySettings
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -56,6 +57,8 @@ import kotlin.math.roundToInt
 fun MobileSettingsSheet(
     allowScreenshots: Boolean,
     onAllowScreenshotsChange: (Boolean) -> Unit,
+    notificationSettings: NotificationSettings = NotificationSettings(),
+    onNotificationSettingsChange: (NotificationSettings) -> Unit = {},
     displaySettings: TerminalDisplaySettings = TerminalDisplaySettings(),
     zoomFactor: Float = 1f,
     quickKeyStripConfig: QuickKeyStripConfig = QuickKeyStripConfig.defaultConfig(),
@@ -527,6 +530,105 @@ fun MobileSettingsSheet(
                     }
                 }
             }
+
+            HorizontalDivider(color = Color(0xFF2A3140))
+
+            Text(
+                text = "Notifications",
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+            )
+            NotificationToggleRow(
+                title = "Enable terminal notifications",
+                subtitle = "Post Android alerts when actions complete or panes need input.",
+                checked = notificationSettings.notificationsEnabled,
+                switchColors = switchColors,
+                onToggle = {
+                    onNotificationSettingsChange(
+                        notificationSettings.copy(notificationsEnabled = !notificationSettings.notificationsEnabled)
+                    )
+                }
+            )
+            NotificationToggleRow(
+                title = "Action finished alerts",
+                subtitle = "Notify when long-running commands finish, fail, or a pane exits.",
+                checked = notificationSettings.notifyActionFinished,
+                enabled = notificationSettings.notificationsEnabled,
+                switchColors = switchColors,
+                onToggle = {
+                    onNotificationSettingsChange(
+                        notificationSettings.copy(notifyActionFinished = !notificationSettings.notifyActionFinished)
+                    )
+                }
+            )
+            NotificationToggleRow(
+                title = "Needs human action alerts",
+                subtitle = "Notify on terminal bell, secure input prompts, or OSC 9/777 alerts.",
+                checked = notificationSettings.notifyNeedsAttention,
+                enabled = notificationSettings.notificationsEnabled,
+                switchColors = switchColors,
+                onToggle = {
+                    onNotificationSettingsChange(
+                        notificationSettings.copy(notifyNeedsAttention = !notificationSettings.notifyNeedsAttention)
+                    )
+                }
+            )
+            NotificationToggleRow(
+                title = "Keep alerts while screen is off",
+                subtitle = "Keep the session connected when locked (uses more battery).",
+                checked = notificationSettings.keepAlertsOnScreenOff,
+                enabled = notificationSettings.notificationsEnabled,
+                switchColors = switchColors,
+                onToggle = {
+                    onNotificationSettingsChange(
+                        notificationSettings.copy(keepAlertsOnScreenOff = !notificationSettings.keepAlertsOnScreenOff)
+                    )
+                }
+            )
         }
+    }
+}
+
+@Composable
+private fun NotificationToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    switchColors: androidx.compose.material3.SwitchColors,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onToggle() }
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = if (enabled) Color.White else Color(0xFF6B7280),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = Color(0xFF9AA4B2),
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = { onToggle() },
+            colors = switchColors
+        )
     }
 }

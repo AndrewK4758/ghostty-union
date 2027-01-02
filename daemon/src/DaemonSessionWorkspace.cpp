@@ -150,7 +150,26 @@ MetaPollResult DaemonSessionStore::pollMetaAndWorkspaceChanges(bool force_all) {
         (void)it->second->pollProcessExit();
         const auto snap = it->second->snapshotMeta();
         auto prev_meta = last_meta_.find(id);
-        if (force_all || prev_meta == last_meta_.end() || !metaEqual(prev_meta->second, snap.meta)) {
+        const bool had_prev = (prev_meta != last_meta_.end());
+        const bool prev_echo_off = had_prev ? prev_meta->second.echo_off_canonical : false;
+        if (!prev_echo_off && snap.meta.echo_off_canonical && snap.alive &&
+            snap.meta.prompt_state == proto::PromptState::Running) {
+            out.notifications.push_back(proto::PaneNotificationFrame{
+                id,
+                proto::PaneNotificationKind::NeedsAttention,
+                false,
+                0,
+                "Input required",
+                "Terminal is waiting for secure input",
+                next_notification_event_id_++,
+            });
+        }
+        auto drained = it->second->drainNotifications();
+        for (auto &n : drained) {
+            n.event_id = next_notification_event_id_++;
+            out.notifications.push_back(std::move(n));
+        }
+        if (force_all || !had_prev || !metaEqual(prev_meta->second, snap.meta)) {
             last_meta_[id] = snap.meta;
             out.meta_updates.push_back(snap.meta);
         }
@@ -163,6 +182,13 @@ MetaPollResult DaemonSessionStore::pollMetaAndWorkspaceChanges(bool force_all) {
         }
     }
     return out;
+}
+
+void DaemonSessionStore::setMinCommandNotifyMs(uint32_t ms) noexcept {
+    min_command_notify_ms_ = ms;
+    for (auto &[_, pane] : panes_) {
+        if (pane) pane->setMinCommandNotifyMs(ms);
+    }
 }
 
 std::vector<proto::LocalPaneMetaFrame> DaemonSessionStore::pollExitedAndMeta(bool force_all) {

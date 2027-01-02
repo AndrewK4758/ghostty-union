@@ -366,7 +366,7 @@ struct SessionView: View {
         case "paste":
             #if canImport(UIKit)
             if let clip = UIPasteboard.general.string, !clip.isEmpty {
-                viewModel.submitPrompt(clip)
+                viewModel.sendClipboardPaste(clip, allowUnsafe: false)
             }
             #endif
         default: break

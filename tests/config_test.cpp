@@ -1,4 +1,5 @@
 #include "AppConfig.h"
+#include "AppConfigMobileParser.h"
 #include "AppConfigWatcher.h"
 
 #include <QDir>
@@ -387,6 +388,13 @@ private Q_SLOTS:
         QVERIFY(atomicWriteFile(path, "[config]\nauto_reload = false\n[font]\nsize = 16.0\n"));
         QTest::qWait(400);
         QCOMPARE(spy.count(), 1);
+    }
+
+    void testRelayUrlRejectsLocalhostWs() {
+        QVERIFY(GhosttyUnionConfig::Detail::isValidRelayUrl(QStringLiteral("ws://127.0.0.1:8080"), true));
+        QVERIFY(GhosttyUnionConfig::Detail::isValidRelayUrl(QStringLiteral("ws://[::1]:8080"), true));
+        QVERIFY(!GhosttyUnionConfig::Detail::isValidRelayUrl(QStringLiteral("ws://localhost:8080"), true));
+        QVERIFY(!GhosttyUnionConfig::Detail::isValidRelayUrl(QStringLiteral("ws://127.0.0.1:8080"), false));
     }
 
 private:
