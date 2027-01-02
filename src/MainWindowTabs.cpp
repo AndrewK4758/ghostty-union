@@ -30,6 +30,7 @@
 #include <QClipboard>
 #include <QDialog>
 #include <QDir>
+#include <QGuiApplication>
 #include <QMenu>
 #include <QPushButton>
 #include <QSignalBlocker>

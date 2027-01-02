@@ -1,6 +1,8 @@
 #include "MainWindowTabChrome.h"
 #include "ThemePalette.h"
 
+#include <QAbstractAnimation>
+#include <QCoreApplication>
 #include <QEasingCurve>
 #include <QFontMetrics>
 #include <QImage>

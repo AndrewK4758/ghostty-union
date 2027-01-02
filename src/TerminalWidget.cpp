@@ -24,6 +24,7 @@
 #include <QDir>
 #include <QEasingCurve>
 #include <QFileInfo>
+#include <QProcess>
 #include <QProcessEnvironment>
 #include <QSocketNotifier>
 #include <QStandardPaths>

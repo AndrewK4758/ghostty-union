@@ -30,14 +30,17 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFont>
 #include <QLinearGradient>
 #include <QMap>
+#include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPainter>
 #include <QRadialGradient>
+#include <QRegularExpression>
 #include <QTimer>
 #include <QUrl>
 
