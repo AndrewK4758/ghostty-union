@@ -77,9 +77,9 @@ class DeviceKeystoreStore(
     private val storeFile: File,
     private val crypto: KeystoreCryptoEngine,
     private val onEvent: (ObservabilityEvent) -> Unit = {}
-) {
+) : HostProfileStore {
     @Synchronized
-    fun loadProfiles(): Result<List<PairedHostProfile>> {
+    override fun loadProfiles(): Result<List<PairedHostProfile>> {
         if (Files.isSymbolicLink(storeFile.toPath())) {
             emitStoreFailure("store_file_is_symlink")
             return Result.failure(SecurityException("profile store must not be a symlink"))
@@ -105,7 +105,7 @@ class DeviceKeystoreStore(
     }
 
     @Synchronized
-    fun saveProfile(profile: PairedHostProfile): Result<Unit> {
+    override fun saveProfile(profile: PairedHostProfile): Result<Unit> {
         val current = loadProfiles().getOrElse { return Result.failure(it) }
         val priorMatch = current.firstOrNull {
             it.hostId == profile.hostId ||
@@ -124,7 +124,7 @@ class DeviceKeystoreStore(
     }
 
     @Synchronized
-    fun updateDirectEndpoint(hostId: String, directEndpoint: String): Result<Unit> {
+    override fun updateDirectEndpoint(hostId: String, directEndpoint: String): Result<Unit> {
         val current = loadProfiles().getOrElse { return Result.failure(it) }
         if (current.none { it.hostId == hostId }) {
             return Result.failure(NoSuchElementException("unknown hostId"))
@@ -136,7 +136,7 @@ class DeviceKeystoreStore(
     }
 
     @Synchronized
-    fun removeProfile(hostId: String): Result<Unit> {
+    override fun removeProfile(hostId: String): Result<Unit> {
         val current = loadProfiles().getOrElse { return Result.failure(it) }
         val updated = current.filterNot { it.hostId == hostId }
         return writeProfilesAtomic(updated)
