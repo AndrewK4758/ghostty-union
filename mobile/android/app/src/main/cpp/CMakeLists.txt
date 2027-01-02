@@ -38,22 +38,15 @@ endif()
 
 add_subdirectory("${REPO_ROOT}/libs/proto" "${CMAKE_CURRENT_BINARY_DIR}/proto_build")
 
-add_library(ghostty_union_android_core STATIC
-    ProtoBridge.cpp
-    TerminalBridge.cpp
-    TerminalMouseEncoder.cpp
-    TerminalRenderPacker.cpp
-)
-target_compile_features(ghostty_union_android_core PUBLIC cxx_std_20)
-target_include_directories(ghostty_union_android_core PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}"
-)
-target_link_libraries(ghostty_union_android_core PUBLIC
-    ghostty-union-proto
-)
-target_compile_options(ghostty_union_android_core PRIVATE
-    -Wall -Wextra -Wpedantic
-)
+if(ANDROID)
+    set(GHOSTTY_UNION_MOBILE_CORE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+else()
+    enable_testing()
+    option(GHOSTTY_UNION_ANDROID_HOST_TESTS "Build host bridge and loopback E2E tests" ON)
+    set(GHOSTTY_UNION_MOBILE_CORE_BUILD_TESTS "${GHOSTTY_UNION_ANDROID_HOST_TESTS}" CACHE BOOL "" FORCE)
+endif()
+
+add_subdirectory("${REPO_ROOT}/libs/mobile-core" "${CMAKE_CURRENT_BINARY_DIR}/mobile_core_build")
 
 if(ANDROID)
     find_library(ANDROID_LOG_LIB log REQUIRED)
@@ -62,7 +55,7 @@ if(ANDROID)
     )
     target_compile_features(ghostty_union_jni PRIVATE cxx_std_20)
     target_link_libraries(ghostty_union_jni PRIVATE
-        ghostty_union_android_core
+        ghostty-union-mobile-core
         "${ANDROID_LOG_LIB}"
     )
     target_compile_options(ghostty_union_jni PRIVATE
@@ -72,11 +65,9 @@ if(ANDROID)
         -Wl,-z,max-page-size=16384
     )
 else()
-    enable_testing()
-    option(GHOSTTY_UNION_ANDROID_HOST_TESTS "Build host bridge and loopback E2E tests" ON)
     if(GHOSTTY_UNION_ANDROID_HOST_TESTS)
         add_executable(android_bridge_test tests/android_bridge_test.cpp)
-        target_link_libraries(android_bridge_test PRIVATE ghostty_union_android_core)
+        target_link_libraries(android_bridge_test PRIVATE ghostty-union-mobile-core)
         target_compile_options(android_bridge_test PRIVATE -Wall -Wextra -Wpedantic)
         add_test(NAME android_bridge_test COMMAND android_bridge_test)
 
@@ -86,7 +77,7 @@ else()
 
         add_executable(android_e2e_test tests/android_e2e_test.cpp)
         target_link_libraries(android_e2e_test PRIVATE
-            ghostty_union_android_core
+            ghostty-union-mobile-core
             ghostty-union-daemon-lib
             ghostty-union-relay-lib
         )

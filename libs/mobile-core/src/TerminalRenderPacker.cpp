@@ -1,11 +1,11 @@
-#include "TerminalBridge.h"
+#include "ghostty_union_mobile_core/TerminalBridge.h"
 
 #include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
 
-namespace ghostty_union::android_bridge {
+namespace ghostty_union::mobile_core {
 
 namespace {
 
@@ -267,4 +267,4 @@ proto::Result<std::vector<uint8_t>> TerminalBridge::packRenderFrame() {
     return out;
 }
 
-} // namespace ghostty_union::android_bridge
+} // namespace ghostty_union::mobile_core

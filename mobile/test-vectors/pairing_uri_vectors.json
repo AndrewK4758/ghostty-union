@@ -1,0 +1,111 @@
+{
+  "valid": [
+    {
+      "name": "wss_basic_no_direct",
+      "uri": "ghostty-union://pair/v1?relay=wss%3A%2F%2Frelay.example.com&admit=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA&pub=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&secret=QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A&name=Workstation",
+      "allow_loopback_ws": false,
+      "relay_url": "wss://relay.example.com",
+      "admit_hex64": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "host_pub_b64url": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+      "room_secret_b64url": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A",
+      "host_name": "Workstation",
+      "direct_endpoint": "",
+      "epoch": 100,
+      "expected_room_id": "e29d86ee00f64a7bb56f9291ffaef4d4",
+      "expected_room_token": "6e0d1e6f44875c4d4c0f09c2da50b2e49b60aea78e4c63a7e0c3f79ad4d655a9"
+    },
+    {
+      "name": "wss_with_direct_and_space_name",
+      "uri": "ghostty-union://pair/v1?relay=wss%3A%2F%2Frelay.example.com%2Fv1%2Frelay&admit=ERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzA&pub=MTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpLTE1OT1A&secret=UVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3A&name=Arch%20Laptop&direct=192.168.50.10%3A39471",
+      "allow_loopback_ws": false,
+      "relay_url": "wss://relay.example.com/v1/relay",
+      "admit_hex64": "1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30",
+      "host_pub_b64url": "MTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpLTE1OT1A",
+      "room_secret_b64url": "UVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3A",
+      "host_name": "Arch Laptop",
+      "direct_endpoint": "192.168.50.10:39471",
+      "epoch": 500000,
+      "expected_room_id": "c007cba93c5aeeaf105ab577e4e1d5aa",
+      "expected_room_token": "cb47f17b479a0b480d6b3c1c4dad0ae790bbaf55af4cf6d686c2c0fb7c6a3e80"
+    },
+    {
+      "name": "loopback_ws_allowed",
+      "uri": "ghostty-union://pair/v1?relay=ws%3A%2F%2F127.0.0.1%3A8080&admit=YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A&pub=cXJzdHV2d3h5ent8fX5_gIGCg4SFhoeIiYqLjI2Oj5A&secret=gYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6A&name=LocalDev",
+      "allow_loopback_ws": true,
+      "relay_url": "ws://127.0.0.1:8080",
+      "admit_hex64": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
+      "host_pub_b64url": "cXJzdHV2d3h5ent8fX5_gIGCg4SFhoeIiYqLjI2Oj5A",
+      "room_secret_b64url": "gYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6A",
+      "host_name": "LocalDev",
+      "direct_endpoint": "",
+      "epoch": 42,
+      "expected_room_id": "d6c8bd266ea99e05f73eacec5ac248c6",
+      "expected_room_token": "d4d41fc2f84ec5e674bbceb86d193cb5d9296456f1e8b168117b5626a6083cae"
+    },
+    {
+      "name": "wss_with_ipv6_direct",
+      "uri": "ghostty-union://pair/v1?relay=wss%3A%2F%2Frelay.example.org%3A8443%2Fws&admit=kZKTlJWWl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7A&pub=oaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8A&secret=sbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9A&name=HomeNAS&direct=%5Bfd00%3A%3A1%5D%3A39471",
+      "allow_loopback_ws": false,
+      "relay_url": "wss://relay.example.org:8443/ws",
+      "admit_hex64": "9192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0",
+      "host_pub_b64url": "oaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8A",
+      "room_secret_b64url": "sbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9A",
+      "host_name": "HomeNAS",
+      "direct_endpoint": "[fd00::1]:39471",
+      "epoch": 999,
+      "expected_room_id": "f596aa6411817fefabe6b73ce3bd2c00",
+      "expected_room_token": "c1b1ff54df572e137485eb2a21344471ea0e4f76fd0a54d928ec713bbccdab17"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "wrong_scheme",
+      "uri": "https://pair/v1?relay=wss%3A%2F%2Frelay.example.com&admit=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&pub=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&secret=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&name=Host",
+      "allow_loopback_ws": false
+    },
+    {
+      "name": "wrong_version",
+      "uri": "ghostty-union://pair/v2?relay=wss%3A%2F%2Frelay.example.com&admit=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&pub=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&secret=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&name=Host",
+      "allow_loopback_ws": false
+    },
+    {
+      "name": "cleartext_non_loopback_ws",
+      "uri": "ghostty-union://pair/v1?relay=ws%3A%2F%2Frelay.example.com&admit=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&pub=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&secret=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&name=Host",
+      "allow_loopback_ws": false
+    },
+    {
+      "name": "loopback_ws_disallowed",
+      "uri": "ghostty-union://pair/v1?relay=ws%3A%2F%2F127.0.0.1%3A8080&admit=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&pub=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&secret=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&name=Host",
+      "allow_loopback_ws": false
+    },
+    {
+      "name": "missing_secret",
+      "uri": "ghostty-union://pair/v1?relay=wss%3A%2F%2Frelay.example.com&admit=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&pub=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&name=Host",
+      "allow_loopback_ws": false
+    },
+    {
+      "name": "duplicate_relay",
+      "uri": "ghostty-union://pair/v1?relay=wss%3A%2F%2Fa.example.com&relay=wss%3A%2F%2Fb.example.com&admit=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&pub=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&secret=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&name=Host",
+      "allow_loopback_ws": false
+    },
+    {
+      "name": "padded_short_key",
+      "uri": "ghostty-union://pair/v1?relay=wss%3A%2F%2Frelay.example.com&admit=AAAA&pub=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&secret=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&name=Host",
+      "allow_loopback_ws": false
+    },
+    {
+      "name": "invalid_direct_endpoint",
+      "uri": "ghostty-union://pair/v1?relay=wss%3A%2F%2Frelay.example.com&admit=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&pub=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&secret=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&name=Host&direct=bad-endpoint",
+      "allow_loopback_ws": false
+    },
+    {
+      "name": "host_name_too_long",
+      "uri": "ghostty-union://pair/v1?relay=wss%3A%2F%2Frelay.example.com&admit=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&pub=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&secret=ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A&name=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "allow_loopback_ws": false
+    }
+  ],
+  "direct_endpoints": {
+    "valid": ["192.168.50.10:39471", "[fd00::1]:39471", "devbox.local:44443"],
+    "invalid": ["", "no-port", "192.168.1.1:0", "192.168.1.1:70000", "host/path:39471", "192.168.1.1:abc"]
+  }
+}

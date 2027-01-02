@@ -1,19 +1,12 @@
-#include "ProtoBridge.h"
+#include "ghostty_union_mobile_core/ProtoBridge.h"
 
 #include <cstring>
 
 #include <ghostty/vt/version.h>
 
-namespace ghostty_union::android_bridge {
+namespace ghostty_union::mobile_core {
 
 namespace {
-
-void wipeString(std::string &s) noexcept {
-    if (!s.empty()) {
-        proto::secureZero(s.data(), s.size());
-        s.clear();
-    }
-}
 
 proto::Result<proto::Key32> decodeKey32B64Url(std::string_view b64) {
     auto bytes = proto::base64UrlDecodeNoPad(b64, proto::kDhKeyBytes);
@@ -26,12 +19,12 @@ proto::Result<proto::Key32> decodeKey32B64Url(std::string_view b64) {
 } // namespace
 
 ParsedPairingInfo::~ParsedPairingInfo() {
-    wipeString(admit_hex64);
-    wipeString(room_secret_b64url);
+    proto::secureWipeString(admit_hex64);
+    proto::secureWipeString(room_secret_b64url);
 }
 
 GeneratedKeypairB64::~GeneratedKeypairB64() {
-    wipeString(private_key_b64url);
+    proto::secureWipeString(private_key_b64url);
 }
 
 proto::Result<ParsedPairingInfo> parsePairingUriBridge(
@@ -54,7 +47,12 @@ proto::Result<ParsedPairingInfo> parsePairingUriBridge(
     out.host_pub_b64url = std::move(pub_b64.value());
     out.room_secret_b64url = std::move(sec_b64.value());
     out.host_name = std::move(parsed.value().host_name);
+    out.direct_endpoint = std::move(parsed.value().direct_endpoint);
     return out;
+}
+
+bool validateDirectEndpointBridge(std::string_view endpoint) {
+    return proto::validateDirectEndpoint(endpoint).ok();
 }
 
 proto::Result<GeneratedKeypairB64> generateClientKeypairBridge() {
@@ -245,7 +243,8 @@ proto::Result<std::vector<uint8_t>> encodePaneAttachBridge(
     std::string_view pane_id,
     uint64_t last_seen_seq,
     std::string_view client_instance_id,
-    bool force_formatter) {
+    bool force_formatter,
+    uint64_t last_applied_input_seq) {
     proto::PaneAttachFrame f;
     f.pane_id = std::string(pane_id);
     f.last_seen_seq = last_seen_seq;
@@ -253,6 +252,7 @@ proto::Result<std::vector<uint8_t>> encodePaneAttachBridge(
     f.supported_codecs = proto::kCodecBitRaw | proto::kCodecBitZlib;
     f.client_instance_id = std::string(client_instance_id);
     f.force_formatter = force_formatter;
+    f.last_applied_input_seq = last_applied_input_seq;
     return proto::encodeFrame(f);
 }
 
@@ -290,6 +290,26 @@ proto::Result<std::vector<uint8_t>> encodeLeaseReleaseBridge(
     return proto::encodeFrame(proto::LeaseReleaseFrame{std::string(pane_id), lease_epoch});
 }
 
+proto::Result<std::vector<uint8_t>> encodePaneManageBridge(
+    proto::PaneManageOp op,
+    std::string_view target_pane_id,
+    uint16_t cols,
+    uint16_t rows,
+    bool split_vertical) {
+    proto::PaneManageFrame f;
+    f.op = op;
+    f.target_pane_id = std::string(target_pane_id);
+    f.cols = cols;
+    f.rows = rows;
+    f.split_vertical = split_vertical;
+    return proto::encodeFrame(f);
+}
+
+proto::Result<std::vector<uint8_t>> encodePaneNotificationBridge(
+    const proto::PaneNotificationFrame &frame) {
+    return proto::encodeFrame(frame);
+}
+
 proto::Result<std::vector<uint8_t>> encodePingBridge(uint64_t nonce) {
     return proto::encodeFrame(proto::PingFrame{nonce});
 }
@@ -306,4 +326,4 @@ proto::Result<proto::FrameVariant> decodeRemoteFrameBridge(
     return proto::decodeFrame(inner_bytes);
 }
 
-} // namespace ghostty_union::android_bridge
+} // namespace ghostty_union::mobile_core

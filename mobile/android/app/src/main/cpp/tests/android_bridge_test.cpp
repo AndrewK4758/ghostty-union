@@ -1,5 +1,5 @@
-#include "ProtoBridge.h"
-#include "TerminalBridge.h"
+#include "ghostty_union_mobile_core/ProtoBridge.h"
+#include "ghostty_union_mobile_core/TerminalBridge.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +17,7 @@
 #include "ghostty_union_proto/ZlibCodec.h"
 
 using namespace ghostty_union;
-using namespace ghostty_union::android_bridge;
+using namespace ghostty_union::mobile_core;
 
 namespace {
 
@@ -69,6 +69,7 @@ void testPairingAndRoomDerivation() {
     p.room_derivation_secret.resize(32);
     for (size_t i = 0; i < 32; ++i) p.room_derivation_secret.data()[i] = static_cast<uint8_t>(0xA0 + i);
     p.host_name = "workstation";
+    p.direct_endpoint = "192.168.50.10:39471";
 
     auto uri = proto::serializePairingUri(p);
     CHECK(uri.ok());
@@ -78,6 +79,7 @@ void testPairingAndRoomDerivation() {
     CHECK(parsed.value().relay_url == "wss://relay.example.com");
     CHECK(parsed.value().admit_hex64.size() == 64);
     CHECK(parsed.value().host_name == "workstation");
+    CHECK(parsed.value().direct_endpoint == "192.168.50.10:39471");
 
     // Non-loopback ws:// must fail closed.
     std::string bad_ws = uri.value();

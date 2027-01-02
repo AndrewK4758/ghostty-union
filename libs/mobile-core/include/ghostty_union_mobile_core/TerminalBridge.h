@@ -11,7 +11,7 @@
 #include "ghostty_union_proto/Error.h"
 #include "ghostty_union_proto/SnapshotCodec.h"
 
-namespace ghostty_union::android_bridge {
+namespace ghostty_union::mobile_core {
 
 class TerminalBridge {
 public:
@@ -85,4 +85,4 @@ private:
     uint64_t suppressed_write_pty_count_{0};
 };
 
-} // namespace ghostty_union::android_bridge
+} // namespace ghostty_union::mobile_core

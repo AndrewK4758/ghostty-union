@@ -1,10 +1,10 @@
-#include "TerminalBridge.h"
+#include "ghostty_union_mobile_core/TerminalBridge.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <vector>
 
-namespace ghostty_union::android_bridge {
+namespace ghostty_union::mobile_core {
 
 namespace {
 
@@ -144,4 +144,4 @@ proto::Result<std::vector<uint8_t>> TerminalBridge::encodeMouseEvent(uint8_t act
     return std::vector<uint8_t>(buf, buf + written);
 }
 
-} // namespace ghostty_union::android_bridge
+} // namespace ghostty_union::mobile_core
