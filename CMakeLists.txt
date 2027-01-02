@@ -55,7 +55,13 @@ if(NOT TARGET ghostty-vt::ghostty-vt)
     )
 endif()
 
-add_library(ghostty-union-core STATIC
+if(MSVC)
+    set(GHOSTTY_UNION_WARN_FLAGS /W4 /permissive- /Zc:__cplusplus)
+else()
+    set(GHOSTTY_UNION_WARN_FLAGS -Wall -Wextra -Wpedantic)
+endif()
+
+add_library(ghostty-union-domain STATIC
     src/AppConfig.cpp
     src/AppConfig.h
     src/AppConfigParser.cpp
@@ -64,174 +70,206 @@ add_library(ghostty-union-core STATIC
     src/AppConfigWatcher.h
     src/CommandFilter.cpp
     src/CommandFilter.h
-    src/CommandPaletteOverlay.cpp
-    src/CommandPaletteOverlay.h
-    src/CommandTracker.cpp
-    src/CommandTracker.h
-    src/CommandTrackerGrid.cpp
-    src/CommandTrackerGrid.h
-    src/ConfigBannerWidget.cpp
-    src/ConfigBannerWidget.h
     src/ConfigHelpContent.cpp
     src/ConfigHelpContent.h
-    src/ConfigHelpWidget.cpp
-    src/ConfigHelpWidget.h
-    src/ContextMenuBuilder.cpp
-    src/ContextMenuBuilder.h
     src/GhosttyThemeLoader.cpp
     src/GhosttyThemeLoader.h
-    src/MainWindow.cpp
-    src/MainWindow.h
-    src/PaneCommandOverlay.cpp
-    src/PaneCommandOverlay.h
-    src/PaneHistory.cpp
-    src/PaneHistory.h
-    src/SavedCommandsDialog.cpp
-    src/SavedCommandsDialog.h
-    src/SessionState.cpp
-    src/SessionState.h
-    src/SystemTrayController.cpp
-    src/SystemTrayController.h
-    src/ShellIntegrationScripts.cpp
-    src/ShellIntegrationScripts.h
-    src/ShellLauncher.cpp
-    src/ShellLauncher.h
-    src/ShellLauncherCwd.cpp
-    src/ShellProfile.cpp
-    src/ShellProfile.h
-    src/ShellProfileConfig.cpp
-    src/ShellProfileDiscovery.cpp
-    src/StatsBarWidget.cpp
-    src/StatsBarWidget.h
-    src/VpnBackend.h
-    src/VpnCardPainter.cpp
-    src/VpnCardPainter.h
-    src/VpnManager.cpp
-    src/VpnManager.h
-    src/VpnParsers.cpp
-    src/VpnPopupStyle.h
-    src/VpnPopupWidget.cpp
-    src/VpnPopupWidget.h
-    src/VpnTypes.h
-    src/TerminalTabPane.cpp
-    src/TerminalTabPane.h
-    src/TerminalWidget.cpp
-    src/TerminalWidget.h
-    src/TerminalLink.cpp
-    src/TerminalLink.h
-    src/TerminalLinkLauncher.cpp
-    src/TerminalLinkLauncher.h
-    src/TerminalSearchBar.cpp
-    src/TerminalSearchBar.h
-    src/TerminalVtConfig.cpp
-    src/TerminalVtConfig.h
-    src/KeyMap.cpp
-    src/KeyMap.h
     src/KeybindChord.cpp
     src/KeybindPresets.cpp
     src/KeybindRegistry.cpp
     src/KeybindRegistry.h
-    src/Theme.h
+    src/PaneHistory.cpp
+    src/PaneHistory.h
+    src/SessionState.cpp
+    src/SessionState.h
+    src/ShellIntegrationScripts.cpp
+    src/ShellIntegrationScripts.h
+    src/ShellProfile.cpp
+    src/ShellProfile.h
+    src/ShellProfileConfig.cpp
+    src/ShellProfileDiscovery.cpp
+    src/ThemePalette.h
     src/UpdateChecker.cpp
     src/UpdateChecker.h
     src/UpdatePackaging.cpp
     src/UpdatePackaging.h
+    src/VpnTypes.h
     src/WorkspaceCodec.cpp
-    src/WorkspaceLayoutCanvas.cpp
-    src/WorkspaceLayoutCanvas.h
-    src/WorkspaceModalTheme.h
     src/WorkspaceModel.h
     src/WorkspaceRegistry.cpp
     src/WorkspaceRegistry.h
-    src/WorkspaceSetupDialog.cpp
-    src/WorkspaceSetupDialog.h
     src/WorkspaceStore.cpp
     src/WorkspaceStore.h
-    src/WorkspaceTabStrip.cpp
-    src/WorkspaceTabStrip.h
     src/WorkspaceTreeOps.cpp
     src/WorkspaceTreeOps.h
 )
-
-target_include_directories(ghostty-union-core PUBLIC
+target_include_directories(ghostty-union-domain PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-target_include_directories(ghostty-union-core SYSTEM PRIVATE
+target_include_directories(ghostty-union-domain SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus
 )
-
-target_link_libraries(ghostty-union-core PUBLIC
+target_link_libraries(ghostty-union-domain PUBLIC
     Qt6::Core
     Qt6::Gui
-    Qt6::Widgets
     Qt6::Network
 )
-if(GHOSTTY_UNION_LINUX)
-    target_sources(ghostty-union-core PRIVATE
-        src/LinuxVpnBackend.cpp
-        src/LinuxVpnBackend.h
-    )
-elseif(APPLE)
-    target_sources(ghostty-union-core PRIVATE
-        src/MacOsVpnBackend.cpp
-        src/MacOsVpnBackend.h
-    )
-elseif(WIN32)
-    target_sources(ghostty-union-core PRIVATE
-        src/WindowsVpnBackend.cpp
-        src/WindowsVpnBackend.h
-    )
-endif()
-
-if(GHOSTTY_UNION_LINUX)
-    target_link_libraries(ghostty-union-core PUBLIC Qt6::DBus)
-    target_compile_definitions(ghostty-union-core PUBLIC GHOSTTY_UNION_USE_DBUS=1)
-    if(GHOSTTY_UNION_HAS_KSYSGUARD)
-        target_link_libraries(ghostty-union-core PUBLIC
-            KSysGuard::SystemStats
-            KSysGuard::Formatter
-        )
-        target_compile_definitions(ghostty-union-core PUBLIC GHOSTTY_UNION_USE_KSYSGUARD=1)
-    else()
-        target_compile_definitions(ghostty-union-core PUBLIC GHOSTTY_UNION_USE_KSYSGUARD=0)
-    endif()
+if(TARGET ghostty-vt::ghostty-vt)
+    target_link_libraries(ghostty-union-domain PUBLIC ghostty-vt::ghostty-vt)
 else()
-    target_compile_definitions(ghostty-union-core PUBLIC
-        GHOSTTY_UNION_USE_KSYSGUARD=0
-        GHOSTTY_UNION_USE_DBUS=0
-    )
+    target_include_directories(ghostty-union-domain PUBLIC ${GHOSTTY_VT_INCLUDE_DIR})
+    target_link_libraries(ghostty-union-domain PUBLIC ${GHOSTTY_VT_LIBRARY})
 endif()
 if(WIN32)
-    target_link_libraries(ghostty-union-core PUBLIC
-        advapi32
-        iphlpapi
-        kernel32
-    )
-    target_compile_definitions(ghostty-union-core PUBLIC
+    target_compile_definitions(ghostty-union-domain PUBLIC
         NOMINMAX
         WIN32_LEAN_AND_MEAN
         _WIN32_WINNT=0x0A00
     )
 endif()
-if(TARGET ghostty-vt::ghostty-vt)
-    target_link_libraries(ghostty-union-core PUBLIC ghostty-vt::ghostty-vt)
-else()
-    target_include_directories(ghostty-union-core PUBLIC ${GHOSTTY_VT_INCLUDE_DIR})
-    target_link_libraries(ghostty-union-core PUBLIC ${GHOSTTY_VT_LIBRARY})
-endif()
-
-target_compile_definitions(ghostty-union-core PUBLIC
+target_compile_definitions(ghostty-union-domain PUBLIC
     QT_NO_KEYWORDS
     GHOSTTY_UNION_VERSION="${PROJECT_VERSION}"
 )
+target_compile_options(ghostty-union-domain PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
-if(MSVC)
-    set(GHOSTTY_UNION_WARN_FLAGS /W4 /permissive- /Zc:__cplusplus)
+add_library(ghostty-union-platform STATIC
+    src/ShellLauncher.cpp
+    src/ShellLauncher.h
+    src/ShellLauncherCwd.cpp
+    src/StatsBarTelemetry.cpp
+    src/StatsBarTelemetry.h
+    src/TerminalLinkLauncher.cpp
+    src/TerminalLinkLauncher.h
+    src/VpnBackend.h
+    src/VpnManager.cpp
+    src/VpnManager.h
+    src/VpnParsers.cpp
+)
+target_link_libraries(ghostty-union-platform PUBLIC
+    ghostty-union-domain
+)
+if(GHOSTTY_UNION_LINUX)
+    target_sources(ghostty-union-platform PRIVATE
+        src/LinuxVpnBackend.cpp
+        src/LinuxVpnBackend.h
+    )
+    target_link_libraries(ghostty-union-platform PUBLIC Qt6::DBus)
+    target_compile_definitions(ghostty-union-platform PUBLIC GHOSTTY_UNION_USE_DBUS=1)
+    if(GHOSTTY_UNION_HAS_KSYSGUARD)
+        target_link_libraries(ghostty-union-platform PUBLIC
+            KSysGuard::SystemStats
+            KSysGuard::Formatter
+        )
+        target_compile_definitions(ghostty-union-platform PUBLIC GHOSTTY_UNION_USE_KSYSGUARD=1)
+    else()
+        target_compile_definitions(ghostty-union-platform PUBLIC GHOSTTY_UNION_USE_KSYSGUARD=0)
+    endif()
 else()
-    set(GHOSTTY_UNION_WARN_FLAGS -Wall -Wextra -Wpedantic)
+    if(APPLE)
+        target_sources(ghostty-union-platform PRIVATE
+            src/MacOsVpnBackend.cpp
+            src/MacOsVpnBackend.h
+        )
+    elseif(WIN32)
+        target_sources(ghostty-union-platform PRIVATE
+            src/WindowsVpnBackend.cpp
+            src/WindowsVpnBackend.h
+        )
+    endif()
+    target_compile_definitions(ghostty-union-platform PUBLIC
+        GHOSTTY_UNION_USE_KSYSGUARD=0
+        GHOSTTY_UNION_USE_DBUS=0
+    )
 endif()
+if(WIN32)
+    target_link_libraries(ghostty-union-platform PUBLIC
+        advapi32
+        iphlpapi
+        kernel32
+    )
+endif()
+target_compile_options(ghostty-union-platform PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
-target_compile_options(ghostty-union-core PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+add_library(ghostty-union-vt STATIC
+    src/CommandTracker.cpp
+    src/CommandTracker.h
+    src/CommandTrackerGrid.cpp
+    src/CommandTrackerGrid.h
+    src/KeyMap.cpp
+    src/KeyMap.h
+    src/TerminalLink.cpp
+    src/TerminalLink.h
+    src/TerminalVtConfig.cpp
+    src/TerminalVtConfig.h
+)
+target_link_libraries(ghostty-union-vt PUBLIC
+    ghostty-union-platform
+)
+target_compile_options(ghostty-union-vt PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
+add_library(ghostty-union-ui STATIC
+    src/CommandPaletteOverlay.cpp
+    src/CommandPaletteOverlay.h
+    src/ConfigBannerWidget.cpp
+    src/ConfigBannerWidget.h
+    src/ConfigHelpWidget.cpp
+    src/ConfigHelpWidget.h
+    src/ContextMenuBuilder.cpp
+    src/ContextMenuBuilder.h
+    src/MainWindow.cpp
+    src/MainWindow.h
+    src/MainWindowModals.cpp
+    src/MainWindowModals.h
+    src/MainWindowTabChrome.cpp
+    src/MainWindowTabChrome.h
+    src/MainWindowTabs.cpp
+    src/PaneCommandOverlay.cpp
+    src/PaneCommandOverlay.h
+    src/SavedCommandsDialog.cpp
+    src/SavedCommandsDialog.h
+    src/StatsBarCards.cpp
+    src/StatsBarCards.h
+    src/StatsBarWidget.cpp
+    src/StatsBarWidget.h
+    src/SystemTrayController.cpp
+    src/SystemTrayController.h
+    src/TerminalGlyphPainter.cpp
+    src/TerminalGlyphPainter.h
+    src/TerminalImageLightbox.cpp
+    src/TerminalImageLightbox.h
+    src/TerminalSearchBar.cpp
+    src/TerminalSearchBar.h
+    src/TerminalTabPane.cpp
+    src/TerminalTabPane.h
+    src/TerminalWidget.cpp
+    src/TerminalWidget.h
+    src/TerminalWidgetInput.cpp
+    src/TerminalWidgetKitty.cpp
+    src/TerminalWidgetRender.cpp
+    src/Theme.h
+    src/ThemeMenu.h
+    src/VpnCardPainter.cpp
+    src/VpnCardPainter.h
+    src/VpnPopupStyle.h
+    src/VpnPopupWidget.cpp
+    src/VpnPopupWidget.h
+    src/WorkspaceLayoutCanvas.cpp
+    src/WorkspaceLayoutCanvas.h
+    src/WorkspaceModalTheme.h
+    src/WorkspaceSetupDialog.cpp
+    src/WorkspaceSetupDialog.h
+    src/WorkspaceTabStrip.cpp
+    src/WorkspaceTabStrip.h
+)
+target_link_libraries(ghostty-union-ui PUBLIC
+    ghostty-union-vt
+    Qt6::Widgets
+)
+target_compile_options(ghostty-union-ui PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
+
+add_library(ghostty-union-core INTERFACE)
+target_link_libraries(ghostty-union-core INTERFACE ghostty-union-ui)
 
 add_executable(ghostty-union
     src/main.cpp
@@ -247,19 +285,24 @@ target_compile_options(ghostty-union PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 
 enable_testing()
 function(ghostty_union_add_qt_test target_name source_file)
+    set(_link_lib "ghostty-union-core")
+    if(ARGC GREATER 2 AND NOT "${ARGV2}" STREQUAL "")
+        set(_link_lib "${ARGV2}")
+    endif()
     add_executable("${target_name}" "${source_file}")
-    target_link_libraries("${target_name}" PRIVATE ghostty-union-core Qt6::Test)
+    target_link_libraries("${target_name}" PRIVATE "${_link_lib}" Qt6::Test)
     target_compile_options("${target_name}" PRIVATE ${GHOSTTY_UNION_WARN_FLAGS})
 endfunction()
 
 ghostty_union_add_qt_test(ghostty-union-tests tests/smoke_test.cpp)
-ghostty_union_add_qt_test(ghostty-union-config-tests tests/config_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-config-tests tests/config_test.cpp ghostty-union-domain)
 ghostty_union_add_qt_test(ghostty-union-system-tray-tests tests/system_tray_test.cpp)
-ghostty_union_add_qt_test(ghostty-union-keybinds-tests tests/keybinds_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-keybinds-tests tests/keybinds_test.cpp ghostty-union-vt)
+ghostty_union_add_qt_test(ghostty-union-telemetry-tests tests/telemetry_test.cpp ghostty-union-platform)
 ghostty_union_add_qt_test(ghostty-union-config-ui-tests tests/config_ui_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-config-reload-tests tests/config_reload_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-help-tests tests/help_guide_test.cpp)
-ghostty_union_add_qt_test(ghostty-union-workspace-store-tests tests/workspace_store_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-workspace-store-tests tests/workspace_store_test.cpp ghostty-union-domain)
 ghostty_union_add_qt_test(ghostty-union-workspace-tree-ops-tests tests/workspace_tree_ops_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-command-tracker-tests tests/command_tracker_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-workspace-ui-tests tests/workspace_ui_test.cpp)
@@ -330,6 +373,7 @@ endfunction()
 ghostty_union_add_test(ghostty_union_config_tests ghostty-union-config-tests)
 ghostty_union_add_test(ghostty_union_system_tray_tests ghostty-union-system-tray-tests)
 ghostty_union_add_test(ghostty_union_keybinds_tests ghostty-union-keybinds-tests)
+ghostty_union_add_test(ghostty_union_telemetry_tests ghostty-union-telemetry-tests)
 ghostty_union_add_test(ghostty_union_config_ui_tests ghostty-union-config-ui-tests)
 ghostty_union_add_test(ghostty_union_config_reload_tests ghostty-union-config-reload-tests)
 ghostty_union_add_test(ghostty_union_help_tests ghostty-union-help-tests)

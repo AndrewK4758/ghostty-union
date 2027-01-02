@@ -19,12 +19,12 @@ if(GHOSTTY_UNION_PACKAGED)
             "GHOSTTY_UNION_PACKAGED=ON requires GHOSTTY_UNION_PACKAGE_MANAGER in "
             "{pacman, apt, rpm, homebrew, winget}, got '${GHOSTTY_UNION_PACKAGE_MANAGER}'")
     endif()
-    target_compile_definitions(ghostty-union-core PUBLIC
+    target_compile_definitions(ghostty-union-domain PUBLIC
         GHOSTTY_UNION_PACKAGED=1
         GHOSTTY_UNION_PACKAGE_MANAGER="${GHOSTTY_UNION_PACKAGE_MANAGER}"
     )
 else()
-    target_compile_definitions(ghostty-union-core PUBLIC
+    target_compile_definitions(ghostty-union-domain PUBLIC
         GHOSTTY_UNION_PACKAGED=0
         GHOSTTY_UNION_PACKAGE_MANAGER=""
     )

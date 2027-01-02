@@ -2,7 +2,7 @@
 
 #include "KeybindRegistry.h"
 #include "ShellProfile.h"
-#include "Theme.h"
+#include "ThemePalette.h"
 
 #include <QByteArray>
 #include <QList>

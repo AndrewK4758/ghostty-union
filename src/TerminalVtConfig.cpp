@@ -1,6 +1,6 @@
 #include "TerminalVtConfig.h"
 
-#include <QApplication>
+#include <QGuiApplication>
 #include <QClipboard>
 #include <QDir>
 #include <QFileInfo>
@@ -260,7 +260,7 @@ void handleClipboardWrite(const GhosttyUnionConfig::TerminalConfig &cfg,
         totalBytes += write->contents[i].data.len;
     }
 
-    if (QClipboard *cb = QApplication::clipboard()) {
+    if (QClipboard *cb = QGuiApplication::clipboard()) {
         const QClipboard::Mode mode = toQtClipboardMode(write->location);
         if (write->contents_len == 0) {
             cb->clear(mode);
@@ -298,7 +298,7 @@ void handleClipboardRead(const GhosttyUnionConfig::TerminalConfig &cfg,
         return;
     }
 
-    QClipboard *cb = QApplication::clipboard();
+    QClipboard *cb = QGuiApplication::clipboard();
     if (!cb) {
         reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_UNSUPPORTED;
         read->reply(read, &reply);
