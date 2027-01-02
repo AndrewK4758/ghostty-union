@@ -467,6 +467,52 @@ void testPaneManageAndLocalConfigCompat() {
     PROTO_CHECK(l_out.direct_listen.empty());
 }
 
+void testPaneNotificationFrame() {
+    const std::string uuid = "123e4567-e89b-12d3-a456-426614174000";
+    PROTO_CHECK(isRemoteWireFrameType(static_cast<uint8_t>(FrameType::PaneNotification)));
+    PROTO_CHECK(!isRemoteWireFrameType(0x12u));
+    PROTO_CHECK(!isMutatingFrameType(FrameType::PaneNotification));
+
+    for (const auto &pn : {
+             PaneNotificationFrame{uuid, PaneNotificationKind::CommandFinished, true, 0,
+                                   "Command finished", "cargo build", 1u},
+             PaneNotificationFrame{uuid, PaneNotificationKind::CommandFinished, true, -2,
+                                   "Command failed", "make test", 2u},
+             PaneNotificationFrame{uuid, PaneNotificationKind::NeedsAttention, false, 0,
+                                   "Pane needs attention", "Terminal bell", 3u},
+             PaneNotificationFrame{uuid, PaneNotificationKind::TerminalNotification, false, 0,
+                                   "Build done", "All green", 42u}}) {
+        auto enc = encodeFrame(pn);
+        PROTO_CHECK(enc.ok());
+        auto dec = decodeFrame(enc.value());
+        PROTO_CHECK(dec.ok() && std::holds_alternative<PaneNotificationFrame>(dec.value()));
+        const auto &out = std::get<PaneNotificationFrame>(dec.value());
+        PROTO_CHECK_EQ(out.pane_id, pn.pane_id);
+        PROTO_CHECK_EQ(static_cast<uint8_t>(out.kind), static_cast<uint8_t>(pn.kind));
+        PROTO_CHECK_EQ(out.has_exit_code, pn.has_exit_code);
+        PROTO_CHECK_EQ(out.exit_code, pn.exit_code);
+        PROTO_CHECK_EQ(out.title, pn.title);
+        PROTO_CHECK_EQ(out.body, pn.body);
+        PROTO_CHECK_EQ(out.event_id, pn.event_id);
+    }
+
+    // Reject bad kind, bad UUID, oversized title/body, control chars.
+    PROTO_CHECK(!encodeFrame(PaneNotificationFrame{
+        uuid, static_cast<PaneNotificationKind>(9), false, 0, "t", "b", 1u}).ok());
+    PROTO_CHECK(!encodeFrame(PaneNotificationFrame{
+        "bad-uuid", PaneNotificationKind::CommandFinished, false, 0, "t", "b", 1u}).ok());
+    PROTO_CHECK(!encodeFrame(PaneNotificationFrame{
+        uuid, PaneNotificationKind::NeedsAttention, false, 0,
+        std::string(kMaxNotificationTitleBytes + 1, 'a'), "b", 1u}).ok());
+    PROTO_CHECK(!encodeFrame(PaneNotificationFrame{
+        uuid, PaneNotificationKind::NeedsAttention, false, 0,
+        "t", std::string(kMaxNotificationBodyBytes + 1, 'b'), 1u}).ok());
+    PROTO_CHECK(!encodeFrame(PaneNotificationFrame{
+        uuid, PaneNotificationKind::TerminalNotification, false, 0, "bad\nline", "b", 1u}).ok());
+    PROTO_CHECK(!encodeFrame(PaneNotificationFrame{
+        uuid, PaneNotificationKind::TerminalNotification, false, 0, "t", "bad\x07", 1u}).ok());
+}
+
 } // namespace
 
 int main() {
@@ -476,6 +522,7 @@ int main() {
     testZlibCodecAndZipBombDefense();
     testPairingUriAdmitBridgeAndRoomRollover();
     testPaneManageAndLocalConfigCompat();
+    testPaneNotificationFrame();
     if (g_failures > 0) {
         std::cerr << "proto_codec_test: " << g_failures << " failure(s)\n";
         return 1;

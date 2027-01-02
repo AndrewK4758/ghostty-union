@@ -20,9 +20,11 @@ public protocol SessionStateDelegate: AnyObject {
 }
 
 public final class SessionStateMachine: RelayTransportListener {
+    private let lock = NSLock()
     private let transportFactory: RelayTransportFactory
     private let nativeBridge: GhosttyUnionNativeBridge?
     private let clockUtcSec: () -> Int64
+    private let reconnectQueue: DispatchQueue
     private let clientInstanceId = UUID().uuidString.lowercased()
     private let pathMonitor = NWPathMonitor()
     private var monitorStarted = false
@@ -33,10 +35,14 @@ public final class SessionStateMachine: RelayTransportListener {
     private var activeHost: PairedHostRecord?
     private var snapshot = SessionSnapshot()
     private var isPairingMode = false
+    private var pendingMsg1: Data?
     private var nextInputSeq: UInt64 = 1
     private var lastSeenSeqByPane: [String: UInt64] = [:]
     private var desiredCols: UInt16 = 80
     private var desiredRows: UInt16 = 24
+    private var reconnectAttempt = 0
+    private var reconnectWorkItem: DispatchWorkItem?
+    private let reconnectDelaysSec: [TimeInterval]
 
     public weak var delegate: SessionStateDelegate?
     public let keyEncoder = TerminalKeyEncoder()
@@ -44,11 +50,15 @@ public final class SessionStateMachine: RelayTransportListener {
     public init(
         transportFactory: RelayTransportFactory,
         nativeBridge: GhosttyUnionNativeBridge? = nil,
-        clockUtcSec: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970) }
+        clockUtcSec: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970) },
+        reconnectDelaysSec: [TimeInterval] = [1, 2, 4, 8, 15],
+        reconnectQueue: DispatchQueue = DispatchQueue(label: "io.github.ghosttyunion.reconnect")
     ) {
         self.transportFactory = transportFactory
         self.nativeBridge = nativeBridge
         self.clockUtcSec = clockUtcSec
+        self.reconnectDelaysSec = reconnectDelaysSec.isEmpty ? [1] : reconnectDelaysSec
+        self.reconnectQueue = reconnectQueue
     }
 
     deinit {
@@ -56,33 +66,56 @@ public final class SessionStateMachine: RelayTransportListener {
         disconnect()
     }
 
-    public func currentSnapshot() -> SessionSnapshot { snapshot }
+    public func currentSnapshot() -> SessionSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return snapshot
+    }
 
     public func startNetworkMonitor() {
-        guard !monitorStarted else { return }
+        lock.lock()
+        guard !monitorStarted else { lock.unlock(); return }
         monitorStarted = true
+        lock.unlock()
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
+            let shouldReconnect: Bool
+            self.lock.lock()
             if path.status == .satisfied, self.activeHost != nil {
-                if case .connected = self.snapshot.status {
-                    self.reconnect()
+                switch self.snapshot.status {
+                case .connected, .reconnecting:
+                    shouldReconnect = true
+                default:
+                    shouldReconnect = false
                 }
+            } else {
+                shouldReconnect = false
+            }
+            self.lock.unlock()
+            if shouldReconnect {
+                self.reconnect()
             }
         }
         pathMonitor.start(queue: DispatchQueue(label: "io.github.ghosttyunion.path-monitor"))
     }
 
     public func stopNetworkMonitor() {
-        guard monitorStarted else { return }
+        lock.lock()
+        guard monitorStarted else { lock.unlock(); return }
         monitorStarted = false
+        lock.unlock()
         pathMonitor.cancel()
     }
 
     public func startPairing(parsed: ParsedPairingUri) -> Bool {
         guard let bridge = nativeBridge, let kp = bridge.generateKeypair() else {
+            let snap: SessionSnapshot
+            lock.lock()
             snapshot.status = .authError("Native crypto bridge unavailable")
             snapshot.lastError = "Native crypto bridge unavailable"
-            publish()
+            snap = snapshot
+            lock.unlock()
+            publish(snap)
             return false
         }
         let host = PairedHostRecord(
@@ -97,144 +130,297 @@ public final class SessionStateMachine: RelayTransportListener {
             pairedAtUtcSec: clockUtcSec(),
             directEndpoint: parsed.directEndpoint
         )
-        disconnectSocketOnly()
+        let oldSocket: RelaySocket?
+        lock.lock()
+        cancelReconnectLocked()
+        reconnectAttempt = 0
+        oldSocket = detachSocketLocked()
         activeHost = host
         isPairingMode = true
         snapshot.activeHostId = host.hostId
         snapshot.hostName = host.hostName
         snapshot.status = .pairing
         snapshot.lastError = nil
-        openConnection(for: host)
-        publish()
-        return socket != nil
+        let (req, pendingSnap) = prepareOpenLocked(for: host)
+        lock.unlock()
+
+        oldSocket?.close(code: 1000, reason: "closing")
+        let opened = transportFactory.open(request: req, listener: self)
+        var deferredMsg1: Data?
+        lock.lock()
+        if activeHost?.hostId == host.hostId && socket == nil {
+            socket = opened
+            deferredMsg1 = pendingMsg1
+            pendingMsg1 = nil
+        }
+        lock.unlock()
+        if let deferredMsg1 { _ = opened.sendBinary(deferredMsg1) }
+        publish(pendingSnap)
+        return true
     }
 
     public func connect(host: PairedHostRecord) {
-        disconnectSocketOnly()
+        let oldSocket: RelaySocket?
+        let req: RelayConnectRequest
+        let pendingSnap: SessionSnapshot
+        lock.lock()
+        cancelReconnectLocked()
+        reconnectAttempt = 0
+        oldSocket = detachSocketLocked()
         activeHost = host
         isPairingMode = false
         snapshot.activeHostId = host.hostId
         snapshot.hostName = host.hostName
         snapshot.status = .connecting
         snapshot.lastError = nil
-        openConnection(for: host)
-        publish()
+        (req, pendingSnap) = prepareOpenLocked(for: host)
+        lock.unlock()
+
+        oldSocket?.close(code: 1000, reason: "closing")
+        let opened = transportFactory.open(request: req, listener: self)
+        var deferredMsg1: Data?
+        lock.lock()
+        if activeHost?.hostId == host.hostId && socket == nil {
+            socket = opened
+            deferredMsg1 = pendingMsg1
+            pendingMsg1 = nil
+        }
+        lock.unlock()
+        if let deferredMsg1 { _ = opened.sendBinary(deferredMsg1) }
+        publish(pendingSnap)
     }
 
     public func reconnect() {
-        guard let host = activeHost else { return }
+        let oldSocket: RelaySocket?
+        let req: RelayConnectRequest
+        let pendingSnap: SessionSnapshot
+        let hostId: String
+        lock.lock()
+        guard let host = activeHost else { lock.unlock(); return }
+        hostId = host.hostId
+        cancelReconnectLocked()
         isPairingMode = false
-        disconnectSocketOnly()
+        oldSocket = detachSocketLocked()
         snapshot.status = .reconnecting
-        openConnection(for: host)
-        publish()
+        (req, pendingSnap) = prepareOpenLocked(for: host)
+        lock.unlock()
+
+        oldSocket?.close(code: 1000, reason: "closing")
+        let opened = transportFactory.open(request: req, listener: self)
+        var deferredMsg1: Data?
+        lock.lock()
+        if activeHost?.hostId == hostId && socket == nil {
+            socket = opened
+            deferredMsg1 = pendingMsg1
+            pendingMsg1 = nil
+        }
+        lock.unlock()
+        if let deferredMsg1 { _ = opened.sendBinary(deferredMsg1) }
+        publish(pendingSnap)
     }
 
     public func disconnect() {
-        disconnectSocketOnly()
+        let oldSocket: RelaySocket?
+        let snap: SessionSnapshot
+        lock.lock()
+        cancelReconnectLocked()
+        reconnectAttempt = 0
+        oldSocket = detachSocketLocked()
         activeHost = nil
         isPairingMode = false
         snapshot = SessionSnapshot()
-        publish()
+        snap = snapshot
+        lock.unlock()
+        oldSocket?.close(code: 1000, reason: "closing")
+        publish(snap)
     }
 
     public func onTransportModeSelected(_ mode: ActiveTransportMode) {
+        lock.lock()
         snapshot.activeTransportMode = mode
-        publish()
+        let snap = snapshot
+        lock.unlock()
+        publish(snap)
     }
 
     public func selectPane(_ paneId: String) {
-        guard snapshot.panes.contains(where: { $0.paneId == paneId }) else { return }
-        snapshot.activePaneId = paneId
-        sendAttach(paneId: paneId)
-        publish()
+        var attachToSend: Data?
+        let snap: SessionSnapshot?
+        lock.lock()
+        if snapshot.panes.contains(where: { $0.paneId == paneId }) {
+            snapshot.activePaneId = paneId
+            attachToSend = buildAttachOuterLocked(paneId: paneId)
+            snap = snapshot
+        } else {
+            snap = nil
+        }
+        lock.unlock()
+        if let attachToSend { sendRawOuter(attachToSend) }
+        if let snap { publish(snap) }
     }
 
     public func sendUserInput(_ bytes: Data) {
-        guard let paneId = snapshot.activePaneId, !bytes.isEmpty else { return }
-        let seq = nextInputSeq
-        nextInputSeq += 1
-        if case .success(let inner) = WireFrameCodec.encode(
-            .paneInput(paneId: paneId, clientInstanceId: clientInstanceId, clientInputSeq: seq, data: bytes)
-        ) {
-            sendEncrypted(inner)
+        guard !bytes.isEmpty else { return }
+        var outer: Data?
+        lock.lock()
+        if let paneId = snapshot.activePaneId {
+            let seq = nextInputSeq
+            nextInputSeq += 1
+            if case .success(let inner) = WireFrameCodec.encode(
+                .paneInput(paneId: paneId, clientInstanceId: clientInstanceId, clientInputSeq: seq, data: bytes)
+            ) {
+                outer = encryptLocked(inner)
+            }
         }
+        lock.unlock()
+        if let outer { sendRawOuter(outer) }
+    }
+
+    @discardableResult
+    public func sendClipboardPaste(_ text: String, allowUnsafe: Bool = false) -> Bool {
+        lock.lock()
+        let encoded = terminal?.encodePaste(text, allowUnsafe: allowUnsafe)
+        lock.unlock()
+        guard let encoded, !encoded.isEmpty else { return false }
+        sendUserInput(encoded)
+        return true
     }
 
     public func requestCreateTab() {
-        sendPaneManage(op: .createTab, targetPaneId: "", cols: desiredCols, rows: desiredRows, splitVertical: false)
+        sendPaneManage(op: .createTab, targetPaneId: "", splitVertical: false)
     }
 
     public func requestSplitPane(targetPaneId: String, vertical: Bool = false) {
-        sendPaneManage(op: .splitPane, targetPaneId: targetPaneId, cols: desiredCols, rows: desiredRows, splitVertical: vertical)
+        sendPaneManage(op: .splitPane, targetPaneId: targetPaneId, splitVertical: vertical)
     }
 
     public func requestCloseExitedPane(targetPaneId: String) {
-        sendPaneManage(op: .closeExitedPane, targetPaneId: targetPaneId, cols: desiredCols, rows: desiredRows, splitVertical: false)
+        sendPaneManage(op: .closeExitedPane, targetPaneId: targetPaneId, splitVertical: false)
     }
 
     public func updateViewport(cols: UInt16, rows: UInt16) {
+        var outer: Data?
+        lock.lock()
         desiredCols = max(20, min(240, cols))
         desiredRows = max(8, min(120, rows))
         _ = terminal?.resize(cols: desiredCols, rows: desiredRows)
         if let pane = snapshot.panes.first(where: { $0.paneId == snapshot.activePaneId }), pane.leaseHolder == .mobile {
-            sendLeaseAcquire(paneId: pane.paneId, expectedEpoch: pane.leaseEpoch, force: true)
+            outer = buildLeaseAcquireOuterLocked(paneId: pane.paneId, expectedEpoch: pane.leaseEpoch, force: true)
         }
+        lock.unlock()
+        if let outer { sendRawOuter(outer) }
     }
 
     public func takeControl() {
-        guard let pane = snapshot.panes.first(where: { $0.paneId == snapshot.activePaneId }) else { return }
-        sendLeaseAcquire(paneId: pane.paneId, expectedEpoch: pane.leaseEpoch, force: true)
+        var outer: Data?
+        lock.lock()
+        if let pane = snapshot.panes.first(where: { $0.paneId == snapshot.activePaneId }) {
+            outer = buildLeaseAcquireOuterLocked(paneId: pane.paneId, expectedEpoch: pane.leaseEpoch, force: true)
+        }
+        lock.unlock()
+        if let outer { sendRawOuter(outer) }
     }
 
     // MARK: RelayTransportListener
 
     public func onOpen() {
-        guard let noise = noiseSession else { return }
-        let msg1 = isPairingMode ? noise.startXX() : noise.startIK()
-        if let msg1 { _ = socket?.sendBinary(msg1) }
+        var msg1: Data?
+        var sock: RelaySocket?
+        lock.lock()
+        if let noise = noiseSession {
+            let built = isPairingMode ? noise.startXX() : noise.startIK()
+            if let s = socket {
+                sock = s
+                msg1 = built
+            } else {
+                pendingMsg1 = built
+            }
+        }
+        lock.unlock()
+        if let msg1 { _ = sock?.sendBinary(msg1) }
     }
 
     public func onBinaryMessage(_ data: Data) {
-        guard let noise = noiseSession, let step = noise.handleOuter(data) else { return }
+        var outboundFrames: [Data] = []
+        var pairedHost: PairedHostRecord?
+        var snapToPublish: SessionSnapshot?
+
+        lock.lock()
+        guard let noise = noiseSession, let step = noise.handleOuter(data) else {
+            lock.unlock()
+            return
+        }
         if let outbound = step.outboundOuter {
-            _ = socket?.sendBinary(outbound)
+            outboundFrames.append(outbound)
         }
         if step.handshakeCompleted || step.promotedPending {
+            cancelReconnectLocked()
+            reconnectAttempt = 0
             snapshot.status = .connected
+            snapshot.lastError = nil
             if isPairingMode, let host = activeHost {
                 isPairingMode = false
-                delegate?.sessionDidPair(host)
+                pairedHost = host
             }
-            if let paneId = snapshot.activePaneId {
-                sendAttach(paneId: paneId)
+            if let paneId = snapshot.activePaneId, let attach = buildAttachOuterLocked(paneId: paneId) {
+                outboundFrames.append(attach)
             }
-            publish()
+            snapToPublish = snapshot
         }
         if let inner = step.innerFrame {
-            handleInnerFrame(inner)
+            let (replies, updatedSnap) = handleInnerFrameLocked(inner)
+            outboundFrames.append(contentsOf: replies)
+            if let updatedSnap { snapToPublish = updatedSnap }
+        }
+        let sock = socket
+        lock.unlock()
+
+        for frame in outboundFrames {
+            _ = sock?.sendBinary(frame)
+        }
+        if let pairedHost {
+            delegate?.sessionDidPair(pairedHost)
+        }
+        if let snapToPublish {
+            publish(snapToPublish)
         }
     }
 
     public func onClosed(code: Int, reason: String) {
+        let snap: SessionSnapshot
+        lock.lock()
         if code == 4001 {
+            cancelReconnectLocked()
             snapshot.status = .roleReplaced
             snapshot.lastError = reason
         } else if activeHost != nil {
             snapshot.status = .reconnecting
+            scheduleReconnectLocked()
         }
-        publish()
+        snap = snapshot
+        lock.unlock()
+        publish(snap)
     }
 
     public func onFailure(error: String) {
+        let snap: SessionSnapshot
+        lock.lock()
         snapshot.lastError = error
-        snapshot.status = (activeHost == nil) ? .disconnected : .reconnecting
-        publish()
+        if activeHost == nil {
+            cancelReconnectLocked()
+            snapshot.status = .disconnected
+        } else {
+            snapshot.status = .reconnecting
+            scheduleReconnectLocked()
+        }
+        snap = snapshot
+        lock.unlock()
+        publish(snap)
     }
 
     // MARK: Private
 
-    private func openConnection(for host: PairedHostRecord) {
+    private func prepareOpenLocked(for host: PairedHostRecord) -> (RelayConnectRequest, SessionSnapshot) {
         let epoch = RoomEpoch.epoch(forUtcSeconds: clockUtcSec())
         let derived = nativeBridge?.deriveRoom(roomSecretB64Url: host.roomSecretB64Url, epoch: epoch)
         noiseSession = nativeBridge?.createNoiseSession(
@@ -251,75 +437,125 @@ public final class SessionStateMachine: RelayTransportListener {
             admitHex64: host.admitHex64,
             directEndpoint: isPairingMode ? "" : host.directEndpoint
         )
-        socket = transportFactory.open(request: req, listener: self)
+        return (req, snapshot)
     }
 
-    private func disconnectSocketOnly() {
-        socket?.close(code: 1000, reason: "closing")
+    private func detachSocketLocked() -> RelaySocket? {
+        let old = socket
         socket = nil
         noiseSession = nil
+        pendingMsg1 = nil
+        return old
     }
 
-    private func sendEncrypted(_ inner: Data) {
-        guard let noise = noiseSession, noise.hasActiveTransport,
-              let outer = noise.encryptInner(inner) else { return }
-        _ = socket?.sendBinary(outer)
+    private func cancelReconnectLocked() {
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
     }
 
-    private func sendAttach(paneId: String) {
+    private func scheduleReconnectLocked() {
+        guard reconnectWorkItem == nil, activeHost != nil else { return }
+        let idx = min(reconnectAttempt, reconnectDelaysSec.count - 1)
+        let delay = reconnectDelaysSec[idx]
+        reconnectAttempt += 1
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.reconnectWorkItem = nil
+            let shouldRun = self.activeHost != nil && self.snapshot.status == .reconnecting
+            self.lock.unlock()
+            if shouldRun {
+                self.reconnect()
+            }
+        }
+        reconnectWorkItem = work
+        reconnectQueue.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func sendRawOuter(_ outer: Data) {
+        lock.lock()
+        let sock = socket
+        lock.unlock()
+        _ = sock?.sendBinary(outer)
+    }
+
+    private func encryptLocked(_ inner: Data) -> Data? {
+        guard let noise = noiseSession, noise.hasActiveTransport else { return nil }
+        return noise.encryptInner(inner)
+    }
+
+    private func buildAttachOuterLocked(paneId: String) -> Data? {
         let seen = lastSeenSeqByPane[paneId] ?? 0
-        if case .success(let inner) = WireFrameCodec.encode(
+        guard case .success(let inner) = WireFrameCodec.encode(
             .paneAttach(paneId: paneId, lastSeenSeq: seen, clientInstanceId: clientInstanceId)
-        ) {
-            sendEncrypted(inner)
-        }
+        ) else { return nil }
+        return encryptLocked(inner)
     }
 
-    private func sendLeaseAcquire(paneId: String, expectedEpoch: UInt64, force: Bool) {
-        if case .success(let inner) = WireFrameCodec.encode(
+    private func buildLeaseAcquireOuterLocked(paneId: String, expectedEpoch: UInt64, force: Bool) -> Data? {
+        guard case .success(let inner) = WireFrameCodec.encode(
             .leaseAcquire(paneId: paneId, expectedEpoch: expectedEpoch, cols: desiredCols, rows: desiredRows, force: force)
-        ) {
-            sendEncrypted(inner)
-        }
+        ) else { return nil }
+        return encryptLocked(inner)
     }
 
-    private func sendPaneManage(op: PaneManageOp, targetPaneId: String, cols: UInt16, rows: UInt16, splitVertical: Bool) {
+    private func sendPaneManage(op: PaneManageOp, targetPaneId: String, splitVertical: Bool) {
+        var outer: Data?
+        lock.lock()
         if case .success(let inner) = WireFrameCodec.encode(
-            .paneManage(op: op, targetPaneId: targetPaneId, cols: cols, rows: rows, splitVertical: splitVertical)
+            .paneManage(op: op, targetPaneId: targetPaneId, cols: desiredCols, rows: desiredRows, splitVertical: splitVertical)
         ) {
-            sendEncrypted(inner)
+            outer = encryptLocked(inner)
         }
+        lock.unlock()
+        if let outer { sendRawOuter(outer) }
     }
 
-    private func handleInnerFrame(_ raw: Data) {
-        guard case .success(let frame) = WireFrameCodec.decode(raw) else { return }
+    private func handleInnerFrameLocked(_ raw: Data) -> ([Data], SessionSnapshot?) {
+        guard case .success(let frame) = WireFrameCodec.decode(raw) else { return ([], nil) }
         switch frame {
         case .workspaceState(let panes):
+            var replies: [Data] = []
             snapshot.panes = panes
             if snapshot.activePaneId == nil || !panes.contains(where: { $0.paneId == snapshot.activePaneId }) {
                 snapshot.activePaneId = panes.first?.paneId
-                if let first = snapshot.activePaneId { sendAttach(paneId: first) }
+                if let first = snapshot.activePaneId, let attach = buildAttachOuterLocked(paneId: first) {
+                    replies.append(attach)
+                }
             }
-            publish()
+            return (replies, snapshot)
         case .paneDelta(let paneId, let seq, let codec, let data):
-            guard codec == WireFrameCodec.codecRaw else { return }
+            let plain: Data?
+            if codec == WireFrameCodec.codecRaw {
+                plain = data
+            } else if codec == WireFrameCodec.codecZlib {
+                plain = nativeBridge?.decompressDelta(data, codec: codec)
+            } else {
+                plain = nil
+            }
+            guard let plain else { return ([], nil) }
             lastSeenSeqByPane[paneId] = seq
             if paneId == snapshot.activePaneId, let term = terminal {
-                _ = term.feedVt(data)
+                _ = term.feedVt(plain)
                 snapshot.renderFrame = term.currentRenderFrame()
-                publish()
+                return ([], snapshot)
             }
+            return ([], nil)
         case .ping(let nonce):
-            if case .success(let pong) = WireFrameCodec.encode(.pong(nonce)) { sendEncrypted(pong) }
+            if case .success(let pong) = WireFrameCodec.encode(.pong(nonce)),
+               let outer = encryptLocked(pong) {
+                return ([outer], nil)
+            }
+            return ([], nil)
         case .error(_, let reason):
             snapshot.lastError = reason
-            publish()
+            return ([], snapshot)
         default:
-            break
+            return ([], nil)
         }
     }
 
-    private func publish() {
-        delegate?.sessionDidUpdate(snapshot)
+    private func publish(_ snap: SessionSnapshot) {
+        delegate?.sessionDidUpdate(snap)
     }
 }

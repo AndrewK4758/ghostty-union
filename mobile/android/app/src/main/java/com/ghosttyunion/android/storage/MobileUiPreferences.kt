@@ -70,6 +70,13 @@ data class TerminalDisplaySettings(
     val fontSizeDp: Float = MobileUiPreferences.DEFAULT_FONT_SIZE_DP
 )
 
+data class NotificationSettings(
+    val notificationsEnabled: Boolean = MobileUiPreferences.DEFAULT_NOTIFICATIONS_ENABLED,
+    val notifyActionFinished: Boolean = MobileUiPreferences.DEFAULT_NOTIFY_ACTION_FINISHED,
+    val notifyNeedsAttention: Boolean = MobileUiPreferences.DEFAULT_NOTIFY_NEEDS_ATTENTION,
+    val keepAlertsOnScreenOff: Boolean = MobileUiPreferences.DEFAULT_KEEP_ALERTS_ON_SCREEN_OFF
+)
+
 /**
  * Dedicated non-sensitive SharedPreferences wrapper for mobile UI toggles and display layout.
  * Never stores pairing secrets, Noise keys, relay tokens, or paired host profiles.
@@ -161,6 +168,41 @@ class MobileUiPreferences(
         fontSizeDp = fontSizeDp()
     )
 
+    fun notificationsEnabled(): Boolean =
+        store.getBoolean(KEY_NOTIFICATIONS_ENABLED, DEFAULT_NOTIFICATIONS_ENABLED)
+
+    fun setNotificationsEnabled(enabled: Boolean) {
+        store.putBoolean(KEY_NOTIFICATIONS_ENABLED, enabled)
+    }
+
+    fun notifyActionFinished(): Boolean =
+        store.getBoolean(KEY_NOTIFY_ACTION_FINISHED, DEFAULT_NOTIFY_ACTION_FINISHED)
+
+    fun setNotifyActionFinished(enabled: Boolean) {
+        store.putBoolean(KEY_NOTIFY_ACTION_FINISHED, enabled)
+    }
+
+    fun notifyNeedsAttention(): Boolean =
+        store.getBoolean(KEY_NOTIFY_NEEDS_ATTENTION, DEFAULT_NOTIFY_NEEDS_ATTENTION)
+
+    fun setNotifyNeedsAttention(enabled: Boolean) {
+        store.putBoolean(KEY_NOTIFY_NEEDS_ATTENTION, enabled)
+    }
+
+    fun keepAlertsOnScreenOff(): Boolean =
+        store.getBoolean(KEY_KEEP_ALERTS_ON_SCREEN_OFF, DEFAULT_KEEP_ALERTS_ON_SCREEN_OFF)
+
+    fun setKeepAlertsOnScreenOff(enabled: Boolean) {
+        store.putBoolean(KEY_KEEP_ALERTS_ON_SCREEN_OFF, enabled)
+    }
+
+    fun notificationSettings(): NotificationSettings = NotificationSettings(
+        notificationsEnabled = notificationsEnabled(),
+        notifyActionFinished = notifyActionFinished(),
+        notifyNeedsAttention = notifyNeedsAttention(),
+        keepAlertsOnScreenOff = keepAlertsOnScreenOff()
+    )
+
     companion object {
         const val PREFS_NAME = "ghostty_union_ui_prefs"
         const val KEY_ALLOW_SCREENSHOTS = "allow_screenshots"
@@ -190,6 +232,15 @@ class MobileUiPreferences(
         const val KEY_PINNED_ARROWS = "input_pinned_arrows"
         const val DEFAULT_PINNED_ARROWS = true
         const val KEY_ACCESSORY_BAR_MODE = "input_accessory_bar_mode_v1"
+
+        const val KEY_NOTIFICATIONS_ENABLED = "notify_enabled_v1"
+        const val DEFAULT_NOTIFICATIONS_ENABLED = true
+        const val KEY_NOTIFY_ACTION_FINISHED = "notify_action_finished_v1"
+        const val DEFAULT_NOTIFY_ACTION_FINISHED = true
+        const val KEY_NOTIFY_NEEDS_ATTENTION = "notify_needs_attention_v1"
+        const val DEFAULT_NOTIFY_NEEDS_ATTENTION = true
+        const val KEY_KEEP_ALERTS_ON_SCREEN_OFF = "notify_keep_alerts_screen_off_v1"
+        const val DEFAULT_KEEP_ALERTS_ON_SCREEN_OFF = false
 
         fun sanitizeMinColumns(cols: Int): Int =
             if (cols in MIN_COLUMN_OPTIONS) cols else DEFAULT_MIN_COLUMNS

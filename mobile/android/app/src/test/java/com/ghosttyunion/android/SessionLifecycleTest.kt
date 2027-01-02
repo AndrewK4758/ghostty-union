@@ -373,4 +373,41 @@ class SessionLifecycleTest {
         assertTrue(paired.isEmpty())
         assertTrue(events.any { it.seamType == ObservabilitySeamType.UNSOUND_CONDITION && it.detail == "noise_verify_failed" })
     }
+
+    @Test
+    fun startPairingPreservesDirectEndpoint() {
+        val sockets = ArrayList<FakeSocket>()
+        val paired = ArrayList<PairedHostProfile>()
+        val parsed = com.ghosttyunion.android.crypto.PairingUriValidator.parsePairingUri(
+            "ghostty-union://pair/v1?relay=wss%3A%2F%2Frelay.example.com" +
+                "&admit=${Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { 1 })}" +
+                "&pub=${Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { 2 })}" +
+                "&secret=${Base64.getUrlEncoder().withoutPadding().encodeToString(roomSecretBytes)}" +
+                "&name=host-direct" +
+                "&direct=192.168.50.10%3A39471"
+        ).getOrThrow()
+
+        val sm = SessionStateMachine(
+            transportFactory = object : RelayTransportFactory {
+                override fun connect(params: RelayConnectParams, listener: RelaySocketListener): RelaySocketHandle =
+                    FakeSocket(params, listener).also { sockets.add(it) }
+            },
+            noiseFactory = object : NoiseBridgeFactory {
+                override fun create(c: String, h: String) = FakeNoise()
+            },
+            terminalSink = FakeTerminalSink(),
+            callbacks = object : SessionCallbacks {
+                override fun onUiChanged(snapshot: SessionUiSnapshot) {}
+                override fun onPaired(profile: PairedHostProfile) { paired.add(profile) }
+                override fun onObservabilityEvent(event: ObservabilityEvent) {}
+            }
+        )
+
+        assertTrue(sm.startPairing(parsed, "C".repeat(43), "D".repeat(43)))
+        assertEquals("192.168.50.10:39471", sockets[0].params.directEndpoint)
+        sockets[0].simulateOpen()
+        sockets[0].simulateInbound(byteArrayOf(0x02, 0x01))
+        assertEquals(1, paired.size)
+        assertEquals("192.168.50.10:39471", paired[0].directEndpoint)
+    }
 }

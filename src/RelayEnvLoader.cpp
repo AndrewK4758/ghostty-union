@@ -286,7 +286,7 @@ QString resolveDaemonSocketPath(const QString &overridePath) {
         }
         ::CloseHandle(token);
     }
-    return QStringLiteral("\\\\.\\pipe\\ghostty-union-local");
+    return QString();
 #else
     if (QString xdg = qEnvironmentVariable("XDG_RUNTIME_DIR").trimmed(); !xdg.isEmpty()) {
         while (xdg.size() > 1 && xdg.endsWith(QLatin1Char('/'))) xdg.chop(1);

@@ -139,6 +139,16 @@ struct PaneManageFrame {
     bool split_vertical{false};
 };
 
+struct PaneNotificationFrame {
+    std::string pane_id;
+    PaneNotificationKind kind{PaneNotificationKind::CommandFinished};
+    bool has_exit_code{false};
+    int32_t exit_code{0};
+    std::string title;
+    std::string body;
+    uint64_t event_id{0};
+};
+
 struct LocalSpawnPaneFrame {
     std::string pane_id;
     std::string program;
@@ -214,6 +224,7 @@ using FrameVariant = std::variant<
     ErrorFrame,
     RotatePrepareFrame,
     PaneManageFrame,
+    PaneNotificationFrame,
     LocalSpawnPaneFrame,
     LocalPaneMetaFrame,
     LocalConfigUpdateFrame,

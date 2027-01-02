@@ -1,5 +1,11 @@
 import Foundation
 
+public enum PaneNotificationKind: UInt8, Codable, Equatable, Sendable {
+    case commandFinished = 0
+    case needsAttention = 1
+    case terminalNotification = 2
+}
+
 public enum RemoteWireFrame: Equatable, Sendable {
     case workspaceState([PaneSummary])
     case paneAttach(paneId: String, lastSeenSeq: UInt64, ghosttyVtVersion: String = WireFrameCodec.ghosttyVtVersion, supportedCodecs: UInt32 = WireFrameCodec.codecBitRaw | WireFrameCodec.codecBitZlib, clientInstanceId: String, forceFormatter: Bool = false, lastAppliedInputSeq: UInt64 = 0)
@@ -17,6 +23,7 @@ public enum RemoteWireFrame: Equatable, Sendable {
     case error(code: UInt16, reason: String)
     case rotatePrepare(nextEpoch: UInt64, nextRoomId: String, nextRoomToken: String)
     case paneManage(op: PaneManageOp, targetPaneId: String, cols: UInt16, rows: UInt16, splitVertical: Bool)
+    case paneNotification(paneId: String, kind: PaneNotificationKind, hasExitCode: Bool, exitCode: Int32, title: String, body: String, eventId: UInt64)
 }
 
 public enum WireCodecError: Error, Equatable, CustomStringConvertible, Sendable {
@@ -67,9 +74,13 @@ public enum WireFrameCodec {
     public static let typeError: UInt8 = 0x0E
     public static let typeRotatePrepare: UInt8 = 0x0F
     public static let typePaneManage: UInt8 = 0x10
+    public static let typePaneNotification: UInt8 = 0x11
+
+    public static let maxNotificationTitleBytes = 128
+    public static let maxNotificationBodyBytes = 256
 
     public static func isRemoteWireFrameType(_ rawType: UInt8) -> Bool {
-        rawType >= 0x01 && rawType <= 0x10
+        rawType >= 0x01 && rawType <= 0x11
     }
 
     public static func isCanonicalUuid(_ value: String) -> Bool {
@@ -161,6 +172,21 @@ public enum WireFrameCodec {
             appendU16(&body, rows)
             body.append(splitVertical ? 1 : 0)
             type = typePaneManage
+        case .paneNotification(let paneId, let kind, let hasExitCode, let exitCode, let title, let textBody, let eventId):
+            guard isCanonicalUuid(paneId) else { return .failure(.invalidUuid) }
+            guard !hasAsciiControlChar(title), !hasAsciiControlChar(textBody),
+                  appendString16(&body, paneId),
+                  title.utf8.count <= maxNotificationTitleBytes,
+                  textBody.utf8.count <= maxNotificationBodyBytes else {
+                return .failure(.invalidField("pane_notification"))
+            }
+            body.append(kind.rawValue)
+            body.append(hasExitCode ? 1 : 0)
+            appendU32(&body, UInt32(bitPattern: exitCode))
+            _ = appendString16(&body, title, maxBytes: maxNotificationTitleBytes)
+            _ = appendString16(&body, textBody, maxBytes: maxNotificationBodyBytes)
+            appendU64(&body, eventId)
+            type = typePaneNotification
         default:
             return .failure(.invalidField("unsupported_outbound_frame"))
         }
@@ -292,6 +318,30 @@ public enum WireFrameCodec {
                 let splitRaw = try reader.readU8()
                 guard splitRaw <= 1 else { return .failure(.invalidField("split_vertical")) }
                 frame = .paneManage(op: op, targetPaneId: target, cols: cols, rows: rows, splitVertical: splitRaw == 1)
+            case typePaneNotification:
+                let paneId = try reader.readString16(maxBytes: 36)
+                guard isCanonicalUuid(paneId) else { return .failure(.invalidUuid) }
+                guard let kind = PaneNotificationKind(rawValue: try reader.readU8()) else {
+                    return .failure(.invalidField("pane_notification_kind"))
+                }
+                let hasExitRaw = try reader.readU8()
+                guard hasExitRaw <= 1 else { return .failure(.invalidField("has_exit_code")) }
+                let exitCode = Int32(bitPattern: try reader.readU32())
+                let title = try reader.readString16(maxBytes: maxNotificationTitleBytes)
+                let textBody = try reader.readString16(maxBytes: maxNotificationBodyBytes)
+                guard !hasAsciiControlChar(title), !hasAsciiControlChar(textBody) else {
+                    return .failure(.invalidField("pane_notification_text"))
+                }
+                let eventId = try reader.readU64()
+                frame = .paneNotification(
+                    paneId: paneId,
+                    kind: kind,
+                    hasExitCode: hasExitRaw == 1,
+                    exitCode: exitCode,
+                    title: title,
+                    body: textBody,
+                    eventId: eventId
+                )
             default:
                 return .failure(.invalidField("unexpected_frame_type"))
             }
@@ -302,6 +352,10 @@ public enum WireFrameCodec {
         } catch {
             return .failure(.truncated)
         }
+    }
+
+    private static func hasAsciiControlChar(_ s: String) -> Bool {
+        s.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
     }
 
     private static func appendU16(_ out: inout Data, _ v: UInt16) {

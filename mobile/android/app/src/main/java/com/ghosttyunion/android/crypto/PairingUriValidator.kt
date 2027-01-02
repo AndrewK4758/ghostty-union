@@ -74,7 +74,7 @@ object PairingUriValidator {
     }
 
     private fun isLoopbackHost(host: String): Boolean =
-        host == "127.0.0.1" || host == "::1" || host == "[::1]" || host == "localhost"
+        host == "127.0.0.1" || host == "::1" || host == "[::1]"
 
     fun validateDirectEndpoint(endpoint: String): Result<String> {
         if (endpoint.isEmpty() || endpoint.length > 256) {
