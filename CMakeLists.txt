@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
-project(ghostty-union VERSION 1.9.0 LANGUAGES CXX)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionVersion.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionFindDeps.cmake")
+ghostty_union_read_version(GHOSTTY_UNION_PROJECT_VERSION "${CMAKE_CURRENT_SOURCE_DIR}")
+project(ghostty-union VERSION ${GHOSTTY_UNION_PROJECT_VERSION} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,27 +36,7 @@ else()
     set(GHOSTTY_UNION_HAS_KSYSGUARD FALSE)
 endif()
 
-find_package(ghostty-vt 1.0 CONFIG QUIET)
-if(NOT TARGET ghostty-vt::ghostty-vt)
-    find_path(GHOSTTY_VT_INCLUDE_DIR
-        NAMES ghostty/vt.h
-        PATHS
-            "$ENV{GHOSTTY_VT_PREFIX}/include"
-            /usr/include
-            /usr/local/include
-            /opt/homebrew/include
-        REQUIRED
-    )
-    find_library(GHOSTTY_VT_LIBRARY
-        NAMES ghostty-vt libghostty-vt
-        PATHS
-            "$ENV{GHOSTTY_VT_PREFIX}/lib"
-            /usr/lib
-            /usr/local/lib
-            /opt/homebrew/lib
-        REQUIRED
-    )
-endif()
+ghostty_union_find_ghostty_vt()
 
 if(MSVC)
     set(GHOSTTY_UNION_WARN_FLAGS /W4 /permissive- /Zc:__cplusplus)
@@ -113,13 +96,8 @@ target_link_libraries(ghostty-union-domain PUBLIC
     Qt6::Core
     Qt6::Gui
     Qt6::Network
+    ghostty-vt::ghostty-vt
 )
-if(TARGET ghostty-vt::ghostty-vt)
-    target_link_libraries(ghostty-union-domain PUBLIC ghostty-vt::ghostty-vt)
-else()
-    target_include_directories(ghostty-union-domain PUBLIC ${GHOSTTY_VT_INCLUDE_DIR})
-    target_link_libraries(ghostty-union-domain PUBLIC ${GHOSTTY_VT_LIBRARY})
-endif()
 if(WIN32)
     target_compile_definitions(ghostty-union-domain PUBLIC
         NOMINMAX
@@ -295,6 +273,11 @@ function(ghostty_union_add_qt_test target_name source_file)
 endfunction()
 
 ghostty_union_add_qt_test(ghostty-union-tests tests/smoke_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-stats-bar-tests tests/stats_bar_smoke_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-terminal-widget-tests tests/terminal_widget_smoke_test.cpp)
+ghostty_union_add_qt_test(ghostty-union-session-history-tests tests/session_and_history_smoke_test.cpp)
+add_dependencies(ghostty-union-session-history-tests ghostty-union)
+ghostty_union_add_qt_test(ghostty-union-shell-profiles-tests tests/shell_profiles_smoke_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-config-tests tests/config_test.cpp ghostty-union-domain)
 ghostty_union_add_qt_test(ghostty-union-system-tray-tests tests/system_tray_test.cpp)
 ghostty_union_add_qt_test(ghostty-union-keybinds-tests tests/keybinds_test.cpp ghostty-union-vt)
@@ -391,11 +374,27 @@ ghostty_union_add_test(ghostty_union_update_packaging_tests ghostty-union-update
 if(GHOSTTY_UNION_LINUX)
     ghostty_union_add_test(ghostty_union_smoke ghostty-union-tests
         "GHOSTTY_UNION_BUILD_DESKTOP=${CMAKE_CURRENT_BINARY_DIR}/ghostty-union.desktop")
+    ghostty_union_add_test(ghostty_union_stats_bar_tests ghostty-union-stats-bar-tests)
+    ghostty_union_add_test(ghostty_union_terminal_widget_tests ghostty-union-terminal-widget-tests)
+    ghostty_union_add_test(ghostty_union_session_history_tests ghostty-union-session-history-tests)
+    ghostty_union_add_test(ghostty_union_shell_profiles_tests ghostty-union-shell-profiles-tests)
 elseif(WIN32)
     ghostty_union_add_test(ghostty_union_smoke ghostty-union-tests
         "GHOSTTY_UNION_SHELL=cmd.exe")
+    ghostty_union_add_test(ghostty_union_stats_bar_tests ghostty-union-stats-bar-tests
+        "GHOSTTY_UNION_SHELL=cmd.exe")
+    ghostty_union_add_test(ghostty_union_terminal_widget_tests ghostty-union-terminal-widget-tests
+        "GHOSTTY_UNION_SHELL=cmd.exe")
+    ghostty_union_add_test(ghostty_union_session_history_tests ghostty-union-session-history-tests
+        "GHOSTTY_UNION_SHELL=cmd.exe")
+    ghostty_union_add_test(ghostty_union_shell_profiles_tests ghostty-union-shell-profiles-tests
+        "GHOSTTY_UNION_SHELL=cmd.exe")
 else()
     ghostty_union_add_test(ghostty_union_smoke ghostty-union-tests)
+    ghostty_union_add_test(ghostty_union_stats_bar_tests ghostty-union-stats-bar-tests)
+    ghostty_union_add_test(ghostty_union_terminal_widget_tests ghostty-union-terminal-widget-tests)
+    ghostty_union_add_test(ghostty_union_session_history_tests ghostty-union-session-history-tests)
+    ghostty_union_add_test(ghostty_union_shell_profiles_tests ghostty-union-shell-profiles-tests)
 endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionPackaging.cmake")
@@ -411,23 +410,7 @@ set_property(CACHE GHOSTTY_UNION_BUILD_RELAY PROPERTY STRINGS AUTO ON OFF)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GhosttyUnionProto.cmake")
 
 if(UNIX AND NOT GHOSTTY_UNION_BUILD_RELAY STREQUAL "OFF")
-    find_package(PkgConfig QUIET)
-    set(_gu_have_sodium FALSE)
-    if(TARGET ghostty-union-proto-core)
-        set(_gu_have_sodium TRUE)
-    elseif(PkgConfig_FOUND)
-        pkg_check_modules(_GU_SODIUM QUIET libsodium)
-        if(_GU_SODIUM_FOUND)
-            set(_gu_have_sodium TRUE)
-        endif()
-    endif()
-    if(NOT _gu_have_sodium)
-        find_path(_GU_SODIUM_INC NAMES sodium.h)
-        find_library(_GU_SODIUM_LIB NAMES sodium libsodium)
-        if(_GU_SODIUM_INC AND _GU_SODIUM_LIB)
-            set(_gu_have_sodium TRUE)
-        endif()
-    endif()
+    ghostty_union_probe_libsodium(_gu_have_sodium)
     if(_gu_have_sodium)
         add_subdirectory(relay)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/relay_test.cpp")

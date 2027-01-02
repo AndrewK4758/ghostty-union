@@ -1,0 +1,13 @@
+function(ghostty_union_read_version out_var repo_root)
+    set(_gu_version_file "${repo_root}/VERSION")
+    if(NOT EXISTS "${_gu_version_file}")
+        message(FATAL_ERROR "Missing canonical version file: ${_gu_version_file}")
+    endif()
+    file(READ "${_gu_version_file}" _gu_version_raw)
+    string(STRIP "${_gu_version_raw}" _gu_version)
+    if(NOT "${_gu_version}" MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+        message(FATAL_ERROR
+            "Invalid version '${_gu_version}' in ${_gu_version_file} (expected X.Y.Z)")
+    endif()
+    set("${out_var}" "${_gu_version}" PARENT_SCOPE)
+endfunction()
