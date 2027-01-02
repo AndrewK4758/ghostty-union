@@ -21,6 +21,16 @@ Result<void> ensureCryptoInit();
 
 void secureZero(void *ptr, size_t len) noexcept;
 
+inline void secureWipeString(std::string &s) noexcept {
+    if (!s.empty()) {
+        secureZero(s.data(), s.size());
+        s.clear();
+    }
+}
+
+Result<std::string> generateUuidV4();
+Result<std::string> base64StdEncode(std::span<const uint8_t> data);
+
 [[nodiscard]] bool constantTimeEqual(std::span<const uint8_t> a,
                                      std::span<const uint8_t> b) noexcept;
 

@@ -1,6 +1,7 @@
 #include "ghostty_union_daemon/LocalIpcServer.h"
 
 #include "ghostty_union_daemon/DaemonPaths.h"
+#include "ghostty_union_platform_fs/PlatformPaths.h"
 #include "ghostty_union_proto/Constants.h"
 
 #ifdef _WIN32
@@ -21,38 +22,9 @@ namespace {
 constexpr DWORD kPipeBufferBytes = 65536;
 constexpr size_t kReadBufBytes = 16384;
 constexpr size_t kMaxWriteChunkBytes = 65536;
-constexpr size_t kMaxRxBufferBytes = proto::kMaxInnerFrameBytes + 131072u;
-
-uint32_t readU32BE(const uint8_t *p) noexcept {
-    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
-           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
-}
 
 std::string queryCurrentUserSid() {
-    HANDLE token = nullptr;
-    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
-        return {};
-    }
-    DWORD needed = 0;
-    ::GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
-    if (needed == 0) {
-        ::CloseHandle(token);
-        return {};
-    }
-    std::vector<uint8_t> buf(needed);
-    if (!::GetTokenInformation(token, TokenUser, buf.data(), needed, &needed)) {
-        ::CloseHandle(token);
-        return {};
-    }
-    ::CloseHandle(token);
-    auto *tu = reinterpret_cast<TOKEN_USER *>(buf.data());
-    LPSTR sid_str = nullptr;
-    if (!::ConvertSidToStringSidA(tu->User.Sid, &sid_str) || !sid_str) {
-        return {};
-    }
-    std::string out(sid_str);
-    ::LocalFree(sid_str);
-    return out;
+    return platform_fs::queryCurrentUserWindowsSid();
 }
 
 proto::Result<void *> createOwnerOnlyPipeInstance(std::string_view pipe_name,
@@ -408,42 +380,26 @@ void LocalIpcServer::serviceWindows(int timeout_ms) {
 
 void LocalIpcServer::handleClientRead(uint64_t client_id) {
     if (!win_) return;
-    auto compact_rx = [](ClientConn &c) {
-        if (c.rx_off == 0) return;
-        if (c.rx_off >= c.rx_buf.size()) {
-            c.rx_buf.clear();
-            c.rx_off = 0;
-            if (c.rx_buf.capacity() > 65536) std::vector<uint8_t>{}.swap(c.rx_buf);
-            return;
-        }
-        if (c.rx_off >= 65536 || c.rx_off * 2 >= c.rx_buf.size()) {
-            const size_t rem = c.rx_buf.size() - c.rx_off;
-            std::memmove(c.rx_buf.data(), c.rx_buf.data() + c.rx_off, rem);
-            c.rx_buf.resize(rem);
-            c.rx_off = 0;
-            if (c.rx_buf.capacity() > 131072 && rem < 65536) c.rx_buf.shrink_to_fit();
-        }
-    };
-
     auto append_and_parse = [&](const uint8_t *data, size_t n) -> bool {
         auto it = clients_.find(client_id);
         if (it == clients_.end()) return false;
-        compact_rx(it->second);
-        auto &rx = it->second.rx_buf;
-        if ((rx.size() - it->second.rx_off) + n > kMaxRxBufferBytes) {
+        if (!it->second.rx_decoder.append(std::span<const uint8_t>(data, n))) {
             if (logger_) logger_->emitCodecLimit("ipc_rx_buffer_exceeded");
             dropClient(client_id);
             return false;
         }
-        rx.insert(rx.end(), data, data + n);
 
+        std::vector<uint8_t> frame_bytes;
         while (clients_.contains(client_id)) {
             auto &c = clients_.at(client_id);
-            const size_t avail = c.rx_buf.size() - c.rx_off;
-            if (avail < proto::kInnerHeaderBytes) break;
-            const uint8_t *hdr = c.rx_buf.data() + c.rx_off;
-            const uint32_t payload_len = readU32BE(hdr + 1);
-            if (payload_len > proto::kMaxInnerPayloadBytes) {
+            const auto st = c.rx_decoder.nextRawFrame(frame_bytes);
+            if (st == proto::InnerFrameStreamDecoder::NextStatus::NeedMoreData) break;
+            if (st == proto::InnerFrameStreamDecoder::NextStatus::BufferOverflow) {
+                if (logger_) logger_->emitCodecLimit("ipc_rx_buffer_exceeded");
+                dropClient(client_id);
+                return false;
+            }
+            if (st == proto::InnerFrameStreamDecoder::NextStatus::FrameTooLarge) {
                 if (logger_) logger_->emitCodecLimit("ipc_frame_too_large");
                 sendFrame(client_id, proto::ErrorFrame{proto::ErrorCode::FrameTooLarge,
                                                        "ipc_frame_too_large"});
@@ -451,12 +407,6 @@ void LocalIpcServer::handleClientRead(uint64_t client_id) {
                 dropClient(client_id);
                 return false;
             }
-            const size_t total = proto::kInnerHeaderBytes + payload_len;
-            if (avail < total) break;
-
-            std::vector<uint8_t> frame_bytes(hdr, hdr + total);
-            c.rx_off += total;
-            compact_rx(c);
 
             auto decoded = proto::decodeFrame(frame_bytes);
             if (!decoded) {

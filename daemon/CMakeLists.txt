@@ -16,6 +16,16 @@ if(NOT TARGET ghostty-union-proto)
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../libs/proto"
                      "${CMAKE_CURRENT_BINARY_DIR}/proto-build")
 endif()
+if(NOT TARGET ghostty-union-net-ws)
+    set(GHOSTTY_UNION_NET_WS_BUILD_TESTS OFF)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../libs/net-ws"
+                     "${CMAKE_CURRENT_BINARY_DIR}/net-ws-build")
+endif()
+if(NOT TARGET ghostty-union-platform-fs)
+    set(GHOSTTY_UNION_PLATFORM_FS_BUILD_TESTS OFF)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../libs/platform-fs"
+                     "${CMAKE_CURRENT_BINARY_DIR}/platform-fs-build")
+endif()
 
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
@@ -23,7 +33,6 @@ find_package(Threads REQUIRED)
 set(DAEMON_SOURCES
     src/DaemonAutostart.cpp
     src/DaemonLog.cpp
-    src/DaemonPaths.cpp
     src/PairedDevicesJson.cpp
     src/PairedDevicesStore.cpp
     src/DaemonPane.cpp
@@ -61,6 +70,8 @@ target_include_directories(ghostty-union-daemon-lib PUBLIC
 )
 target_link_libraries(ghostty-union-daemon-lib PUBLIC
     ghostty-union-proto
+    ghostty-union-net-ws
+    ghostty-union-platform-fs
     OpenSSL::SSL
     OpenSSL::Crypto
     Threads::Threads

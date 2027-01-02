@@ -11,6 +11,11 @@
 
 namespace GhosttyUnionHandoff {
 
+namespace Detail {
+void logHandoffStoreFailure(const char *reason);
+void wipeQString(QString &s) noexcept;
+} // namespace Detail
+
 class DaemonIpcClient;
 
 struct PairedDeviceEntry {

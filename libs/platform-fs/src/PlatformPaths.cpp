@@ -1,4 +1,4 @@
-#include "ghostty_union_daemon/DaemonPaths.h"
+#include "ghostty_union_platform_fs/PlatformPaths.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -16,7 +16,7 @@
 #include <sddl.h>
 #endif
 
-namespace ghostty_union::daemon {
+namespace ghostty_union::platform_fs {
 
 namespace {
 
@@ -29,8 +29,10 @@ bool hasEmbeddedNul(std::string_view s) noexcept {
     return s.find('\0') != std::string_view::npos;
 }
 
-#ifdef _WIN32
+} // namespace
+
 std::string queryCurrentUserWindowsSid() {
+#ifdef _WIN32
     HANDLE token = nullptr;
     if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
         return {};
@@ -55,33 +57,10 @@ std::string queryCurrentUserWindowsSid() {
     std::string out(sid_str);
     ::LocalFree(sid_str);
     return out;
-}
-#endif
-
-#ifndef _WIN32
-proto::Result<void> verifyDirMode0700(const std::string &path) {
-    struct stat st {};
-    if (::lstat(path.c_str(), &st) != 0) {
-        return proto::Result<void>(proto::ErrorCode::AuthRejected,
-                                   "cannot stat runtime directory");
-    }
-    if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
-        return proto::Result<void>(proto::ErrorCode::AuthRejected,
-                                   "runtime path is not a real directory");
-    }
-    if (st.st_uid != ::geteuid()) {
-        return proto::Result<void>(proto::ErrorCode::AuthRejected,
-                                   "runtime directory owned by another UID");
-    }
-    if ((st.st_mode & 0777) != 0700) {
-        return proto::Result<void>(proto::ErrorCode::AuthRejected,
-                                   "runtime directory mode must be 0700");
-    }
+#else
     return {};
-}
 #endif
-
-} // namespace
+}
 
 std::string parentDirectoryOf(std::string_view path) {
     if (path.empty()) return {};
@@ -106,6 +85,33 @@ proto::Result<void> validateUnixSocketPath(std::string_view path) {
                                    "socket path exceeds sun_path ceiling");
     }
     return {};
+}
+
+proto::Result<std::string> resolveConfigDir() {
+#ifdef _WIN32
+    if (auto local = getEnvString("LOCALAPPDATA"); !local.empty()) {
+        while (local.size() > 1 && (local.back() == '\\' || local.back() == '/')) local.pop_back();
+        return local + "\\ghostty-union";
+    }
+    if (auto appdata = getEnvString("APPDATA"); !appdata.empty()) {
+        while (appdata.size() > 1 && (appdata.back() == '\\' || appdata.back() == '/')) appdata.pop_back();
+        return appdata + "\\ghostty-union";
+    }
+    if (auto prof = getEnvString("USERPROFILE"); !prof.empty()) {
+        while (prof.size() > 1 && (prof.back() == '\\' || prof.back() == '/')) prof.pop_back();
+        return prof + "\\.config\\ghostty-union";
+    }
+#endif
+    if (auto xdg = getEnvString("XDG_CONFIG_HOME"); !xdg.empty()) {
+        while (xdg.size() > 1 && xdg.back() == '/') xdg.pop_back();
+        return xdg + "/ghostty-union";
+    }
+    if (auto home = getEnvString("HOME"); !home.empty()) {
+        while (home.size() > 1 && home.back() == '/') home.pop_back();
+        return home + "/.config/ghostty-union";
+    }
+    return proto::Result<std::string>(proto::ErrorCode::InvalidArgument,
+                                      "unable to resolve config directory");
 }
 
 proto::Result<std::string> resolveSocketPath(std::string_view explicit_override) {
@@ -137,33 +143,6 @@ proto::Result<std::string> resolveSocketPath(std::string_view explicit_override)
     return chosen;
 }
 
-proto::Result<std::string> resolveConfigDir() {
-#ifdef _WIN32
-    if (auto local = getEnvString("LOCALAPPDATA"); !local.empty()) {
-        while (local.size() > 1 && (local.back() == '\\' || local.back() == '/')) local.pop_back();
-        return local + "\\ghostty-union";
-    }
-    if (auto appdata = getEnvString("APPDATA"); !appdata.empty()) {
-        while (appdata.size() > 1 && (appdata.back() == '\\' || appdata.back() == '/')) appdata.pop_back();
-        return appdata + "\\ghostty-union";
-    }
-    if (auto prof = getEnvString("USERPROFILE"); !prof.empty()) {
-        while (prof.size() > 1 && (prof.back() == '\\' || prof.back() == '/')) prof.pop_back();
-        return prof + "\\.config\\ghostty-union";
-    }
-#endif
-    if (auto xdg = getEnvString("XDG_CONFIG_HOME"); !xdg.empty()) {
-        while (xdg.size() > 1 && xdg.back() == '/') xdg.pop_back();
-        return xdg + "/ghostty-union";
-    }
-    if (auto home = getEnvString("HOME"); !home.empty()) {
-        while (home.size() > 1 && home.back() == '/') home.pop_back();
-        return home + "/.config/ghostty-union";
-    }
-    return proto::Result<std::string>(proto::ErrorCode::InvalidArgument,
-                                      "unable to resolve config directory");
-}
-
 proto::Result<std::string> resolvePairedDevicesPath(std::string_view explicit_override) {
     if (!explicit_override.empty()) return std::string(explicit_override);
     if (auto env_p = getEnvString("GHOSTTY_UNION_PAIRED_DEVICES_PATH"); !env_p.empty()) {
@@ -192,58 +171,6 @@ proto::Result<std::string> resolveHostKeyPath(std::string_view explicit_override
     auto dir = resolveConfigDir();
     if (!dir) return dir.error();
     return dir.value() + "/daemon-identity.key";
-}
-
-proto::Result<void> ensureSecureOwnerDir(std::string_view dir_path) {
-    if (dir_path.empty() || hasEmbeddedNul(dir_path)) {
-        return proto::Result<void>(proto::ErrorCode::InvalidArgument,
-                                   "empty or invalid directory path");
-    }
-#ifdef _WIN32
-    std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(dir_path), ec);
-    if (ec) {
-        return proto::Result<void>(proto::ErrorCode::InternalError,
-                                   "failed to create directory");
-    }
-    return {};
-#else
-    std::string target(dir_path);
-    while (target.size() > 1 && target.back() == '/') target.pop_back();
-
-    // Create missing intermediate directories with mode 0700 without touching existing parents.
-    std::vector<std::string> to_create;
-    std::string cur = target;
-    while (!cur.empty() && cur != "/") {
-        struct stat st {};
-        if (::lstat(cur.c_str(), &st) == 0) {
-            if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
-                return proto::Result<void>(proto::ErrorCode::AuthRejected,
-                                           "path component is symlink or non-directory");
-            }
-            break;
-        }
-        if (errno != ENOENT) {
-            return proto::Result<void>(proto::ErrorCode::InternalError,
-                                       "lstat failed on path component");
-        }
-        to_create.push_back(cur);
-        cur = parentDirectoryOf(cur);
-    }
-    for (auto it = to_create.rbegin(); it != to_create.rend(); ++it) {
-        if (::mkdir(it->c_str(), 0700) != 0 && errno != EEXIST) {
-            return proto::Result<void>(proto::ErrorCode::InternalError,
-                                       "mkdir 0700 failed");
-        }
-        // Explicitly tighten newly created directory in case of unusual umask.
-        struct stat st {};
-        if (::lstat(it->c_str(), &st) == 0 && !S_ISLNK(st.st_mode) &&
-            S_ISDIR(st.st_mode) && st.st_uid == ::geteuid()) {
-            ::chmod(it->c_str(), 0700);
-        }
-    }
-    return verifyDirMode0700(target);
-#endif
 }
 
 bool isSafeHistoryPathForPane(std::string_view history_path, std::string_view pane_id) {
@@ -325,4 +252,4 @@ bool isValidWindowsPipeName(std::string_view pipe_name) noexcept {
     return isValidWindowsSid(pipe_name.substr(kWindowsPipePrefix.size()));
 }
 
-} // namespace ghostty_union::daemon
+} // namespace ghostty_union::platform_fs

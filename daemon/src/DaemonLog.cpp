@@ -1,7 +1,8 @@
 #include "ghostty_union_daemon/DaemonLog.h"
 
-#include <cstdio>
 #include <iostream>
+
+#include "ghostty_union_platform_fs/TextUtil.h"
 
 namespace ghostty_union::daemon {
 
@@ -10,30 +11,7 @@ DaemonLogger::DaemonLogger(LogSink sink) : sink_(std::move(sink)) {}
 void DaemonLogger::setSink(LogSink sink) { sink_ = std::move(sink); }
 
 std::string DaemonLogger::escapeJson(std::string_view raw) {
-    std::string out;
-    out.reserve(raw.size() + 8);
-    for (const unsigned char ch : raw) {
-        switch (ch) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (ch < 0x20 || ch == 0x7F) {
-                    char buf[7];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x",
-                                  static_cast<unsigned int>(ch));
-                    out += buf;
-                } else {
-                    out.push_back(static_cast<char>(ch));
-                }
-                break;
-        }
-    }
-    return out;
+    return platform_fs::escapeJsonString(raw);
 }
 
 void DaemonLogger::writeLine(std::string_view line) const {

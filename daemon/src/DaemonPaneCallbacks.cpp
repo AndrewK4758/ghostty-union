@@ -5,45 +5,15 @@
 #include <string>
 #include <string_view>
 
+#include "ghostty_union_platform_fs/TextUtil.h"
 #include "ghostty_union_proto/ByteBuffer.h"
 
 namespace ghostty_union::daemon {
 
 namespace {
 
-int hexVal(char c) noexcept {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-    return -1;
-}
-
 std::string parseOsc7Path(std::string_view raw) {
-    std::string_view path_part = raw;
-    if (raw.starts_with("file://")) {
-        const size_t slash = raw.find('/', 7);
-        if (slash == std::string_view::npos) return {};
-        path_part = raw.substr(slash);
-    }
-    std::string decoded;
-    decoded.reserve(path_part.size());
-    for (size_t i = 0; i < path_part.size(); ++i) {
-        if (path_part[i] == '%' && i + 2 < path_part.size()) {
-            const int hi = hexVal(path_part[i + 1]);
-            const int lo = hexVal(path_part[i + 2]);
-            if (hi >= 0 && lo >= 0) {
-                const char ch = static_cast<char>((hi << 4) | lo);
-                if (ch == '\0') return {};
-                decoded.push_back(ch);
-                i += 2;
-                continue;
-            }
-        }
-        decoded.push_back(path_part[i]);
-    }
-    if (decoded.size() > proto::kMaxPathBytes) decoded.resize(proto::kMaxPathBytes);
-    if (!proto::isValidUtf8(decoded) || proto::hasAsciiControlChar(decoded)) return {};
-    return decoded;
+    return platform_fs::parseOsc7Path(raw, /*allow_kitty_scheme=*/false);
 }
 
 std::string toLowerAscii(std::string_view s) {

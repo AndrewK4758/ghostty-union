@@ -12,7 +12,7 @@ set(CMAKE_AUTOMOC OFF)
 set(CMAKE_AUTOUIC OFF)
 set(CMAKE_AUTORCC OFF)
 
-find_package(ZLIB REQUIRED)
+option(GHOSTTY_UNION_PROTO_BUILD_VT "Build Zlib/libghostty-vt codecs and snapshot targets" ON)
 
 if(NOT TARGET libsodium::libsodium)
     find_package(PkgConfig QUIET)
@@ -48,35 +48,13 @@ if(NOT TARGET libsodium::libsodium)
     endif()
 endif()
 
-if(NOT TARGET ghostty-vt::ghostty-vt)
-    find_package(ghostty-vt 1.0 CONFIG QUIET)
-endif()
-if(NOT TARGET ghostty-vt::ghostty-vt)
-    if(NOT GHOSTTY_VT_INCLUDE_DIR)
-        find_path(GHOSTTY_VT_INCLUDE_DIR
-            NAMES ghostty/vt.h
-            PATHS
-                "$ENV{GHOSTTY_VT_PREFIX}/include"
-                /usr/include
-                /usr/local/include
-                /opt/homebrew/include
-            REQUIRED
-        )
-    endif()
-    if(NOT GHOSTTY_VT_LIBRARY)
-        find_library(GHOSTTY_VT_LIBRARY
-            NAMES ghostty-vt libghostty-vt
-            PATHS
-                "$ENV{GHOSTTY_VT_PREFIX}/lib"
-                /usr/lib
-                /usr/local/lib
-                /opt/homebrew/lib
-            REQUIRED
-        )
-    endif()
+if(MSVC)
+    set(PROTO_WARN_FLAGS /W4 /permissive- /Zc:__cplusplus)
+else()
+    set(PROTO_WARN_FLAGS -Wall -Wextra -Wpedantic)
 endif()
 
-add_library(ghostty-union-proto STATIC
+add_library(ghostty-union-proto-core STATIC
     src/CryptoUtil.cpp
     src/NoiseCipher.cpp
     src/NoiseHandshake.cpp
@@ -85,47 +63,87 @@ add_library(ghostty-union-proto STATIC
     src/WireFrames.cpp
     src/WireFramesDecode.cpp
     src/LocalFrames.cpp
-    src/ZlibCodec.cpp
-    src/SnapshotStreamCodec.cpp
     src/PairingUri.cpp
     src/ResyncState.cpp
-    src/SnapshotCodec.cpp
 )
-
-set_target_properties(ghostty-union-proto PROPERTIES
+set_target_properties(ghostty-union-proto-core PROPERTIES
     AUTOMOC OFF
     AUTOUIC OFF
     AUTORCC OFF
 )
-
-target_compile_features(ghostty-union-proto PUBLIC cxx_std_20)
-
-target_include_directories(ghostty-union-proto PUBLIC
+target_compile_features(ghostty-union-proto-core PUBLIC cxx_std_20)
+target_include_directories(ghostty-union-proto-core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-
-target_link_libraries(ghostty-union-proto PUBLIC
+target_link_libraries(ghostty-union-proto-core PUBLIC
     libsodium::libsodium
-    ZLIB::ZLIB
 )
+target_compile_options(ghostty-union-proto-core PRIVATE ${PROTO_WARN_FLAGS})
 
-if(TARGET ghostty-vt::ghostty-vt)
-    target_link_libraries(ghostty-union-proto PUBLIC ghostty-vt::ghostty-vt)
-else()
-    target_include_directories(ghostty-union-proto PUBLIC ${GHOSTTY_VT_INCLUDE_DIR})
-    target_link_libraries(ghostty-union-proto PUBLIC ${GHOSTTY_VT_LIBRARY})
-endif()
+if(GHOSTTY_UNION_PROTO_BUILD_VT)
+    find_package(ZLIB REQUIRED)
 
-if(MSVC)
-    set(PROTO_WARN_FLAGS /W4 /permissive- /Zc:__cplusplus)
-else()
-    set(PROTO_WARN_FLAGS -Wall -Wextra -Wpedantic)
+    if(NOT TARGET ghostty-vt::ghostty-vt)
+        find_package(ghostty-vt 1.0 CONFIG QUIET)
+    endif()
+    if(NOT TARGET ghostty-vt::ghostty-vt)
+        if(NOT GHOSTTY_VT_INCLUDE_DIR)
+            find_path(GHOSTTY_VT_INCLUDE_DIR
+                NAMES ghostty/vt.h
+                PATHS
+                    "$ENV{GHOSTTY_VT_PREFIX}/include"
+                    /usr/include
+                    /usr/local/include
+                    /opt/homebrew/include
+                REQUIRED
+            )
+        endif()
+        if(NOT GHOSTTY_VT_LIBRARY)
+            find_library(GHOSTTY_VT_LIBRARY
+                NAMES ghostty-vt libghostty-vt
+                PATHS
+                    "$ENV{GHOSTTY_VT_PREFIX}/lib"
+                    /usr/lib
+                    /usr/local/lib
+                    /opt/homebrew/lib
+                REQUIRED
+            )
+        endif()
+    endif()
+
+    add_library(ghostty-union-proto-vt STATIC
+        src/ZlibCodec.cpp
+        src/SnapshotStreamCodec.cpp
+        src/SnapshotCodec.cpp
+    )
+    set_target_properties(ghostty-union-proto-vt PROPERTIES
+        AUTOMOC OFF
+        AUTOUIC OFF
+        AUTORCC OFF
+    )
+    target_compile_features(ghostty-union-proto-vt PUBLIC cxx_std_20)
+    target_link_libraries(ghostty-union-proto-vt PUBLIC
+        ghostty-union-proto-core
+        ZLIB::ZLIB
+    )
+    if(TARGET ghostty-vt::ghostty-vt)
+        target_link_libraries(ghostty-union-proto-vt PUBLIC ghostty-vt::ghostty-vt)
+    else()
+        target_include_directories(ghostty-union-proto-vt PUBLIC ${GHOSTTY_VT_INCLUDE_DIR})
+        target_link_libraries(ghostty-union-proto-vt PUBLIC ${GHOSTTY_VT_LIBRARY})
+    endif()
+    target_compile_options(ghostty-union-proto-vt PRIVATE ${PROTO_WARN_FLAGS})
+
+    add_library(ghostty-union-proto INTERFACE)
+    target_link_libraries(ghostty-union-proto INTERFACE
+        ghostty-union-proto-core
+        ghostty-union-proto-vt
+    )
 endif()
-target_compile_options(ghostty-union-proto PRIVATE ${PROTO_WARN_FLAGS})
 
 option(GHOSTTY_UNION_PROTO_BUILD_TESTS "Build protocol library unit tests" ON)
 
-if(GHOSTTY_UNION_PROTO_BUILD_TESTS)
+if(GHOSTTY_UNION_PROTO_BUILD_VT AND GHOSTTY_UNION_PROTO_BUILD_TESTS)
     function(ghostty_union_add_proto_test test_name source_file)
         add_executable("${test_name}" "${source_file}")
         set_target_properties("${test_name}" PROPERTIES

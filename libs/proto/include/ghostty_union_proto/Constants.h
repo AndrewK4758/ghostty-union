@@ -106,6 +106,15 @@ inline constexpr size_t kMaxInnerFrameBytes =
 inline constexpr size_t kMaxValidTransportOuterBytes =
     kOuterHeaderBytes + kMaxInnerFrameBytes + kAeadTagBytes;   // 1,048,598 B
 inline constexpr size_t kRelayMaxOuterWsBytes = 1048640;       // 1 MiB + 64 B
+inline constexpr size_t kMaxWsControlPayloadBytes = 125;
+
+inline constexpr uint16_t kWsCloseNormal = 1000;
+inline constexpr uint16_t kWsCloseGoingAway = 1001;
+inline constexpr uint16_t kWsCloseProtocolError = 1002;
+inline constexpr uint16_t kWsCloseUnsupportedData = 1003;
+inline constexpr uint16_t kWsCloseMessageTooBig = 1009;
+inline constexpr uint16_t kWsCloseRoleReplaced = 4001;
+inline constexpr uint16_t kWsCloseSlowReader = 4002;
 
 inline constexpr size_t kMaxDeltaInflatedBytes = 1048576;      // 1 MiB
 inline constexpr size_t kMaxSnapshotInflatedBytes = 67108864;  // 64 MiB

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 
@@ -35,6 +36,37 @@ void secureZero(void *ptr, size_t len) noexcept {
     if (ptr != nullptr && len > 0) {
         sodium_memzero(ptr, len);
     }
+}
+
+Result<std::string> generateUuidV4() {
+    auto init = ensureCryptoInit();
+    if (!init) return init.error();
+    uint8_t b[16]{};
+    randombytes_buf(b, sizeof(b));
+    b[6] = static_cast<uint8_t>((b[6] & 0x0Fu) | 0x40u);
+    b[8] = static_cast<uint8_t>((b[8] & 0x3Fu) | 0x80u);
+    std::string out(36, '\0');
+    std::snprintf(out.data(), out.size() + 1,
+                  "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                  b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                  b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    return out;
+}
+
+Result<std::string> base64StdEncode(std::span<const uint8_t> data) {
+    auto init = ensureCryptoInit();
+    if (!init) return init.error();
+    const size_t max_len =
+        sodium_base64_encoded_len(data.size(), sodium_base64_VARIANT_ORIGINAL);
+    std::string out(max_len, '\0');
+    if (sodium_bin2base64(out.data(), out.size(),
+                          data.empty() ? nullptr : data.data(), data.size(),
+                          sodium_base64_VARIANT_ORIGINAL) == nullptr) {
+        return Result<std::string>(ErrorCode::InternalError,
+                                   "base64 encode failed");
+    }
+    out.resize(std::strlen(out.c_str()));
+    return out;
 }
 
 bool constantTimeEqual(std::span<const uint8_t> a,

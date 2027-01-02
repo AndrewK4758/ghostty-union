@@ -4,17 +4,6 @@
 
 namespace ghostty_union::proto {
 
-namespace {
-
-Result<void> writeUuid(ByteWriter &w, std::string_view uuid) {
-    if (!isCanonicalUuid(uuid)) {
-        return Result<void>(ErrorCode::InvalidArgument, "invalid canonical UUID");
-    }
-    return w.writeString16(uuid);
-}
-
-} // namespace
-
 Result<std::vector<uint8_t>> encodeOuterEnvelope(OuterMessageType type,
                                                  std::span<const uint8_t> body) {
     const size_t max_body = (type == OuterMessageType::NoiseTransport)
@@ -113,7 +102,7 @@ Result<std::vector<uint8_t>> encodeFrame(const FrameVariant &frame) {
         }
         w.writeU16BE(static_cast<uint16_t>(f->panes.size()));
         for (const auto &p : f->panes) {
-            if (auto r = writeUuid(w, p.pane_id); !r) return r.error();
+            if (auto r = w.writeUuid(p.pane_id); !r) return r.error();
             if (auto r = w.writeString16(p.title, kMaxTitleBytes); !r) return r.error();
             if (auto r = w.writeString16(p.cwd, kMaxPathBytes); !r) return r.error();
             w.writeU16BE(p.cols);
@@ -134,13 +123,13 @@ Result<std::vector<uint8_t>> encodeFrame(const FrameVariant &frame) {
         }
     } else if (const auto *f = std::get_if<PaneAttachFrame>(&frame)) {
         type = FrameType::PaneAttach;
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         w.writeU64BE(f->last_seen_seq);
         if (auto r = w.writeString16(f->ghostty_vt_version, kMaxVtVersionBytes); !r) {
             return r.error();
         }
         w.writeU32BE(f->supported_codecs);
-        if (auto r = writeUuid(w, f->client_instance_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->client_instance_id); !r) return r.error();
         w.writeU8(f->force_formatter ? 1 : 0);
         w.writeU64BE(f->last_applied_input_seq);
     } else if (const auto *f = std::get_if<PaneDeltaFrame>(&frame)) {
@@ -149,7 +138,7 @@ Result<std::vector<uint8_t>> encodeFrame(const FrameVariant &frame) {
             return Result<std::vector<uint8_t>>(ErrorCode::UnsupportedCodec,
                                                 "unsupported delta codec");
         }
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         w.writeU64BE(f->seq);
         w.writeU8(static_cast<uint8_t>(f->codec));
         if (auto r = w.writeBytes32(f->data); !r) return r.error();
@@ -159,7 +148,7 @@ Result<std::vector<uint8_t>> encodeFrame(const FrameVariant &frame) {
             return Result<std::vector<uint8_t>>(ErrorCode::UnsupportedCodec,
                                                 "unsupported snapshot codec");
         }
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         w.writeU64BE(f->snapshot_seq);
         w.writeU8(static_cast<uint8_t>(f->format));
         w.writeU8(static_cast<uint8_t>(f->codec));
@@ -168,37 +157,37 @@ Result<std::vector<uint8_t>> encodeFrame(const FrameVariant &frame) {
         }
     } else if (const auto *f = std::get_if<PaneSnapshotChunkFrame>(&frame)) {
         type = FrameType::PaneSnapshotChunk;
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         w.writeU64BE(f->snapshot_seq);
         w.writeU32BE(f->chunk_index);
         if (auto r = w.writeBytes32(f->data); !r) return r.error();
     } else if (const auto *f = std::get_if<PaneSnapshotEndFrame>(&frame)) {
         type = FrameType::PaneSnapshotEnd;
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         w.writeU64BE(f->snapshot_seq);
         w.writeBytes(f->uncompressed_sha256);
         w.writeU64BE(f->uncompressed_size);
     } else if (const auto *f = std::get_if<PaneInputFrame>(&frame)) {
         type = FrameType::PaneInput;
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
-        if (auto r = writeUuid(w, f->client_instance_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->client_instance_id); !r) return r.error();
         w.writeU64BE(f->client_input_seq);
         if (auto r = w.writeBytes32(f->data); !r) return r.error();
     } else if (const auto *f = std::get_if<InputAckFrame>(&frame)) {
         type = FrameType::InputAck;
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
-        if (auto r = writeUuid(w, f->client_instance_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->client_instance_id); !r) return r.error();
         w.writeU64BE(f->last_applied_input_seq);
     } else if (const auto *f = std::get_if<LeaseAcquireFrame>(&frame)) {
         type = FrameType::LeaseAcquire;
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         w.writeU64BE(f->expected_epoch);
         w.writeU16BE(f->cols);
         w.writeU16BE(f->rows);
         w.writeU8(f->force ? 1 : 0);
     } else if (const auto *f = std::get_if<LeaseStateFrame>(&frame)) {
         type = FrameType::LeaseState;
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         w.writeU64BE(f->lease_epoch);
         w.writeU8(static_cast<uint8_t>(f->holder));
         if (auto r = w.writeString16(f->holder_device_id, kMaxDeviceIdBytes); !r) {
@@ -208,7 +197,7 @@ Result<std::vector<uint8_t>> encodeFrame(const FrameVariant &frame) {
         w.writeU16BE(f->rows);
     } else if (const auto *f = std::get_if<LeaseReleaseFrame>(&frame)) {
         type = FrameType::LeaseRelease;
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         w.writeU64BE(f->lease_epoch);
     } else if (const auto *f = std::get_if<PingFrame>(&frame)) {
         type = FrameType::Ping;
@@ -262,7 +251,7 @@ Result<std::vector<uint8_t>> encodeFrame(const FrameVariant &frame) {
             return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
                                                 "invalid pane notification kind");
         }
-        if (auto r = writeUuid(w, f->pane_id); !r) return r.error();
+        if (auto r = w.writeUuid(f->pane_id); !r) return r.error();
         w.writeU8(kind_u8);
         w.writeU8(f->has_exit_code ? 1 : 0);
         w.writeU32BE(static_cast<uint32_t>(f->exit_code));

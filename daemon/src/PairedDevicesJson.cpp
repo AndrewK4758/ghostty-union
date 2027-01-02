@@ -1,5 +1,6 @@
 #include "ghostty_union_daemon/PairedDevicesStore.h"
-#include "PrivateFileUtil.h"
+
+#include "ghostty_union_platform_fs/PrivateFileIo.h"
 
 #include <cctype>
 #include <cstring>
@@ -302,7 +303,7 @@ const PairedDeviceRecord *PairedDevicesSnapshot::findByPubkey(const proto::Key32
 proto::Result<PairedDevicesSnapshot> loadPairedDevicesReadOnly(std::string_view path,
                                                                bool allow_loopback_ws) {
     if (auto init = proto::ensureCryptoInit(); !init) return init.error();
-    auto raw = detail::readStrictPrivateFile(path, kMaxPairedDevicesFileBytes);
+    auto raw = platform_fs::readStrictPrivateFile(path, kMaxPairedDevicesFileBytes);
     if (!raw) return raw.error();
     if (!raw.value().has_value()) return PairedDevicesSnapshot{};
 

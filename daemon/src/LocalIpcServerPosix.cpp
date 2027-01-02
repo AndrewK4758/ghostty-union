@@ -11,29 +11,16 @@
 #include <unistd.h>
 
 #include "ghostty_union_daemon/DaemonPaths.h"
+#include "ghostty_union_net_ws/NativeSocket.h"
+#include "ghostty_union_platform_fs/PrivateFileIo.h"
 #include "ghostty_union_proto/Constants.h"
 
 namespace ghostty_union::daemon {
 
 namespace {
 
-#ifndef MSG_NOSIGNAL
-#define MSG_NOSIGNAL 0
-#endif
-
 bool setNonBlockingCloexec(int fd) noexcept {
-    if (::fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) return false;
-#if defined(SO_NOSIGPIPE)
-    int one = 1;
-    (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-#endif
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
-}
-
-uint32_t readU32BE(const uint8_t *p) noexcept {
-    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
-           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+    return net_ws::setSocketNonBlockingCloexec(fd, false);
 }
 
 bool probeExistingSocketActive(const std::string &path) {
@@ -125,15 +112,7 @@ void LocalIpcServer::close() noexcept {
 
 bool LocalIpcServer::verifyPeerUid(int fd) const {
     if (uid_verifier_) return uid_verifier_(fd);
-#if defined(__APPLE__)
-    uid_t euid = static_cast<uid_t>(-1), egid = static_cast<uid_t>(-1);
-    return ::getpeereid(fd, &euid, &egid) == 0 && euid == ::geteuid();
-#else
-    struct ucred cred {};
-    socklen_t len = sizeof(cred);
-    return ::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 &&
-           len == sizeof(cred) && cred.uid == ::geteuid();
-#endif
+    return platform_fs::verifyUnixPeerUidMatchesSelf(fd);
 }
 
 std::vector<LocalIpcPollEntry> LocalIpcServer::pollEntries() const {
@@ -188,35 +167,16 @@ void LocalIpcServer::serviceReadyFds(const std::unordered_map<int, short> &reven
 void LocalIpcServer::handleClientRead(uint64_t client_id) {
     auto it = clients_.find(client_id);
     if (it == clients_.end()) return;
-    auto compact_rx = [](ClientConn &c) {
-        if (c.rx_off == 0) return;
-        if (c.rx_off >= c.rx_buf.size()) {
-            c.rx_buf.clear();
-            c.rx_off = 0;
-            if (c.rx_buf.capacity() > 65536) std::vector<uint8_t>{}.swap(c.rx_buf);
-            return;
-        }
-        if (c.rx_off >= 65536 || c.rx_off * 2 >= c.rx_buf.size()) {
-            const size_t rem = c.rx_buf.size() - c.rx_off;
-            std::memmove(c.rx_buf.data(), c.rx_buf.data() + c.rx_off, rem);
-            c.rx_buf.resize(rem);
-            c.rx_off = 0;
-            if (c.rx_buf.capacity() > 131072 && rem < 65536) c.rx_buf.shrink_to_fit();
-        }
-    };
     uint8_t tmp[16384];
     for (int turn = 0; turn < 8; ++turn) {
         const ssize_t n = ::read(it->second.fd, tmp, sizeof(tmp));
         if (n > 0) {
-            compact_rx(it->second);
-            auto &rx = it->second.rx_buf;
-            if ((rx.size() - it->second.rx_off) + static_cast<size_t>(n) >
-                proto::kMaxInnerFrameBytes + 131072) {
+            if (!it->second.rx_decoder.append(
+                    std::span<const uint8_t>(tmp, static_cast<size_t>(n)))) {
                 if (logger_) logger_->emitCodecLimit("ipc_rx_buffer_exceeded");
                 dropClient(client_id);
                 return;
             }
-            rx.insert(rx.end(), tmp, tmp + n);
         } else if (n == 0) {
             dropClient(client_id);
             return;
@@ -230,13 +190,17 @@ void LocalIpcServer::handleClientRead(uint64_t client_id) {
         }
     }
 
+    std::vector<uint8_t> frame_bytes;
     while (clients_.contains(client_id)) {
         auto &c = clients_.at(client_id);
-        const size_t avail = c.rx_buf.size() - c.rx_off;
-        if (avail < proto::kInnerHeaderBytes) break;
-        const uint8_t *hdr = c.rx_buf.data() + c.rx_off;
-        const uint32_t payload_len = readU32BE(hdr + 1);
-        if (payload_len > proto::kMaxInnerPayloadBytes) {
+        const auto st = c.rx_decoder.nextRawFrame(frame_bytes);
+        if (st == proto::InnerFrameStreamDecoder::NextStatus::NeedMoreData) break;
+        if (st == proto::InnerFrameStreamDecoder::NextStatus::BufferOverflow) {
+            if (logger_) logger_->emitCodecLimit("ipc_rx_buffer_exceeded");
+            dropClient(client_id);
+            return;
+        }
+        if (st == proto::InnerFrameStreamDecoder::NextStatus::FrameTooLarge) {
             if (logger_) logger_->emitCodecLimit("ipc_frame_too_large");
             sendFrame(client_id, proto::ErrorFrame{proto::ErrorCode::FrameTooLarge,
                                                    "ipc_frame_too_large"});
@@ -244,12 +208,6 @@ void LocalIpcServer::handleClientRead(uint64_t client_id) {
             dropClient(client_id);
             return;
         }
-        const size_t total = proto::kInnerHeaderBytes + payload_len;
-        if (avail < total) break;
-
-        std::vector<uint8_t> frame_bytes(hdr, hdr + total);
-        c.rx_off += total;
-        compact_rx(c);
 
         auto decoded = proto::decodeFrame(frame_bytes);
         if (!decoded) {
@@ -269,8 +227,8 @@ void LocalIpcServer::handleClientWrite(uint64_t client_id) {
     auto &c = it->second;
     while (!c.tx_queue.empty()) {
         const auto &front = c.tx_queue.front();
-        const ssize_t w = ::send(c.fd, front.data() + c.tx_front_off,
-                                 front.size() - c.tx_front_off, MSG_NOSIGNAL);
+        const ssize_t w = net_ws::nativeSocketSend(c.fd, front.data() + c.tx_front_off,
+                                                   front.size() - c.tx_front_off);
         if (w > 0) {
             c.tx_front_off += static_cast<size_t>(w);
             c.tx_queued_bytes -= static_cast<size_t>(w);

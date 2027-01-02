@@ -7,6 +7,8 @@
 #include <string>
 #include <string_view>
 
+#include "ghostty_union_proto/Constants.h"
+
 namespace ghostty_union::relay {
 
 inline constexpr uint16_t kDefaultPort = 8080;
@@ -27,8 +29,8 @@ inline constexpr size_t kRoomIdHexLen = 32;
 inline constexpr size_t kRoomTokenHexLen = 64;
 inline constexpr size_t kRoomPrefixLen = 8;
 
-inline constexpr size_t kMaxWsBinaryPayloadBytes = 1048640; // 1 MiB + 64 B headroom
-inline constexpr size_t kMaxWsControlPayloadBytes = 125;
+inline constexpr size_t kMaxWsBinaryPayloadBytes = proto::kRelayMaxOuterWsBytes; // 1 MiB + 64 B headroom
+inline constexpr size_t kMaxWsControlPayloadBytes = proto::kMaxWsControlPayloadBytes;
 inline constexpr size_t kMaxSendQueueBytes = 4u * 1024u * 1024u;        // 4 MiB per socket
 inline constexpr size_t kMaxGlobalSendQueueBytes = 64u * 1024u * 1024u; // 64 MiB global
 inline constexpr size_t kBufferShrinkThresholdBytes = 64u * 1024u;      // 64 KiB
@@ -37,13 +39,13 @@ inline constexpr int64_t kDefaultIdleUnmatchedSeconds = 300;
 inline constexpr int64_t kMinIdleUnmatchedSeconds = 1;
 inline constexpr int64_t kMaxIdleUnmatchedSeconds = 3600;
 
-inline constexpr uint16_t kWsCloseNormal = 1000;
-inline constexpr uint16_t kWsCloseGoingAway = 1001;
-inline constexpr uint16_t kWsCloseProtocolError = 1002;
-inline constexpr uint16_t kWsCloseUnsupportedData = 1003;
-inline constexpr uint16_t kWsCloseMessageTooBig = 1009;
-inline constexpr uint16_t kWsCloseRoleReplaced = 4001;
-inline constexpr uint16_t kWsCloseSlowReader = 4002;
+using proto::kWsCloseGoingAway;
+using proto::kWsCloseMessageTooBig;
+using proto::kWsCloseNormal;
+using proto::kWsCloseProtocolError;
+using proto::kWsCloseRoleReplaced;
+using proto::kWsCloseSlowReader;
+using proto::kWsCloseUnsupportedData;
 
 enum class PeerRole : uint8_t {
     Host = 0,
