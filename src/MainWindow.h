@@ -239,4 +239,7 @@ private:
     bool m_manualUpdateCheckPending = false;
     bool m_helpDocked = false;
     int m_helpDockWidth = 420;
+
+    static bool s_multiWindowLayoutSavedThisSession;
+    static QPointer<SystemTrayController> s_trayController;
 };

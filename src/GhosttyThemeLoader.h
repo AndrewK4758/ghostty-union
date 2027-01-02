@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Theme.h"
+#include "ThemePalette.h"
 
 #include <QList>
 #include <QString>

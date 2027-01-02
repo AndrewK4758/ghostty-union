@@ -1,6 +1,6 @@
 #include "VpnCardPainter.h"
 
-#include "Theme.h"
+#include "ThemePalette.h"
 
 #include <QFontMetrics>
 #include <QLinearGradient>
