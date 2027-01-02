@@ -348,10 +348,17 @@ inline void testRemotePaneManageGuardsAndHeadlessSpawn() {
     DAEMON_CHECK_EQ(ws.panes[0].tab_id, ws.panes[1].tab_id);
 
     // Terminate the spawned process so it exits, then CloseExitedPane succeeds.
-    server.sessionStore().findPane(created_id)->terminateProcess(9);
-    for (int i = 0; i < 40; ++i) {
-        if (server.sessionStore().findPane(created_id)->pollProcessExit()) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    auto *created_pane = server.sessionStore().findPane(created_id);
+    DAEMON_CHECK(created_pane != nullptr);
+    if (created_pane) {
+        created_pane->terminateProcess(9);
+        for (int i = 0; i < 300 && created_pane->isAlive(); ++i) {
+            if (i == 50 || i == 150) created_pane->terminateProcess(9);
+            (void)created_pane->pollProcessExit();
+            if (!created_pane->isAlive()) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        DAEMON_CHECK(!created_pane->isAlive());
     }
     auto exited_close = server.sessionStore().handleRemoteCloseExitedPane(created_id);
     DAEMON_CHECK(exited_close.direct_replies.empty() &&

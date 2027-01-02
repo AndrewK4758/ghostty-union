@@ -1,6 +1,7 @@
 #include "ghostty_union_daemon/DaemonServer.h"
 
 #include <ctime>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -63,7 +64,10 @@ proto::Result<void> DaemonServer::start() {
         ipc_.broadcastFrame(commit);
     });
     relay_->setHandoffStoppedCallback([this](std::string_view dev_id) {
-        if (!dev_id.empty() && direct_ && direct_->hasConnectedDevice(dev_id)) return;
+        if (!dev_id.empty() &&
+            remote_mux_.hasOtherConnectedTransport(dev_id, relay_.get())) {
+            return;
+        }
         if (!dev_id.empty()) {
             file_transfers_.clearDevice(dev_id);
         }
@@ -93,7 +97,7 @@ proto::Result<void> DaemonServer::start() {
         }
     });
     direct_->setPeerDisconnectedCallback([this](const std::string &device_id) {
-        if (relay_ && relay_->isHandoffActive() && relay_->hasReadyDevice(device_id)) {
+        if (remote_mux_.hasOtherConnectedTransport(device_id, direct_.get())) {
             return;
         }
         file_transfers_.clearDevice(device_id);
@@ -101,6 +105,10 @@ proto::Result<void> DaemonServer::start() {
             broadcastFrameToPeers(u);
         }
     });
+
+    remote_mux_.clearTransports();
+    remote_mux_.addTransport(direct_.get());
+    remote_mux_.addTransport(relay_.get());
 
     reloadRelayEnvFromDisk();
     reloadPairedDevicesFromDisk();
@@ -126,13 +134,13 @@ proto::Result<void> DaemonServer::start() {
 }
 
 void DaemonServer::notifySystemWake() {
-    if (direct_) direct_->handleSystemWake();
-    if (relay_) relay_->handleSystemWake();
+    remote_mux_.handleSystemWake();
 }
 
 void DaemonServer::stop() noexcept {
     if (!started_) return;
     started_ = false;
+    remote_mux_.clearTransports();
     if (direct_) {
         direct_->stop();
     }
@@ -145,14 +153,13 @@ void DaemonServer::stop() noexcept {
 }
 
 void DaemonServer::reloadPairedDevicesFromDisk() {
-    if ((!relay_ && !direct_) || paired_devices_path_.empty()) return;
+    if (remote_mux_.transportCount() == 0 || paired_devices_path_.empty()) return;
     auto loaded = loadPairedDevicesReadOnly(paired_devices_path_, opts_.allow_loopback_ws);
     if (!loaded) {
         logger_.emitStoreFailure("paired_devices_reload_rejected");
         return;
     }
-    if (direct_) direct_->reloadPairedDevices(loaded.value());
-    if (relay_) relay_->reloadPairedDevices(std::move(loaded.value()));
+    remote_mux_.reloadPairedDevices(loaded.value());
 }
 
 void DaemonServer::reloadRelayEnvFromDisk() {
@@ -169,28 +176,19 @@ void DaemonServer::reloadRelayEnvFromDisk() {
 
 bool DaemonServer::sendFrameToRemoteDevice(std::string_view device_id,
                                            const proto::FrameVariant &frame) {
-    if (direct_ && direct_->hasConnectedDevice(device_id)) {
-        return direct_->sendFrameToDevice(device_id, frame);
-    }
-    return relay_ && relay_->sendFrameToDevice(device_id, frame);
+    return remote_mux_.sendFrameToDevice(device_id, frame);
 }
 
 void DaemonServer::broadcastFrameToPeers(const proto::FrameVariant &frame) {
     ipc_.broadcastFrame(frame);
-    const auto skip_direct = [this](std::string_view id) {
-        return direct_ && direct_->hasConnectedDevice(id);
-    };
     if (std::holds_alternative<proto::WorkspaceStateFrame>(frame)) {
-        const auto remote_ws = sessions_.buildRemoteWorkspaceState();
-        if (direct_) direct_->broadcastFrame(remote_ws);
-        if (relay_) relay_->broadcastFrameExcluding(remote_ws, skip_direct);
+        remote_mux_.broadcastFrame(sessions_.buildRemoteWorkspaceState());
         return;
     }
     if (const auto *ls = std::get_if<proto::LeaseStateFrame>(&frame)) {
         if (!sessions_.isPaneRemoteVisible(ls->pane_id)) return;
     }
-    if (direct_) direct_->broadcastFrame(frame);
-    if (relay_) relay_->broadcastFrameExcluding(frame, skip_direct);
+    remote_mux_.broadcastFrame(frame);
 }
 
 void DaemonServer::applyActionResult(uint64_t local_client_id,
@@ -233,8 +231,7 @@ void DaemonServer::handlePairControl(uint64_t client_id,
             relay_->cancelPairing();
             break;
         case proto::PairControlOp::RevokeDevice: {
-            if (direct_) direct_->revokeDevice(req.device_id);
-            relay_->revokeDevice(req.device_id);
+            remote_mux_.revokeDevice(req.device_id);
             for (const auto &u : sessions_.revokeDevice(req.device_id)) {
                 broadcastFrameToPeers(u);
             }
@@ -364,27 +361,19 @@ void DaemonServer::handleLocalFrame(uint64_t client_id, const proto::FrameVarian
     if (const auto *sf = std::get_if<proto::LocalSendFileFrame>(&frame)) {
         std::string target_dev = sf->target_device_id;
         if (!target_dev.empty()) {
-            const bool on_direct = direct_ && direct_->hasConnectedDevice(target_dev);
-            const bool on_relay = relay_ && relay_->hasReadyDevice(target_dev);
-            if (!on_direct && !on_relay) {
+            if (!remote_mux_.hasConnectedDevice(target_dev)) {
                 ipc_.sendFrame(client_id, proto::ErrorFrame{
                     proto::ErrorCode::InvalidState, "target_device_not_connected"});
                 return;
             }
         } else {
-            if (direct_) {
-                const auto devs = direct_->connectedDeviceIds();
-                if (!devs.empty()) target_dev = devs.front();
-            }
-            if (target_dev.empty() && relay_) {
-                const auto devs = relay_->connectedDeviceIds();
-                if (!devs.empty()) target_dev = devs.front();
-            }
-            if (target_dev.empty()) {
+            auto first = remote_mux_.firstConnectedDeviceId();
+            if (!first) {
                 ipc_.sendFrame(client_id, proto::ErrorFrame{
                     proto::ErrorCode::InvalidState, "no_mobile_device_connected"});
                 return;
             }
+            target_dev = std::move(*first);
         }
         auto offer = file_transfers_.startTransfer(target_dev, 0, sf->path, "", nowUtcSeconds());
         if (!offer) {
@@ -412,11 +401,7 @@ void DaemonServer::handleRemoteFrame(const std::string &device_id,
         const bool allow_zlib = (att->supported_codecs & proto::kCodecBitZlib) != 0;
         if (sessions_.findPane(att->pane_id) != nullptr &&
             sessions_.isPaneRemoteVisible(att->pane_id)) {
-            if (direct_ && direct_->hasConnectedDevice(device_id)) {
-                direct_->subscribeDeviceToPane(device_id, att->pane_id, allow_zlib);
-            } else if (relay_) {
-                relay_->subscribeDeviceToPane(device_id, att->pane_id, allow_zlib);
-            }
+            remote_mux_.subscribeDeviceToPane(device_id, att->pane_id, allow_zlib);
         }
         applyActionResult(0, device_id, sessions_.handlePaneAttach(*att, device_id, false));
         return;
@@ -532,28 +517,22 @@ void DaemonServer::fanOutPtyOutputs() {
     const auto outputs = sessions_.pollAllPtys();
     for (const auto &ev : outputs) {
         if (ev.raw_bytes.empty()) continue;
+        std::optional<proto::FrameVariant> raw_delta;
+        std::optional<proto::FrameVariant> zlib_delta;
+        auto get_delta = [&](bool allow_zlib) -> const proto::FrameVariant & {
+            auto &slot = allow_zlib ? zlib_delta : raw_delta;
+            if (!slot) {
+                slot = DaemonSessionStore::makeDeltaFrame(
+                    ev.pane_id, ev.seq, ev.raw_bytes, allow_zlib);
+            }
+            return *slot;
+        };
         const auto local_subs = ipc_.subscribersForPane(ev.pane_id);
         for (const uint64_t cid : local_subs) {
-            const auto delta = DaemonSessionStore::makeDeltaFrame(
-                ev.pane_id, ev.seq, ev.raw_bytes, ipc_.clientSupportsZlib(cid));
-            (void)ipc_.sendFrame(cid, delta);
+            (void)ipc_.sendFrame(cid, get_delta(ipc_.clientSupportsZlib(cid)));
         }
         if (sessions_.isPaneRemoteVisible(ev.pane_id)) {
-            if (direct_) {
-                for (const auto &did : direct_->subscribersForPane(ev.pane_id)) {
-                    const auto delta = DaemonSessionStore::makeDeltaFrame(
-                        ev.pane_id, ev.seq, ev.raw_bytes, direct_->deviceSupportsZlib(did));
-                    (void)direct_->sendFrameToDevice(did, delta);
-                }
-            }
-            if (relay_) {
-                for (const auto &did : relay_->subscribersForPane(ev.pane_id)) {
-                    if (direct_ && direct_->hasConnectedDevice(did)) continue;
-                    const auto delta = DaemonSessionStore::makeDeltaFrame(
-                        ev.pane_id, ev.seq, ev.raw_bytes, relay_->deviceSupportsZlib(did));
-                    (void)relay_->sendFrameToDevice(did, delta);
-                }
-            }
+            remote_mux_.fanOutPaneDelta(ev.pane_id, get_delta);
         }
     }
     const auto poll_res = sessions_.pollMetaAndWorkspaceChanges();
@@ -564,22 +543,11 @@ void DaemonServer::fanOutPtyOutputs() {
         ipc_.broadcastFrame(sessions_.buildWorkspaceState());
     }
     if (poll_res.remote_workspace_state_changed) {
-        const auto remote_ws = sessions_.buildRemoteWorkspaceState();
-        if (direct_) direct_->broadcastFrame(remote_ws);
-        if (relay_) {
-            relay_->broadcastFrameExcluding(remote_ws, [this](std::string_view id) {
-                return direct_ && direct_->hasConnectedDevice(id);
-            });
-        }
+        remote_mux_.broadcastFrame(sessions_.buildRemoteWorkspaceState());
     }
     for (const auto &notif : poll_res.notifications) {
         if (!sessions_.isPaneRemoteVisible(notif.pane_id)) continue;
-        if (direct_) direct_->broadcastFrame(notif);
-        if (relay_) {
-            relay_->broadcastFrameExcluding(notif, [this](std::string_view id) {
-                return direct_ && direct_->hasConnectedDevice(id);
-            });
-        }
+        remote_mux_.broadcastFrame(notif);
     }
 }
 
@@ -588,13 +556,9 @@ void DaemonServer::runOnce(int poll_timeout_ms) {
     std::vector<struct pollfd> pfds;
     auto ipc_entries = ipc_.pollEntries();
     auto pty_entries = sessions_.activePtyPollEntries();
-    std::vector<RelayPollEntry> relay_entries;
-    if (relay_) relay_entries = relay_->pollEntries();
-    std::vector<RelayPollEntry> direct_entries;
-    if (direct_) direct_entries = direct_->pollEntries();
+    auto remote_entries = remote_mux_.pollEntries();
 
-    pfds.reserve(ipc_entries.size() + pty_entries.size() + relay_entries.size() +
-                 direct_entries.size());
+    pfds.reserve(ipc_entries.size() + pty_entries.size() + remote_entries.size());
     for (const auto &e : ipc_entries) {
         short ev = POLLIN;
         if (e.want_write) ev = static_cast<short>(ev | POLLOUT);
@@ -605,13 +569,7 @@ void DaemonServer::runOnce(int poll_timeout_ms) {
         if (e.want_write) ev = static_cast<short>(ev | POLLOUT);
         pfds.push_back({e.fd, ev, 0});
     }
-    for (const auto &e : relay_entries) {
-        short ev = 0;
-        if (e.want_read) ev = static_cast<short>(ev | POLLIN);
-        if (e.want_write) ev = static_cast<short>(ev | POLLOUT);
-        if (ev != 0) pfds.push_back({e.fd, ev, 0});
-    }
-    for (const auto &e : direct_entries) {
+    for (const auto &e : remote_entries) {
         short ev = 0;
         if (e.want_read) ev = static_cast<short>(ev | POLLIN);
         if (e.want_write) ev = static_cast<short>(ev | POLLOUT);
@@ -633,16 +591,14 @@ void DaemonServer::runOnce(int poll_timeout_ms) {
         }
     }
 #else
-    const bool has_net = (relay_ && !relay_->pollEntries().empty()) ||
-                         (direct_ && !direct_->pollEntries().empty());
+    const bool has_net = !remote_mux_.pollEntries().empty();
     const int wait_ms = has_net ? std::min(poll_timeout_ms, 10) : poll_timeout_ms;
     ipc_.serviceWindows(wait_ms);
 #endif
     sessions_.flushAllPtyWrites();
     fanOutPtyOutputs();
     file_transfers_.pruneExpired(nowUtcSeconds());
-    if (direct_) direct_->tick();
-    if (relay_) relay_->tick();
+    remote_mux_.tick();
 }
 
 void DaemonServer::run(std::atomic<bool> &stop_flag) {
