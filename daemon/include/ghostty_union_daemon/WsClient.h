@@ -8,18 +8,19 @@
 #include <string>
 #include <vector>
 
+#include "ghostty_union_proto/Constants.h"
 #include "ghostty_union_proto/Error.h"
 
 namespace ghostty_union::daemon {
 
 inline constexpr size_t kMaxWsClientSendQueueBytes = 4u * 1024u * 1024u;
-inline constexpr uint16_t kWsCloseNormal = 1000;
-inline constexpr uint16_t kWsCloseGoingAway = 1001;
-inline constexpr uint16_t kWsCloseProtocolError = 1002;
-inline constexpr uint16_t kWsCloseUnsupportedData = 1003;
-inline constexpr uint16_t kWsCloseMessageTooBig = 1009;
-inline constexpr uint16_t kWsCloseRoleReplaced = 4001;
-inline constexpr uint16_t kWsCloseSlowReader = 4002;
+using proto::kWsCloseGoingAway;
+using proto::kWsCloseMessageTooBig;
+using proto::kWsCloseNormal;
+using proto::kWsCloseProtocolError;
+using proto::kWsCloseRoleReplaced;
+using proto::kWsCloseSlowReader;
+using proto::kWsCloseUnsupportedData;
 
 enum class WsConnState : uint8_t {
     Disconnected = 0,

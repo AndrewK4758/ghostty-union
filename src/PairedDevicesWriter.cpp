@@ -1,7 +1,6 @@
 #include "PairedDevicesWriter.h"
 #include "AppConfigMobileParser.h"
 #include "DaemonIpcClient.h"
-#include "PrivateFileIo.h"
 
 #include <QDateTime>
 #include <QFileInfo>
@@ -11,21 +10,20 @@
 #include <QLockFile>
 
 #include <algorithm>
+#include <span>
 
+#include "ghostty_union_platform_fs/PlatformPaths.h"
+#include "ghostty_union_platform_fs/PrivateFileIo.h"
 #include "ghostty_union_proto/ByteBuffer.h"
 #include "ghostty_union_proto/Constants.h"
 #include "ghostty_union_proto/CryptoUtil.h"
 #include "ghostty_union_proto/WireFrames.h"
 
-#ifndef Q_OS_WIN
-#include <sys/stat.h>
-#endif
-
 namespace GhosttyUnionHandoff {
 
 namespace {
 
-constexpr qint64 kMaxPairedDevicesBytes = 2LL * 1024LL * 1024LL;
+constexpr size_t kMaxPairedDevicesBytes = 2u * 1024u * 1024u;
 constexpr int kMaxPairedDevicesCount = 64;
 constexpr int kLockStaleMs = 10000;
 constexpr int kLockTimeoutMs = 1500;
@@ -36,20 +34,42 @@ bool isReservedDesktopId(const QString &id) {
 
 void backupCorruptOnce(const QString &path) {
     const QString backup = path + QStringLiteral(".corrupt");
-#ifndef Q_OS_WIN
-    struct stat bst {};
-    if (::lstat(QFile::encodeName(backup).constData(), &bst) == 0) return;
-#else
     if (QFileInfo::exists(backup)) return;
-#endif
-    QByteArray raw;
-    bool missing = false;
-    QString err;
-    if (Detail::readStrictPrivateBytes(path, kMaxPairedDevicesBytes * 2, false, raw, missing, err) && !missing) {
-        QString bErr;
-        (void)Detail::atomicWrite0600(backup, raw, bErr);
-        ghostty_union::proto::secureZero(raw.data(), static_cast<size_t>(raw.size()));
+    auto raw = ghostty_union::platform_fs::readStrictPrivateFile(
+        path.toStdString(), kMaxPairedDevicesBytes * 2u,
+        ghostty_union::platform_fs::PrivateFileMode::NoGroupOrOther);
+    if (raw && raw.value().has_value()) {
+        std::string &data = *raw.value();
+        (void)ghostty_union::platform_fs::atomicWritePrivateFile(
+            backup.toStdString(),
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(data.data()),
+                                     data.size()));
+        ghostty_union::proto::secureWipeString(data);
     }
+}
+
+bool ensureSecureParentDir(const QString &filePath, QString &errOut) {
+    const std::string parent =
+        ghostty_union::platform_fs::parentDirectoryOf(filePath.toStdString());
+    auto res = ghostty_union::platform_fs::ensureSecureOwnerDir(
+        parent, /*tighten_existing_mode=*/true);
+    if (!res) {
+        errOut = QString::fromStdString(res.error().message);
+        return false;
+    }
+    return true;
+}
+
+bool atomicWrite0600(const QString &path, const QByteArray &bytes, QString &errOut) {
+    auto res = ghostty_union::platform_fs::atomicWritePrivateFile(
+        path.toStdString(),
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(bytes.constData()),
+                                 static_cast<size_t>(bytes.size())));
+    if (!res) {
+        errOut = QString::fromStdString(res.error().message);
+        return false;
+    }
+    return true;
 }
 
 bool validateEntry(const PairedDeviceEntry &e, bool allowLoopbackWs, QString &errOut) {
@@ -112,18 +132,20 @@ PairedDevicesDoc PairedDevicesWriter::loadDevices(bool *okOut, QString *errorOut
     if (okOut) *okOut = false;
     if (corruptOut) *corruptOut = false;
     PairedDevicesDoc doc;
-    QByteArray raw;
-    bool missing = false;
-    QString err;
-    if (!Detail::readStrictPrivateBytes(resolvedPath(), kMaxPairedDevicesBytes, true, raw, missing, err)) {
-        if (errorOut) *errorOut = err;
+    auto readRes = ghostty_union::platform_fs::readStrictPrivateFile(
+        resolvedPath().toStdString(), kMaxPairedDevicesBytes,
+        ghostty_union::platform_fs::PrivateFileMode::Exact0600);
+    if (!readRes) {
+        if (errorOut) *errorOut = QString::fromStdString(readRes.error().message);
         if (corruptOut) *corruptOut = true;
         return doc;
     }
-    if (missing) { if (okOut) *okOut = true; return doc; }
+    if (!readRes.value().has_value()) { if (okOut) *okOut = true; return doc; }
+    std::string &rawStr = *readRes.value();
+    const QByteArray raw(rawStr.data(), static_cast<qsizetype>(rawStr.size()));
     QJsonParseError jerr{};
     const QJsonDocument jdoc = QJsonDocument::fromJson(raw, &jerr);
-    ghostty_union::proto::secureZero(raw.data(), static_cast<size_t>(raw.size()));
+    ghostty_union::proto::secureWipeString(rawStr);
     if (jerr.error != QJsonParseError::NoError || !jdoc.isObject()) {
         if (errorOut) *errorOut = QStringLiteral("Malformed paired-devices.json.");
         if (corruptOut) *corruptOut = true;
@@ -152,6 +174,7 @@ PairedDevicesDoc PairedDevicesWriter::loadDevices(bool *okOut, QString *errorOut
                             o.value(QStringLiteral("room_derivation_secret_b64url")).toString(),
                             o.value(QStringLiteral("relay_url")).toString(),
                             o.value(QStringLiteral("paired_at_utc")).toString()};
+        QString err;
         if (!validateEntry(e, m_allowLoopbackWs, err) || seen.contains(e.deviceId)) {
             e.wipeSecrets();
             doc.wipeSecrets();
@@ -176,7 +199,7 @@ PairedStoreResult PairedDevicesWriter::commitPairedDevice(const PairedDeviceEntr
     PairedStoreResult res;
     if (!validateEntry(entry, m_allowLoopbackWs, res.error)) { Detail::logHandoffStoreFailure("invalid_entry"); return res; }
     const QString path = resolvedPath();
-    if (!Detail::ensureSecureParentDir(path, res.error)) { Detail::logHandoffStoreFailure("parent_dir"); return res; }
+    if (!ensureSecureParentDir(path, res.error)) { Detail::logHandoffStoreFailure("parent_dir"); return res; }
     QLockFile lock(path + QStringLiteral(".lock"));
     lock.setStaleLockTime(kLockStaleMs);
     if (!lock.tryLock(kLockTimeoutMs)) {
@@ -228,7 +251,7 @@ PairedStoreResult PairedDevicesWriter::commitPairedDevice(const PairedDeviceEntr
     ++doc.revision;
     QByteArray serialized = serializeDoc(doc);
     doc.wipeSecrets();
-    if (!Detail::atomicWrite0600(path, serialized, res.error)) {
+    if (!atomicWrite0600(path, serialized, res.error)) {
         ghostty_union::proto::secureZero(serialized.data(), static_cast<size_t>(serialized.size()));
         Detail::logHandoffStoreFailure("commit_io_error");
         return res;
@@ -257,7 +280,7 @@ PairedStoreResult PairedDevicesWriter::revokeDevice(const QString &deviceId, Dae
         return res;
     }
     const QString path = resolvedPath();
-    if (!Detail::ensureSecureParentDir(path, res.error)) { Detail::logHandoffStoreFailure("parent_dir"); return res; }
+    if (!ensureSecureParentDir(path, res.error)) { Detail::logHandoffStoreFailure("parent_dir"); return res; }
     QLockFile lock(path + QStringLiteral(".lock"));
     lock.setStaleLockTime(kLockStaleMs);
     if (!lock.tryLock(kLockTimeoutMs)) {
@@ -281,7 +304,7 @@ PairedStoreResult PairedDevicesWriter::revokeDevice(const QString &deviceId, Dae
     ++doc.revision;
     QByteArray serialized = serializeDoc(doc);
     doc.wipeSecrets();
-    if (!Detail::atomicWrite0600(path, serialized, res.error)) {
+    if (!atomicWrite0600(path, serialized, res.error)) {
         ghostty_union::proto::secureZero(serialized.data(), static_cast<size_t>(serialized.size()));
         Detail::logHandoffStoreFailure("revoke_io_error");
         return res;

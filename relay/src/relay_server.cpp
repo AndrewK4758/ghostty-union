@@ -11,6 +11,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "ghostty_union_net_ws/NativeSocket.h"
+
 namespace ghostty_union::relay {
 namespace {
 
@@ -35,20 +37,7 @@ constexpr int kSendFlags =
 #endif
 
 bool setSocketOptions(int fd) noexcept {
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
-        return false;
-    }
-    const int fd_flags = ::fcntl(fd, F_GETFD, 0);
-    if (fd_flags >= 0) {
-        (void)::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
-    }
-    int one = 1;
-    (void)::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-#ifdef SO_NOSIGPIPE
-    (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-#endif
-    return true;
+    return net_ws::setSocketNonBlockingCloexec(fd, /*tcp_nodelay=*/true);
 }
 
 } // namespace

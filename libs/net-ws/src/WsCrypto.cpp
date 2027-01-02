@@ -1,8 +1,9 @@
-#include "ws_sha1.h"
+#include "ghostty_union_net_ws/WsCrypto.h"
 
 #include <cstring>
 
-namespace ghostty_union::relay {
+namespace ghostty_union::net_ws {
+
 namespace {
 
 uint32_t rotl32(uint32_t x, unsigned n) noexcept {
@@ -32,7 +33,7 @@ bool isValidWsKeyBase64(std::string_view key) noexcept {
     return (b64Value(static_cast<unsigned char>(key[21])) & 0x0F) == 0;
 }
 
-void encodeBase64(const uint8_t* in, size_t len, char* out) noexcept {
+void encodeBase64(const uint8_t *in, size_t len, char *out) noexcept {
     static constexpr char kAlphabet[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     size_t i = 0;
@@ -73,7 +74,7 @@ std::array<uint8_t, 20> sha1ForWsAccept(std::string_view data) noexcept {
     std::array<uint8_t, 128> tail{};
     size_t pos = 0;
     uint32_t w[80]{};
-    auto process_block = [&](const uint8_t* block) noexcept {
+    auto process_block = [&](const uint8_t *block) noexcept {
         for (int i = 0; i < 16; ++i) {
             w[i] = (static_cast<uint32_t>(block[i * 4]) << 24) |
                    (static_cast<uint32_t>(block[i * 4 + 1]) << 16) |
@@ -86,18 +87,35 @@ std::array<uint8_t, 20> sha1ForWsAccept(std::string_view data) noexcept {
         uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
         for (int i = 0; i < 80; ++i) {
             uint32_t f = 0, k = 0;
-            if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
-            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
-            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
-            else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+            if (i < 20) {
+                f = (b & c) | ((~b) & d);
+                k = 0x5A827999u;
+            } else if (i < 40) {
+                f = b ^ c ^ d;
+                k = 0x6ED9EBA1u;
+            } else if (i < 60) {
+                f = (b & c) | (b & d) | (c & d);
+                k = 0x8F1BBCDCu;
+            } else {
+                f = b ^ c ^ d;
+                k = 0xCA62C1D6u;
+            }
             const uint32_t temp = rotl32(a, 5) + f + e + k + w[i];
-            e = d; d = c; c = rotl32(b, 30); b = a; a = temp;
+            e = d;
+            d = c;
+            c = rotl32(b, 30);
+            b = a;
+            a = temp;
         }
-        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+        h0 += a;
+        h1 += b;
+        h2 += c;
+        h3 += d;
+        h4 += e;
     };
 
     while (pos + 64 <= data.size()) {
-        process_block(reinterpret_cast<const uint8_t*>(data.data() + pos));
+        process_block(reinterpret_cast<const uint8_t *>(data.data() + pos));
         pos += 64;
     }
     const size_t rem = data.size() - pos;
@@ -122,4 +140,15 @@ std::array<uint8_t, 20> sha1ForWsAccept(std::string_view data) noexcept {
     return out;
 }
 
-} // namespace ghostty_union::relay
+bool computeWsAccept(std::string_view client_key_b64, char out[28]) noexcept {
+    static constexpr std::string_view kGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    if (!isValidWsKeyBase64(client_key_b64)) return false;
+    char combined[24 + 36];
+    std::memcpy(combined, client_key_b64.data(), 24);
+    std::memcpy(combined + 24, kGuid.data(), kGuid.size());
+    const auto digest = sha1ForWsAccept(std::string_view(combined, sizeof(combined)));
+    encodeBase64(digest.data(), digest.size(), out);
+    return true;
+}
+
+} // namespace ghostty_union::net_ws

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
@@ -11,6 +12,27 @@
 #include "ghostty_union_proto/Error.h"
 
 namespace ghostty_union::proto {
+
+inline int hexNibble(char c) noexcept {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+inline uint32_t readU32BEAt(const uint8_t *p) noexcept {
+    return (static_cast<uint32_t>(p[0]) << 24) |
+           (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) |
+           static_cast<uint32_t>(p[3]);
+}
+
+inline void writeU32BEAt(uint8_t *p, uint32_t v) noexcept {
+    p[0] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+    p[1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    p[2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    p[3] = static_cast<uint8_t>(v & 0xFFu);
+}
 
 inline bool isCanonicalUuid(std::string_view value) noexcept {
     if (value.size() != kUuidCanonicalLength) return false;
@@ -182,6 +204,13 @@ public:
         return {};
     }
 
+    Result<void> writeUuid(std::string_view uuid) {
+        if (!isCanonicalUuid(uuid)) {
+            return Result<void>(ErrorCode::InvalidArgument, "invalid canonical UUID");
+        }
+        return writeString16(uuid, kUuidCanonicalLength);
+    }
+
     Result<void> writeBytes32(std::span<const uint8_t> data,
                               size_t max_bytes = kMaxInnerPayloadBytes) {
         if (data.size() > max_bytes) {
@@ -299,6 +328,25 @@ public:
         return std::vector<uint8_t>(slice.value().begin(), slice.value().end());
     }
 
+    Result<std::string> readUuid() {
+        auto s = readString16(kUuidCanonicalLength);
+        if (!s) return s.error();
+        if (!isCanonicalUuid(s.value())) {
+            return Result<std::string>(ErrorCode::MalformedFrame,
+                                       "invalid canonical UUID");
+        }
+        return s;
+    }
+
+    Result<bool> readBoolByte() {
+        auto v = readU8();
+        if (!v) return v.error();
+        if (v.value() > 1) {
+            return Result<bool>(ErrorCode::MalformedFrame, "invalid boolean byte");
+        }
+        return v.value() == 1;
+    }
+
     Result<void> expectEof() const {
         if (!eof()) {
             return Result<void>(ErrorCode::MalformedFrame, "unexpected trailing bytes");
@@ -309,6 +357,127 @@ public:
 private:
     std::span<const uint8_t> data_;
     size_t pos_{0};
+};
+
+class CompactingRxBuffer {
+public:
+    explicit CompactingRxBuffer(size_t max_buffered_bytes = kMaxInnerFrameBytes + 131072u,
+                                size_t compact_threshold_bytes = 65536u)
+        : max_buffered_bytes_(max_buffered_bytes),
+          compact_threshold_bytes_(compact_threshold_bytes) {}
+
+    bool append(std::span<const uint8_t> bytes) {
+        if (bytes.empty()) return true;
+        compactIfNeeded();
+        const size_t unread = readableSize();
+        if (bytes.size() > max_buffered_bytes_ || unread > max_buffered_bytes_ - bytes.size()) {
+            return false;
+        }
+        buf_.insert(buf_.end(), bytes.begin(), bytes.end());
+        return true;
+    }
+
+    [[nodiscard]] std::span<const uint8_t> readable() const noexcept {
+        return std::span<const uint8_t>(buf_.data() + off_, buf_.size() - off_);
+    }
+
+    [[nodiscard]] size_t readableSize() const noexcept {
+        return buf_.size() - off_;
+    }
+
+    [[nodiscard]] size_t remainingRoom() const noexcept {
+        const size_t unread = readableSize();
+        return (unread < max_buffered_bytes_) ? (max_buffered_bytes_ - unread) : 0u;
+    }
+
+    void consume(size_t n) {
+        off_ += (n <= readableSize()) ? n : readableSize();
+        compactIfNeeded();
+    }
+
+    void compactIfNeeded() {
+        if (off_ == 0) return;
+        if (off_ >= buf_.size()) {
+            buf_.clear();
+            off_ = 0;
+            if (buf_.capacity() > compact_threshold_bytes_) {
+                std::vector<uint8_t>{}.swap(buf_);
+            }
+            return;
+        }
+        if (off_ >= compact_threshold_bytes_ || off_ * 2 >= buf_.size()) {
+            const size_t rem = buf_.size() - off_;
+            std::memmove(buf_.data(), buf_.data() + off_, rem);
+            buf_.resize(rem);
+            off_ = 0;
+            if (buf_.capacity() > compact_threshold_bytes_ * 2 &&
+                rem < compact_threshold_bytes_) {
+                buf_.shrink_to_fit();
+            }
+        }
+    }
+
+    void clear() noexcept {
+        buf_.clear();
+        off_ = 0;
+    }
+
+    [[nodiscard]] size_t capacity() const noexcept { return buf_.capacity(); }
+    [[nodiscard]] size_t rawSize() const noexcept { return buf_.size(); }
+
+private:
+    size_t max_buffered_bytes_;
+    size_t compact_threshold_bytes_;
+    std::vector<uint8_t> buf_;
+    size_t off_{0};
+};
+
+class InnerFrameStreamDecoder {
+public:
+    enum class NextStatus : uint8_t {
+        NeedMoreData,
+        FrameReady,
+        FrameTooLarge,
+        BufferOverflow,
+    };
+
+    explicit InnerFrameStreamDecoder(size_t max_buffered_bytes = kMaxInnerFrameBytes + 131072u)
+        : rx_(max_buffered_bytes) {}
+
+    bool append(std::span<const uint8_t> bytes) {
+        if (overflowed_) return false;
+        if (!rx_.append(bytes)) {
+            overflowed_ = true;
+            return false;
+        }
+        return true;
+    }
+
+    NextStatus nextRawFrame(std::vector<uint8_t> &out_raw) {
+        if (overflowed_) return NextStatus::BufferOverflow;
+        const auto view = rx_.readable();
+        if (view.size() < kInnerHeaderBytes) return NextStatus::NeedMoreData;
+        const uint32_t payload_len = readU32BEAt(view.data() + 1);
+        if (payload_len > kMaxInnerPayloadBytes) return NextStatus::FrameTooLarge;
+        const size_t total = kInnerHeaderBytes + static_cast<size_t>(payload_len);
+        if (view.size() < total) return NextStatus::NeedMoreData;
+        out_raw.assign(view.data(), view.data() + total);
+        rx_.consume(total);
+        return NextStatus::FrameReady;
+    }
+
+    void reset() noexcept {
+        rx_.clear();
+        overflowed_ = false;
+    }
+
+    [[nodiscard]] size_t unreadBytes() const noexcept { return rx_.readableSize(); }
+    [[nodiscard]] size_t remainingRoom() const noexcept { return rx_.remainingRoom(); }
+    [[nodiscard]] size_t bufferedCapacityForTest() const noexcept { return rx_.capacity(); }
+
+private:
+    CompactingRxBuffer rx_;
+    bool overflowed_{false};
 };
 
 } // namespace ghostty_union::proto
