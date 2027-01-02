@@ -48,81 +48,57 @@ else()
     target_compile_definitions(ghostty-union-domain PUBLIC GHOSTTY_UNION_HAS_HANDOFF=0)
 endif()
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_handoff_ui_test.cpp")
-    ghostty_union_add_qt_test(ghostty-union-desktop-handoff-ui-tests tests/desktop_handoff_ui_test.cpp)
-    ghostty_union_add_test(ghostty_union_desktop_handoff_ui_tests ghostty-union-desktop-handoff-ui-tests)
-endif()
-
-if(UNIX AND NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND TARGET ghostty-uniond AND
-   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_tabs_layout_test.cpp")
-    ghostty_union_add_qt_test(ghostty-union-desktop-tabs-layout-tests tests/desktop_tabs_layout_test.cpp)
-    target_link_libraries(ghostty-union-desktop-tabs-layout-tests PRIVATE ghostty-union-proto)
-    target_compile_definitions(ghostty-union-desktop-tabs-layout-tests PRIVATE
-        GHOSTTY_UNIOND_BINARY="$<TARGET_FILE:ghostty-uniond>")
-    string(MD5 _gu_tabs_sock_hash "${CMAKE_CURRENT_BINARY_DIR}/desktop-tabs-layout")
-    string(SUBSTRING "${_gu_tabs_sock_hash}" 0 10 _gu_tabs_sock_short)
-    set(_gu_tabs_short_xdg "/tmp/gu-tl-${_gu_tabs_sock_short}")
-    set(_gu_tabs_iso_root "${CMAKE_CURRENT_BINARY_DIR}/test-isolated/ghostty_union_desktop_tabs_layout_tests")
-    ghostty_union_add_test(ghostty_union_desktop_tabs_layout_tests ghostty-union-desktop-tabs-layout-tests
-        "XDG_RUNTIME_DIR=${_gu_tabs_short_xdg}"
-        "GHOSTTY_UNION_DAEMON_SOCKET=${_gu_tabs_short_xdg}/daemon.sock"
-        "GHOSTTY_UNION_PAIRED_DEVICES_PATH=${_gu_tabs_iso_root}/paired-devices.json"
-        "GHOSTTY_UNION_RELAY_ENV_PATH=${_gu_tabs_iso_root}/relay.env"
-        "GHOSTTY_UNION_DAEMON_KEY_PATH=${_gu_tabs_iso_root}/daemon-identity.key"
-        "GHOSTTY_UNION_RELAY_URL=")
-endif()
-
-if(UNIX AND NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND TARGET ghostty-uniond AND
-   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_send_tabs_test.cpp")
-    ghostty_union_add_qt_test(ghostty-union-desktop-send-tabs-tests tests/desktop_send_tabs_test.cpp)
-    target_link_libraries(ghostty-union-desktop-send-tabs-tests PRIVATE ghostty-union-proto)
-    target_compile_definitions(ghostty-union-desktop-send-tabs-tests PRIVATE
-        GHOSTTY_UNIOND_BINARY="$<TARGET_FILE:ghostty-uniond>")
-    string(MD5 _gu_send_sock_hash "${CMAKE_CURRENT_BINARY_DIR}/desktop-send-tabs")
-    string(SUBSTRING "${_gu_send_sock_hash}" 0 10 _gu_send_sock_short)
-    set(_gu_send_short_xdg "/tmp/gu-st-${_gu_send_sock_short}")
-    set(_gu_send_iso_root "${CMAKE_CURRENT_BINARY_DIR}/test-isolated/ghostty_union_desktop_send_tabs_tests")
-    ghostty_union_add_test(ghostty_union_desktop_send_tabs_tests ghostty-union-desktop-send-tabs-tests
-        "XDG_RUNTIME_DIR=${_gu_send_short_xdg}"
-        "GHOSTTY_UNION_DAEMON_SOCKET=${_gu_send_short_xdg}/daemon.sock"
-        "GHOSTTY_UNION_PAIRED_DEVICES_PATH=${_gu_send_iso_root}/paired-devices.json"
-        "GHOSTTY_UNION_RELAY_ENV_PATH=${_gu_send_iso_root}/relay.env"
-        "GHOSTTY_UNION_DAEMON_KEY_PATH=${_gu_send_iso_root}/daemon-identity.key"
-        "GHOSTTY_UNION_RELAY_URL=")
-endif()
-
-if(NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND
-   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_window_scope_test.cpp")
-    ghostty_union_add_qt_test(ghostty-union-desktop-window-scope-tests tests/desktop_window_scope_test.cpp)
-    target_link_libraries(ghostty-union-desktop-window-scope-tests PRIVATE ghostty-union-proto)
-    string(MD5 _gu_ws_sock_hash "${CMAKE_CURRENT_BINARY_DIR}/desktop-window-scope")
-    string(SUBSTRING "${_gu_ws_sock_hash}" 0 10 _gu_ws_sock_short)
-    set(_gu_ws_short_xdg "/tmp/gu-ws-${_gu_ws_sock_short}")
-    set(_gu_ws_iso_root "${CMAKE_CURRENT_BINARY_DIR}/test-isolated/ghostty_union_desktop_window_scope_tests")
-    ghostty_union_add_test(ghostty_union_desktop_window_scope_tests ghostty-union-desktop-window-scope-tests
-        "XDG_RUNTIME_DIR=${_gu_ws_short_xdg}"
-        "GHOSTTY_UNION_DAEMON_SOCKET=${_gu_ws_short_xdg}/daemon.sock"
-        "GHOSTTY_UNION_PAIRED_DEVICES_PATH=${_gu_ws_iso_root}/paired-devices.json"
-        "GHOSTTY_UNION_RELAY_ENV_PATH=${_gu_ws_iso_root}/relay.env"
-        "GHOSTTY_UNION_DAEMON_KEY_PATH=${_gu_ws_iso_root}/daemon-identity.key"
-        "GHOSTTY_UNION_RELAY_URL=")
-endif()
-
-if(UNIX AND NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto AND TARGET ghostty-uniond AND
-   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_handoff_ipc_test.cpp")
-    ghostty_union_add_qt_test(ghostty-union-desktop-handoff-ipc-tests tests/desktop_handoff_ipc_test.cpp)
-    target_link_libraries(ghostty-union-desktop-handoff-ipc-tests PRIVATE ghostty-union-proto)
-    target_compile_definitions(ghostty-union-desktop-handoff-ipc-tests PRIVATE
-        GHOSTTY_UNIOND_BINARY="$<TARGET_FILE:ghostty-uniond>")
-    string(MD5 _gu_sock_hash "${CMAKE_CURRENT_BINARY_DIR}/desktop-handoff-ipc")
+function(ghostty_union_add_handoff_test target_name test_name source_file sock_tag needs_daemon)
+    if(GHOSTTY_UNION_PACKAGED OR NOT TARGET ghostty-union-proto)
+        return()
+    endif()
+    if(needs_daemon AND NOT (UNIX AND TARGET ghostty-uniond))
+        return()
+    endif()
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${source_file}")
+        return()
+    endif()
+    ghostty_union_add_qt_test("${target_name}" "${source_file}")
+    target_link_libraries("${target_name}" PRIVATE ghostty-union-proto)
+    if(needs_daemon)
+        target_compile_definitions("${target_name}" PRIVATE
+            GHOSTTY_UNIOND_BINARY="$<TARGET_FILE:ghostty-uniond>")
+    endif()
+    string(MD5 _gu_sock_hash "${CMAKE_CURRENT_BINARY_DIR}/${test_name}")
     string(SUBSTRING "${_gu_sock_hash}" 0 10 _gu_sock_short)
-    set(_gu_short_xdg "/tmp/gu-dt-${_gu_sock_short}")
-    set(_gu_iso_root "${CMAKE_CURRENT_BINARY_DIR}/test-isolated/ghostty_union_desktop_handoff_ipc_tests")
-    ghostty_union_add_test(ghostty_union_desktop_handoff_ipc_tests ghostty-union-desktop-handoff-ipc-tests
+    set(_gu_short_xdg "/tmp/gu-${sock_tag}-${_gu_sock_short}")
+    set(_gu_iso_root "${CMAKE_CURRENT_BINARY_DIR}/test-isolated/${test_name}")
+    ghostty_union_add_test("${test_name}" "${target_name}"
         "XDG_RUNTIME_DIR=${_gu_short_xdg}"
         "GHOSTTY_UNION_DAEMON_SOCKET=${_gu_short_xdg}/daemon.sock"
         "GHOSTTY_UNION_PAIRED_DEVICES_PATH=${_gu_iso_root}/paired-devices.json"
         "GHOSTTY_UNION_RELAY_ENV_PATH=${_gu_iso_root}/relay.env"
         "GHOSTTY_UNION_DAEMON_KEY_PATH=${_gu_iso_root}/daemon-identity.key"
         "GHOSTTY_UNION_RELAY_URL=")
+endfunction()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_handoff_ui_test.cpp")
+    ghostty_union_add_qt_test(ghostty-union-desktop-handoff-ui-tests tests/desktop_handoff_ui_test.cpp)
+    ghostty_union_add_test(ghostty_union_desktop_handoff_ui_tests ghostty-union-desktop-handoff-ui-tests)
 endif()
+
+ghostty_union_add_handoff_test(
+    ghostty-union-desktop-tabs-layout-tests
+    ghostty_union_desktop_tabs_layout_tests
+    tests/desktop_tabs_layout_test.cpp
+    tl TRUE)
+ghostty_union_add_handoff_test(
+    ghostty-union-desktop-send-tabs-tests
+    ghostty_union_desktop_send_tabs_tests
+    tests/desktop_send_tabs_test.cpp
+    st TRUE)
+ghostty_union_add_handoff_test(
+    ghostty-union-desktop-window-scope-tests
+    ghostty_union_desktop_window_scope_tests
+    tests/desktop_window_scope_test.cpp
+    ws FALSE)
+ghostty_union_add_handoff_test(
+    ghostty-union-desktop-handoff-ipc-tests
+    ghostty_union_desktop_handoff_ipc_tests
+    tests/desktop_handoff_ipc_test.cpp
+    dt TRUE)

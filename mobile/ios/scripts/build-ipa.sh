@@ -46,7 +46,7 @@ if [[ ! -d "$XCFW_PATH" ]]; then
 fi
 
 if [[ -z "$VERSION" ]]; then
-    VERSION="$(sed -n 's/^project(ghostty-union VERSION \([0-9.]*\).*/\1/p' "${ROOT_DIR}/CMakeLists.txt" | head -n 1)"
+    VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
 fi
 if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "Error: invalid version '${VERSION}' (expected X.Y.Z)" >&2

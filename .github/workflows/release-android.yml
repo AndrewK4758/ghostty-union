@@ -12,7 +12,7 @@ on:
         type: string
         default: '1'
       version_name:
-        description: 'Android versionName without leading v (blank defaults to CMakeLists.txt)'
+        description: 'Android versionName without leading v (blank defaults to VERSION)'
         required: false
         type: string
         default: ''
@@ -97,10 +97,10 @@ jobs:
             VN="${GITHUB_REF_NAME#v}"
           fi
           if [[ -z "$VN" ]]; then
-            VN="$(sed -n 's/^project(ghostty-union VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)"
+            VN="$(tr -d '[:space:]' < VERSION)"
           fi
           if [[ -z "$VN" ]]; then
-            echo "Error: could not resolve version_name from input or CMakeLists.txt" >&2
+            echo "Error: could not resolve version_name from input or VERSION" >&2
             exit 1
           fi
           RTAG="${INPUT_RELEASE_TAG}"
