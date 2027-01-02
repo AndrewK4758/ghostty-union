@@ -1,6 +1,7 @@
 #pragma once
 
 #include "relay_types.h"
+#include "ws_sha1.h"
 
 #include <array>
 #include <cstddef>
@@ -26,9 +27,6 @@ struct ParsedRequest {
     std::array<char, 24> ws_key{};
     PeerRole role = PeerRole::Host;
 };
-
-// RFC 3174 SHA-1 used exclusively for RFC 6455 Sec-WebSocket-Accept derivation.
-std::array<uint8_t, 20> sha1ForWsAccept(std::string_view data) noexcept;
 
 // Computes RFC 6455 Sec-WebSocket-Accept base64 string (28 chars) into out[28].
 bool computeWsAccept(std::string_view client_key_b64, char out[28]) noexcept;

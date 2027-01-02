@@ -31,10 +31,12 @@ if(NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto)
         src/DaemonIpcClient.h
         src/PairedDevicesWriter.cpp
         src/PairedDevicesWriter.h
-        src/PrivateFileIo.h
         src/RelayEnvLoader.cpp
     )
-    target_link_libraries(ghostty-union-core PUBLIC ghostty-union-proto)
+    target_link_libraries(ghostty-union-core PUBLIC
+        ghostty-union-proto
+        ghostty-union-platform-fs
+    )
     target_compile_definitions(ghostty-union-core PUBLIC GHOSTTY_UNION_HAS_HANDOFF=1)
 else()
     target_compile_definitions(ghostty-union-core PUBLIC GHOSTTY_UNION_HAS_HANDOFF=0)

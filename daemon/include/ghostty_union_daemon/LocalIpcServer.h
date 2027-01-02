@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "ghostty_union_daemon/DaemonLog.h"
+#include "ghostty_union_proto/ByteBuffer.h"
 #include "ghostty_union_proto/Error.h"
 #include "ghostty_union_proto/WireFrames.h"
 
@@ -74,8 +75,7 @@ private:
     struct ClientConn {
         uint64_t id{0};
         int fd{-1};
-        std::vector<uint8_t> rx_buf;
-        size_t rx_off{0};
+        proto::InnerFrameStreamDecoder rx_decoder;
         std::deque<std::vector<uint8_t>> tx_queue;
         size_t tx_front_off{0};
         size_t tx_queued_bytes{0};

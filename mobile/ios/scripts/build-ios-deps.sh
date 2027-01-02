@@ -259,7 +259,8 @@ merge_slice() {
     local bridge_dir="$1" vt_lib="$2" sodium_lib="$3" out_lib="$4"
     xcrun libtool -static -o "$out_lib" \
         "${bridge_dir}/libghostty_union_ios_bridge.a" \
-        "${bridge_dir}/proto_build/libghostty-union-proto.a" \
+        "${bridge_dir}/proto_build/libghostty-union-proto-core.a" \
+        "${bridge_dir}/proto_build/libghostty-union-proto-vt.a" \
         "$vt_lib" \
         "$sodium_lib"
 }

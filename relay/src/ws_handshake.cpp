@@ -3,59 +3,15 @@
 
 #include <sodium.h>
 
-#include <cstdio>
 #include <cstring>
+
+#include "ghostty_union_net_ws/WsHttpUtil.h"
 
 namespace ghostty_union::relay {
 namespace {
 
-char toLowerAscii(char c) noexcept {
-    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-}
-
-bool eqIgnoreCase(std::string_view a, std::string_view b) noexcept {
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        if (toLowerAscii(a[i]) != toLowerAscii(b[i])) return false;
-    }
-    return true;
-}
-
-std::string_view trimHttpWs(std::string_view sv) noexcept {
-    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
-    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
-    return sv;
-}
-
-bool isValidTokenChar(unsigned char c) noexcept {
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return true;
-    switch (c) {
-    case '!': case '#': case '$': case '%': case '&': case '\'': case '*':
-    case '+': case '-': case '.': case '^': case '_': case '`': case '|': case '~':
-        return true;
-    default:
-        return false;
-    }
-}
-
-bool isValidHeaderName(std::string_view name) noexcept {
-    if (name.empty()) return false;
-    for (unsigned char c : name) {
-        if (!isValidTokenChar(c)) return false;
-    }
-    return true;
-}
-
-bool hasConnectionUpgradeToken(std::string_view value) noexcept {
-    while (!value.empty()) {
-        const size_t comma = value.find(',');
-        const std::string_view tok = trimHttpWs(comma == std::string_view::npos ? value : value.substr(0, comma));
-        if (eqIgnoreCase(tok, "upgrade")) return true;
-        if (comma == std::string_view::npos) break;
-        value.remove_prefix(comma + 1);
-    }
-    return false;
-}
+using net_ws::iequalsAscii;
+using net_ws::trimHttpWs;
 
 bool parseZeroContentLength(std::string_view v) noexcept {
     if (v.empty()) return false;
@@ -100,36 +56,17 @@ bool parseQueryParams(std::string_view query,
 } // namespace
 
 bool computeWsAccept(std::string_view client_key_b64, char out[28]) noexcept {
-    static constexpr std::string_view kGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    if (!isValidWsKeyBase64(client_key_b64)) return false;
-    char combined[24 + 36];
-    std::memcpy(combined, client_key_b64.data(), 24);
-    std::memcpy(combined + 24, kGuid.data(), kGuid.size());
-    const auto digest = sha1ForWsAccept(std::string_view(combined, sizeof(combined)));
-    encodeBase64(digest.data(), digest.size(), out);
-    return true;
+    return net_ws::computeWsAccept(client_key_b64, out);
 }
 
 size_t findHttpHeaderEnd(std::string_view buf) noexcept {
-    const size_t pos = buf.find("\r\n\r\n");
-    return (pos == std::string_view::npos) ? std::string_view::npos : (pos + 4);
+    return net_ws::findHttpHeaderEnd(buf);
 }
 
 bool buildWsUpgradeResponse(std::string_view client_key_b64,
                             char out_buf[256],
                             size_t& out_len) noexcept {
-    char accept[29]{};
-    if (!computeWsAccept(client_key_b64, accept)) return false;
-    const int n = std::snprintf(
-        out_buf, 256,
-        "HTTP/1.1 101 Switching Protocols\r\n"
-        "Upgrade: websocket\r\n"
-        "Connection: Upgrade\r\n"
-        "Sec-WebSocket-Accept: %.28s\r\n\r\n",
-        accept);
-    if (n <= 0 || n >= 256) return false;
-    out_len = static_cast<size_t>(n);
-    return true;
+    return net_ws::buildWsUpgradeResponse(client_key_b64, out_buf, out_len);
 }
 
 void parseHttpUpgradeRequest(std::string_view header_block,
@@ -193,17 +130,17 @@ void parseHttpUpgradeRequest(std::string_view header_block,
         const size_t colon = line.find(':');
         if (colon == std::string_view::npos) { out.reason = "bad_header"; return; }
         const std::string_view name = line.substr(0, colon);
-        if (!isValidHeaderName(name)) { out.reason = "bad_header_name"; return; }
+        if (!net_ws::isValidHttpHeaderName(name)) { out.reason = "bad_header_name"; return; }
         const std::string_view val = trimHttpWs(line.substr(colon + 1));
-        if (eqIgnoreCase(name, "Authorization")) { ++auth_count; auth_val = val; }
-        else if (eqIgnoreCase(name, "Host")) { ++host_count; host_val = val; }
-        else if (eqIgnoreCase(name, "Upgrade")) { ++upgrade_count; upgrade_val = val; }
-        else if (eqIgnoreCase(name, "Connection")) { conn_upgrade = conn_upgrade || hasConnectionUpgradeToken(val); }
-        else if (eqIgnoreCase(name, "Sec-WebSocket-Key")) { ++key_count; key_val = val; }
-        else if (eqIgnoreCase(name, "Sec-WebSocket-Version")) { ++ver_count; ver_val = val; }
-        else if (eqIgnoreCase(name, "X-Room-Token")) { ++room_tok_count; room_tok_val = val; }
-        else if (eqIgnoreCase(name, "Content-Length")) { ++cl_count; cl_val = val; }
-        else if (eqIgnoreCase(name, "Transfer-Encoding")) { ++te_count; }
+        if (iequalsAscii(name, "Authorization")) { ++auth_count; auth_val = val; }
+        else if (iequalsAscii(name, "Host")) { ++host_count; host_val = val; }
+        else if (iequalsAscii(name, "Upgrade")) { ++upgrade_count; upgrade_val = val; }
+        else if (iequalsAscii(name, "Connection")) { conn_upgrade = conn_upgrade || net_ws::hasConnectionUpgradeToken(val); }
+        else if (iequalsAscii(name, "Sec-WebSocket-Key")) { ++key_count; key_val = val; }
+        else if (iequalsAscii(name, "Sec-WebSocket-Version")) { ++ver_count; ver_val = val; }
+        else if (iequalsAscii(name, "X-Room-Token")) { ++room_tok_count; room_tok_val = val; }
+        else if (iequalsAscii(name, "Content-Length")) { ++cl_count; cl_val = val; }
+        else if (iequalsAscii(name, "Transfer-Encoding")) { ++te_count; }
         if (next == std::string_view::npos) break;
         headers.remove_prefix(next + 2);
     }
@@ -234,7 +171,7 @@ void parseHttpUpgradeRequest(std::string_view header_block,
         ver_count != 1 || room_tok_count != 1) {
         out.reason = "missing_or_duplicate_header"; return;
     }
-    if (!eqIgnoreCase(upgrade_val, "websocket") || !conn_upgrade || ver_val != "13" ||
+    if (!iequalsAscii(upgrade_val, "websocket") || !conn_upgrade || ver_val != "13" ||
         !isValidWsKeyBase64(key_val)) {
         out.reason = "invalid_ws_upgrade"; return;
     }

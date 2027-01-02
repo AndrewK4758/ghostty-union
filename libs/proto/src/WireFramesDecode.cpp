@@ -8,16 +8,6 @@ namespace ghostty_union::proto {
 
 namespace {
 
-Result<std::string> readUuid(ByteReader &r) {
-    auto s = r.readString16(kUuidCanonicalLength);
-    if (!s) return s.error();
-    if (!isCanonicalUuid(s.value())) {
-        return Result<std::string>(ErrorCode::MalformedFrame,
-                                   "invalid canonical UUID");
-    }
-    return s;
-}
-
 Result<PromptState> parsePromptState(uint8_t raw) {
     if (raw > static_cast<uint8_t>(PromptState::WaitingForInput)) {
         return Result<PromptState>(ErrorCode::MalformedFrame,
@@ -50,15 +40,6 @@ Result<SnapshotFormat> parseSnapshotFormat(uint8_t raw) {
     return static_cast<SnapshotFormat>(raw);
 }
 
-Result<bool> readBoolByte(ByteReader &r) {
-    auto v = r.readU8();
-    if (!v) return v.error();
-    if (v.value() > 1) {
-        return Result<bool>(ErrorCode::MalformedFrame, "invalid boolean byte");
-    }
-    return v.value() == 1;
-}
-
 } // namespace
 
 Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
@@ -82,7 +63,7 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
             f.panes.reserve(count.value());
             for (uint16_t i = 0; i < count.value(); ++i) {
                 PaneSummary p;
-                auto id = readUuid(r); if (!id) return id.error();
+                auto id = r.readUuid(); if (!id) return id.error();
                 auto title = r.readString16(kMaxTitleBytes); if (!title) return title.error();
                 auto cwd = r.readString16(kMaxPathBytes); if (!cwd) return cwd.error();
                 auto cols = r.readU16BE(); if (!cols) return cols.error();
@@ -92,7 +73,7 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
                 auto lh_u8 = r.readU8(); if (!lh_u8) return lh_u8.error();
                 auto lh = parseLeaseHolder(lh_u8.value()); if (!lh) return lh.error();
                 auto ep = r.readU64BE(); if (!ep) return ep.error();
-                auto alive = readBoolByte(r); if (!alive) return alive.error();
+                auto alive = r.readBoolByte(); if (!alive) return alive.error();
                 auto tab_id = r.readUtf8String16(kMaxTabIdBytes); if (!tab_id) return tab_id.error();
                 auto tab_title = r.readUtf8String16(kMaxTabTitleBytes);
                 if (!tab_title) return tab_title.error();
@@ -119,12 +100,12 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
         }
         case FrameType::PaneAttach: {
             PaneAttachFrame f;
-            auto id = readUuid(r); if (!id) return id.error();
+            auto id = r.readUuid(); if (!id) return id.error();
             auto seq = r.readU64BE(); if (!seq) return seq.error();
             auto ver = r.readString16(kMaxVtVersionBytes); if (!ver) return ver.error();
             auto codecs = r.readU32BE(); if (!codecs) return codecs.error();
-            auto inst = readUuid(r); if (!inst) return inst.error();
-            auto ff = readBoolByte(r); if (!ff) return ff.error();
+            auto inst = r.readUuid(); if (!inst) return inst.error();
+            auto ff = r.readBoolByte(); if (!ff) return ff.error();
             auto last_in = r.readU64BE(); if (!last_in) return last_in.error();
             if (auto eof = r.expectEof(); !eof) return eof.error();
             f.pane_id = std::move(id.value());
@@ -138,7 +119,7 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
         }
         case FrameType::PaneDelta: {
             PaneDeltaFrame f;
-            auto id = readUuid(r); if (!id) return id.error();
+            auto id = r.readUuid(); if (!id) return id.error();
             auto seq = r.readU64BE(); if (!seq) return seq.error();
             auto c_u8 = r.readU8(); if (!c_u8) return c_u8.error();
             auto codec = parseCodec(c_u8.value()); if (!codec) return codec.error();
@@ -152,7 +133,7 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
         }
         case FrameType::PaneSnapshotBegin: {
             PaneSnapshotBeginFrame f;
-            auto id = readUuid(r); if (!id) return id.error();
+            auto id = r.readUuid(); if (!id) return id.error();
             auto seq = r.readU64BE(); if (!seq) return seq.error();
             auto fmt_u8 = r.readU8(); if (!fmt_u8) return fmt_u8.error();
             auto fmt = parseSnapshotFormat(fmt_u8.value()); if (!fmt) return fmt.error();
@@ -169,7 +150,7 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
         }
         case FrameType::PaneSnapshotChunk: {
             PaneSnapshotChunkFrame f;
-            auto id = readUuid(r); if (!id) return id.error();
+            auto id = r.readUuid(); if (!id) return id.error();
             auto seq = r.readU64BE(); if (!seq) return seq.error();
             auto idx = r.readU32BE(); if (!idx) return idx.error();
             auto data = r.readBytes32(); if (!data) return data.error();
@@ -182,7 +163,7 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
         }
         case FrameType::PaneSnapshotEnd: {
             PaneSnapshotEndFrame f;
-            auto id = readUuid(r); if (!id) return id.error();
+            auto id = r.readUuid(); if (!id) return id.error();
             auto seq = r.readU64BE(); if (!seq) return seq.error();
             auto sha = r.readExact(kSha256Bytes); if (!sha) return sha.error();
             auto sz = r.readU64BE(); if (!sz) return sz.error();
@@ -195,8 +176,8 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
         }
         case FrameType::PaneInput: {
             PaneInputFrame f;
-            auto id = readUuid(r); if (!id) return id.error();
-            auto inst = readUuid(r); if (!inst) return inst.error();
+            auto id = r.readUuid(); if (!id) return id.error();
+            auto inst = r.readUuid(); if (!inst) return inst.error();
             auto seq = r.readU64BE(); if (!seq) return seq.error();
             auto data = r.readBytes32(); if (!data) return data.error();
             if (auto eof = r.expectEof(); !eof) return eof.error();
@@ -208,8 +189,8 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
         }
         case FrameType::InputAck: {
             InputAckFrame f;
-            auto id = readUuid(r); if (!id) return id.error();
-            auto inst = readUuid(r); if (!inst) return inst.error();
+            auto id = r.readUuid(); if (!id) return id.error();
+            auto inst = r.readUuid(); if (!inst) return inst.error();
             auto seq = r.readU64BE(); if (!seq) return seq.error();
             if (auto eof = r.expectEof(); !eof) return eof.error();
             f.pane_id = std::move(id.value());
@@ -219,11 +200,11 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
         }
         case FrameType::LeaseAcquire: {
             LeaseAcquireFrame f;
-            auto id = readUuid(r); if (!id) return id.error();
+            auto id = r.readUuid(); if (!id) return id.error();
             auto ep = r.readU64BE(); if (!ep) return ep.error();
             auto cols = r.readU16BE(); if (!cols) return cols.error();
             auto rows = r.readU16BE(); if (!rows) return rows.error();
-            auto force = readBoolByte(r); if (!force) return force.error();
+            auto force = r.readBoolByte(); if (!force) return force.error();
             if (auto eof = r.expectEof(); !eof) return eof.error();
             f.pane_id = std::move(id.value());
             f.expected_epoch = ep.value();
@@ -234,7 +215,7 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
         }
         case FrameType::LeaseState: {
             LeaseStateFrame f;
-            auto id = readUuid(r); if (!id) return id.error();
+            auto id = r.readUuid(); if (!id) return id.error();
             auto ep = r.readU64BE(); if (!ep) return ep.error();
             auto lh_u8 = r.readU8(); if (!lh_u8) return lh_u8.error();
             auto lh = parseLeaseHolder(lh_u8.value()); if (!lh) return lh.error();
@@ -252,7 +233,7 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
         }
         case FrameType::LeaseRelease: {
             LeaseReleaseFrame f;
-            auto id = readUuid(r); if (!id) return id.error();
+            auto id = r.readUuid(); if (!id) return id.error();
             auto ep = r.readU64BE(); if (!ep) return ep.error();
             if (auto eof = r.expectEof(); !eof) return eof.error();
             f.pane_id = std::move(id.value());
@@ -316,21 +297,21 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
             }
             auto cols = r.readU16BE(); if (!cols) return cols.error();
             auto rows = r.readU16BE(); if (!rows) return rows.error();
-            auto split_v = readBoolByte(r); if (!split_v) return split_v.error();
+            auto split_v = r.readBoolByte(); if (!split_v) return split_v.error();
             if (auto eof = r.expectEof(); !eof) return eof.error();
             return FrameVariant{PaneManageFrame{
                 op, std::move(target.value()), cols.value(), rows.value(), split_v.value(),
             }};
         }
         case FrameType::PaneNotification: {
-            auto pane_id = readUuid(r); if (!pane_id) return pane_id.error();
+            auto pane_id = r.readUuid(); if (!pane_id) return pane_id.error();
             auto kind_u8 = r.readU8(); if (!kind_u8) return kind_u8.error();
             if (kind_u8.value() >
                 static_cast<uint8_t>(PaneNotificationKind::TerminalNotification)) {
                 return Result<FrameVariant>(ErrorCode::MalformedFrame,
                                             "invalid pane notification kind");
             }
-            auto has_exit = readBoolByte(r); if (!has_exit) return has_exit.error();
+            auto has_exit = r.readBoolByte(); if (!has_exit) return has_exit.error();
             auto exit_u32 = r.readU32BE(); if (!exit_u32) return exit_u32.error();
             auto title = r.readString16(kMaxNotificationTitleBytes);
             if (!title) return title.error();

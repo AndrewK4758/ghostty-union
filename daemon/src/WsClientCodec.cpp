@@ -1,11 +1,11 @@
 #include "WsClientCodec.h"
 
-#include <cctype>
 #include <cstring>
 
-#include <openssl/evp.h>
 #include <sodium.h>
 
+#include "ghostty_union_net_ws/WsCrypto.h"
+#include "ghostty_union_net_ws/WsHttpUtil.h"
 #include "ghostty_union_proto/ByteBuffer.h"
 #include "ghostty_union_proto/CryptoUtil.h"
 #include "ghostty_union_proto/PairingUri.h"
@@ -14,55 +14,13 @@ namespace ghostty_union::daemon::ws_detail {
 
 namespace {
 
-std::string base64StdEncode(std::span<const uint8_t> data) {
-    const size_t max_len =
-        sodium_base64_encoded_len(data.size(), sodium_base64_VARIANT_ORIGINAL);
-    std::string out(max_len, '\0');
-    sodium_bin2base64(out.data(), out.size(), data.data(), data.size(),
-                      sodium_base64_VARIANT_ORIGINAL);
-    out.resize(std::strlen(out.c_str()));
-    return out;
-}
-
-std::string computeExpectedAccept(std::string_view key_b64) {
-    static constexpr std::string_view kGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    std::string combined;
-    combined.reserve(key_b64.size() + kGuid.size());
-    combined.append(key_b64);
-    combined.append(kGuid);
-    unsigned char digest[20]{};
-    unsigned int dlen = 0;
-    EVP_Digest(combined.data(), combined.size(), digest, &dlen, EVP_sha1(), nullptr);
-    return base64StdEncode(std::span<const uint8_t>(digest, 20));
-}
-
-bool iequalsAscii(std::string_view a, std::string_view b) noexcept {
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(a[i])) !=
-            std::tolower(static_cast<unsigned char>(b[i]))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-std::string_view trimSv(std::string_view sv) noexcept {
-    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
-    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
-    return sv;
-}
+using net_ws::iequalsAscii;
+using net_ws::trimHttpWs;
 
 proto::Result<uint16_t> parsePortNumber(std::string_view psv) {
-    if (psv.empty()) return proto::ErrorCode::InvalidUri;
-    unsigned long pval = 0;
-    for (char c : psv) {
-        if (c < '0' || c > '9') return proto::ErrorCode::InvalidUri;
-        pval = pval * 10 + static_cast<unsigned long>(c - '0');
-        if (pval > 65535) return proto::ErrorCode::InvalidUri;
-    }
-    if (pval == 0) return proto::ErrorCode::InvalidUri;
-    return static_cast<uint16_t>(pval);
+    uint16_t port = 0;
+    if (!net_ws::parsePortNumber(psv, port)) return proto::ErrorCode::InvalidUri;
+    return port;
 }
 
 } // namespace
@@ -140,8 +98,14 @@ std::string buildWsUpgradeRequest(const ParsedRelayEndpoint &ep,
                                   std::string &out_expected_accept) {
     uint8_t nonce[16]{};
     randombytes_buf(nonce, sizeof(nonce));
-    const std::string ws_key = base64StdEncode(nonce);
-    out_expected_accept = computeExpectedAccept(ws_key);
+    const auto ws_key_res = proto::base64StdEncode(nonce);
+    const std::string ws_key = ws_key_res ? ws_key_res.value() : std::string{};
+    char accept_buf[28]{};
+    if (net_ws::computeWsAccept(ws_key, accept_buf)) {
+        out_expected_accept.assign(accept_buf, sizeof(accept_buf));
+    } else {
+        out_expected_accept.clear();
+    }
 
     std::string req;
     req.reserve(512);
@@ -160,16 +124,17 @@ HttpUpgradeParseResult parseHttpUpgradeResponse(std::span<const uint8_t> buf,
                                                 std::string_view expected_accept) {
     HttpUpgradeParseResult res;
     const std::string_view sv(reinterpret_cast<const char *>(buf.data()), buf.size());
-    const size_t end = sv.find("\r\n\r\n");
-    if (end == std::string_view::npos) {
+    const size_t hdr_end = net_ws::findHttpHeaderEnd(sv);
+    if (hdr_end == std::string_view::npos) {
         if (buf.size() > 8192) {
             res.complete = true;
             res.error = "http_response_too_large";
         }
         return res;
     }
+    const size_t end = hdr_end - 4;
     res.complete = true;
-    res.consumed_bytes = end + 4;
+    res.consumed_bytes = hdr_end;
     const std::string_view head = sv.substr(0, end);
     const size_t line_end = head.find("\r\n");
     const std::string_view status_line =
@@ -200,22 +165,14 @@ HttpUpgradeParseResult parseHttpUpgradeResponse(std::span<const uint8_t> buf,
             (nl == std::string_view::npos) ? head.substr(pos) : head.substr(pos, nl - pos);
         const size_t colon = line.find(':');
         if (colon != std::string_view::npos) {
-            const std::string_view k = trimSv(line.substr(0, colon));
-            const std::string_view v = trimSv(line.substr(colon + 1));
+            const std::string_view k = trimHttpWs(line.substr(0, colon));
+            const std::string_view v = trimHttpWs(line.substr(colon + 1));
             if (iequalsAscii(k, "Sec-WebSocket-Accept")) {
                 saw_accept = proto::constantTimeEqual(v, expected_accept);
             } else if (iequalsAscii(k, "Upgrade")) {
                 saw_upgrade_ws = iequalsAscii(v, "websocket");
             } else if (iequalsAscii(k, "Connection")) {
-                for (size_t cpos = 0; cpos <= v.size();) {
-                    const size_t comma = v.find(',', cpos);
-                    const auto tok = trimSv((comma == std::string_view::npos)
-                                                ? v.substr(cpos)
-                                                : v.substr(cpos, comma - cpos));
-                    if (iequalsAscii(tok, "upgrade")) saw_conn_upgrade = true;
-                    if (comma == std::string_view::npos) break;
-                    cpos = comma + 1;
-                }
+                saw_conn_upgrade = saw_conn_upgrade || net_ws::hasConnectionUpgradeToken(v);
             }
         }
         if (nl == std::string_view::npos) break;

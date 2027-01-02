@@ -4,113 +4,49 @@
 #include <cstring>
 #include <ctime>
 
+#include "ghostty_union_net_ws/NativeSocket.h"
+#include "ghostty_union_proto/ByteBuffer.h"
 #include "ghostty_union_proto/Constants.h"
 #include "ghostty_union_proto/PairingUri.h"
 
 #ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
-#include <cerrno>
-#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
-#include <unistd.h>
 #endif
 
 namespace ghostty_union::daemon {
 
 namespace {
 
-#ifdef _WIN32
-using NativeSock = SOCKET;
-constexpr NativeSock kInvalidNativeSock = INVALID_SOCKET;
+using NativeSock = net_ws::NativeSocketHandle;
+inline constexpr NativeSock kInvalidNativeSock = net_ws::kInvalidNativeSocket;
 
-void ensureWinsock() {
-    static const bool ok = []() {
-        WSADATA wsa{};
-        return ::WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
-    }();
-    (void)ok;
-}
+void ensureWinsock() noexcept { net_ws::ensureWinsockInitialized(); }
 
 bool setNonBlocking(NativeSock s) noexcept {
-    u_long mode = 1;
-    return ::ioctlsocket(s, FIONBIO, &mode) == 0;
+    return net_ws::setSocketNonBlockingCloexec(s, false);
 }
 
-bool isWouldBlock() noexcept {
-    const int e = ::WSAGetLastError();
-    return e == WSAEWOULDBLOCK;
+bool isWouldBlock() noexcept { return net_ws::isSocketWouldBlock(); }
+
+void nativeClose(NativeSock s) noexcept { net_ws::closeNativeSocket(s); }
+
+ptrdiff_t nativeSend(NativeSock s, const void *buf, size_t len) noexcept {
+    return net_ws::nativeSocketSend(s, buf, len);
 }
 
-void nativeClose(NativeSock s) noexcept {
-    if (s != INVALID_SOCKET) ::closesocket(s);
+ptrdiff_t nativeRecv(NativeSock s, void *buf, size_t len) noexcept {
+    return net_ws::nativeSocketRecv(s, buf, len);
 }
 
-int nativeSend(NativeSock s, const void *buf, size_t len) noexcept {
-    return ::send(s, static_cast<const char *>(buf), static_cast<int>(len), 0);
-}
+uint32_t readBe32(const uint8_t *p) noexcept { return proto::readU32BEAt(p); }
 
-int nativeRecv(NativeSock s, void *buf, size_t len) noexcept {
-    return ::recv(s, static_cast<char *>(buf), static_cast<int>(len), 0);
-}
-#else
-using NativeSock = int;
-constexpr NativeSock kInvalidNativeSock = -1;
-
-#ifndef MSG_NOSIGNAL
-#define MSG_NOSIGNAL 0
-#endif
-
-void ensureWinsock() {}
-
-bool setNonBlocking(NativeSock s) noexcept {
-    if (::fcntl(s, F_SETFD, FD_CLOEXEC) != 0) return false;
-#if defined(SO_NOSIGPIPE)
-    int one = 1;
-    (void)::setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-#endif
-    const int flags = ::fcntl(s, F_GETFL, 0);
-    return flags >= 0 && ::fcntl(s, F_SETFL, flags | O_NONBLOCK) == 0;
-}
-
-bool isWouldBlock() noexcept {
-    return errno == EAGAIN || errno == EWOULDBLOCK;
-}
-
-void nativeClose(NativeSock s) noexcept {
-    if (s >= 0) ::close(s);
-}
-
-ssize_t nativeSend(NativeSock s, const void *buf, size_t len) noexcept {
-    return ::send(s, buf, len, MSG_NOSIGNAL);
-}
-
-ssize_t nativeRecv(NativeSock s, void *buf, size_t len) noexcept {
-    return ::recv(s, buf, len, 0);
-}
-#endif
-
-uint32_t readBe32(const uint8_t *p) noexcept {
-    return (static_cast<uint32_t>(p[0]) << 24) |
-           (static_cast<uint32_t>(p[1]) << 16) |
-           (static_cast<uint32_t>(p[2]) << 8) |
-           static_cast<uint32_t>(p[3]);
-}
-
-void writeBe32(uint8_t *p, uint32_t v) noexcept {
-    p[0] = static_cast<uint8_t>((v >> 24) & 0xFFu);
-    p[1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
-    p[2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
-    p[3] = static_cast<uint8_t>(v & 0xFFu);
-}
+void writeBe32(uint8_t *p, uint32_t v) noexcept { proto::writeU32BEAt(p, v); }
 
 bool splitHostPortAllowZero(std::string_view ep, std::string &host_out, std::string &port_out) {
     if (ep.empty() || ep.size() > proto::kMaxDirectEndpointBytes) return false;

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ghostty_union_daemon/PtyHost.h"
+#include "ghostty_union_platform_fs/PlatformPaths.h"
 #include "ghostty_union_proto/PairingUri.h"
 
 #ifdef _WIN32
@@ -100,10 +101,6 @@ std::string stripTrailingSlashes(std::string s) {
 }
 
 #ifdef _WIN32
-
-constexpr wchar_t kWinRunSubkey[] =
-    L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr wchar_t kWinRunValName[] = L"GhosttyUnionDaemon";
 
 std::wstring utf8ToWide(std::string_view s) {
     if (s.empty()) return {};
@@ -505,14 +502,15 @@ proto::Result<std::string> defaultAutostartArtifactPath(std::string_view target_
 #endif
     }
 #if defined(_WIN32)
-    return std::string(kWindowsRunKeyPath) + "\\" + std::string(kWindowsRunValueName);
+    return "HKCU\\" + std::string(platform_fs::kWinAutostartRunSubkey) + "\\" +
+           std::string(platform_fs::kWinAutostartRunValue);
 #elif defined(__APPLE__)
     const std::string home = getEnvStr("HOME");
     if (home.empty()) {
         return {proto::ErrorCode::InvalidArgument, "HOME is unset"};
     }
-    return stripTrailingSlashes(home) + "/Library/LaunchAgents/" +
-           std::string(kMacOsLaunchAgentFilename);
+    return stripTrailingSlashes(home) + "/" +
+           std::string(platform_fs::kMacOsAutostartPlistRelPath);
 #else
     std::string xdg = getEnvStr("XDG_CONFIG_HOME");
     if (xdg.empty()) {
@@ -524,7 +522,7 @@ proto::Result<std::string> defaultAutostartArtifactPath(std::string_view target_
     } else {
         xdg = stripTrailingSlashes(xdg);
     }
-    return xdg + "/systemd/user/" + std::string(kSystemdUnitFilename);
+    return xdg + "/" + std::string(platform_fs::kLinuxAutostartUnitRelPath);
 #endif
 }
 
@@ -553,8 +551,10 @@ proto::Result<AutostartStatus> installDaemonAutostart(const AutostartOptions &op
         return st;
     }
     HKEY hkey = nullptr;
+    const std::wstring wsubkey = utf8ToWide(platform_fs::kWinAutostartRunSubkey);
+    const std::wstring wval = utf8ToWide(platform_fs::kWinAutostartRunValue);
     const LONG open_rc = ::RegCreateKeyExW(
-        HKEY_CURRENT_USER, kWinRunSubkey, 0, nullptr, 0,
+        HKEY_CURRENT_USER, wsubkey.c_str(), 0, nullptr, 0,
         KEY_SET_VALUE, nullptr, &hkey, nullptr);
     if (open_rc != ERROR_SUCCESS || !hkey) {
         return {proto::ErrorCode::InternalError, "RegCreateKeyExW failed for HKCU Run key"};
@@ -562,7 +562,7 @@ proto::Result<AutostartStatus> installDaemonAutostart(const AutostartOptions &op
     const std::wstring wcmd = utf8ToWide(cmd_res.value());
     const DWORD bytes = static_cast<DWORD>((wcmd.size() + 1) * sizeof(wchar_t));
     const LONG set_rc = ::RegSetValueExW(
-        hkey, kWinRunValName, 0, REG_SZ,
+        hkey, wval.c_str(), 0, REG_SZ,
         reinterpret_cast<const BYTE *>(wcmd.c_str()), bytes);
     ::RegCloseKey(hkey);
     if (set_rc != ERROR_SUCCESS) {
@@ -623,8 +623,10 @@ proto::Result<AutostartStatus> uninstallDaemonAutostart(const AutostartOptions &
         return st;
     }
     HKEY hkey = nullptr;
+    const std::wstring wsubkey = utf8ToWide(platform_fs::kWinAutostartRunSubkey);
+    const std::wstring wval = utf8ToWide(platform_fs::kWinAutostartRunValue);
     const LONG open_rc = ::RegOpenKeyExW(
-        HKEY_CURRENT_USER, kWinRunSubkey, 0, KEY_SET_VALUE, &hkey);
+        HKEY_CURRENT_USER, wsubkey.c_str(), 0, KEY_SET_VALUE, &hkey);
     if (open_rc == ERROR_FILE_NOT_FOUND) {
         st.detail = "not_installed";
         return st;
@@ -632,7 +634,7 @@ proto::Result<AutostartStatus> uninstallDaemonAutostart(const AutostartOptions &
     if (open_rc != ERROR_SUCCESS || !hkey) {
         return {proto::ErrorCode::InternalError, "RegOpenKeyExW failed for HKCU Run key"};
     }
-    const LONG del_rc = ::RegDeleteValueW(hkey, kWinRunValName);
+    const LONG del_rc = ::RegDeleteValueW(hkey, wval.c_str());
     ::RegCloseKey(hkey);
     if (del_rc != ERROR_SUCCESS && del_rc != ERROR_FILE_NOT_FOUND) {
         return {proto::ErrorCode::InternalError, "RegDeleteValueW failed for HKCU Run key"};
@@ -682,8 +684,10 @@ proto::Result<AutostartStatus> queryDaemonAutostartStatus(const AutostartOptions
         return st;
     }
     HKEY hkey = nullptr;
+    const std::wstring wsubkey = utf8ToWide(platform_fs::kWinAutostartRunSubkey);
+    const std::wstring wval = utf8ToWide(platform_fs::kWinAutostartRunValue);
     const LONG open_rc = ::RegOpenKeyExW(
-        HKEY_CURRENT_USER, kWinRunSubkey, 0, KEY_QUERY_VALUE, &hkey);
+        HKEY_CURRENT_USER, wsubkey.c_str(), 0, KEY_QUERY_VALUE, &hkey);
     if (open_rc != ERROR_SUCCESS || !hkey) {
         st.installed = false;
         return st;
@@ -691,7 +695,7 @@ proto::Result<AutostartStatus> queryDaemonAutostartStatus(const AutostartOptions
     DWORD type = 0;
     DWORD cb = 0;
     const LONG q_rc = ::RegQueryValueExW(
-        hkey, kWinRunValName, nullptr, &type, nullptr, &cb);
+        hkey, wval.c_str(), nullptr, &type, nullptr, &cb);
     ::RegCloseKey(hkey);
     st.installed = (q_rc == ERROR_SUCCESS && type == REG_SZ && cb > 0);
     return st;
