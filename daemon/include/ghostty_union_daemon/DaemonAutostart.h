@@ -55,6 +55,21 @@ proto::Result<std::string> renderWindowsRunCommand(
     std::string_view exec_path,
     std::string_view direct_listen = {});
 
+class IDaemonAutostartBackend {
+public:
+    virtual ~IDaemonAutostartBackend() = default;
+
+    [[nodiscard]] virtual AutostartPlatform platform() const noexcept = 0;
+    virtual proto::Result<std::string> resolveExecutablePath(std::string_view argv0) const = 0;
+    virtual proto::Result<std::string> defaultArtifactPath(
+        std::string_view target_dir_override) const = 0;
+    virtual proto::Result<AutostartStatus> install(const AutostartOptions &opts) const = 0;
+    virtual proto::Result<AutostartStatus> uninstall(const AutostartOptions &opts) const = 0;
+    virtual proto::Result<AutostartStatus> queryStatus(const AutostartOptions &opts) const = 0;
+};
+
+[[nodiscard]] const IDaemonAutostartBackend &platformAutostartBackend() noexcept;
+
 proto::Result<std::string> resolveCurrentExecutablePath(
     std::string_view argv0 = {});
 

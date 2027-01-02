@@ -2,6 +2,7 @@
 #include "DaemonRegressionsAutostartWake.h"
 #include "DaemonRegressionsDirect.h"
 #include "DaemonRegressionsFileTransfer.h"
+#include "DaemonRegressionsInterfaces.h"
 #include "DaemonRegressionsNet.h"
 #include "DaemonRegressionsNotify.h"
 #include "DaemonRegressionsResizeScope.h"
@@ -384,7 +385,11 @@ int main() {
     testRemotePaneManageGuardsAndHeadlessSpawn();
     testDaemonAutostartRenderersAndLifecycle();
     testSleepWakeReconnectAndMultiEpochJump();
+    testRemoteTransportMuxPriorityAndDedup();
+    testLocalIpcServerWithMockBackend();
+    testAutostartBackendInterface();
     testRemoteFileTransferPolicyAndManager();
+    testRemoteFileTransferEncryptedDirectAndRelay();
     if (g_failures > 0) {
         std::cerr << "daemon_test: " << g_failures << " failure(s)\n";
         return 1;
