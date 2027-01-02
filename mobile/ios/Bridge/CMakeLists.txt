@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
-project(ghostty_union_ios_bridge VERSION 1.9.0 LANGUAGES CXX)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/GhosttyUnionVersion.cmake")
+ghostty_union_read_version(GHOSTTY_UNION_IOS_BRIDGE_VERSION "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
+project(ghostty_union_ios_bridge VERSION ${GHOSTTY_UNION_IOS_BRIDGE_VERSION} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,29 +27,8 @@ if(NOT TARGET ghostty-vt::ghostty-vt AND GHOSTTY_VT_INCLUDE_DIR AND GHOSTTY_VT_L
     )
 endif()
 
-if(NOT TARGET ghostty-vt::ghostty-vt)
-    find_package(ghostty-vt 1.0 CONFIG QUIET)
-endif()
-if(NOT TARGET ghostty-vt::ghostty-vt)
-    find_path(GHOSTTY_VT_INCLUDE_DIR
-        NAMES ghostty/vt.h
-        PATHS
-            "$ENV{GHOSTTY_VT_PREFIX}/include"
-            /usr/include
-            /usr/local/include
-            /opt/homebrew/include
-        REQUIRED
-    )
-    find_library(GHOSTTY_VT_LIBRARY
-        NAMES ghostty-vt libghostty-vt
-        PATHS
-            "$ENV{GHOSTTY_VT_PREFIX}/lib"
-            /usr/lib
-            /usr/local/lib
-            /opt/homebrew/lib
-        REQUIRED
-    )
-endif()
+include("${REPO_ROOT}/cmake/GhosttyUnionFindDeps.cmake")
+ghostty_union_find_ghostty_vt()
 
 if(NOT TARGET ghostty-union-proto)
     add_subdirectory("${REPO_ROOT}/libs/proto" "${CMAKE_CURRENT_BINARY_DIR}/proto_build")

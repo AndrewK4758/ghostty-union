@@ -35,7 +35,7 @@ jobs:
           set -euo pipefail
           VER="${GITHUB_REF_NAME#v}"
           if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            VER="$(sed -n 's/^project(ghostty-union VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)"
+            VER="$(tr -d '[:space:]' < VERSION)"
           fi
           [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $VER" >&2; exit 1; }
           pacman -Syu --noconfirm qt6-base libghostty-vt cmake ninja git ttf-dejavu
@@ -85,7 +85,7 @@ jobs:
           set -euo pipefail
           VER="${GITHUB_REF_NAME#v}"
           if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            VER="$(sed -n 's/^project(ghostty-union VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)"
+            VER="$(tr -d '[:space:]' < VERSION)"
           fi
           [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $VER" >&2; exit 1; }
           bash packaging/deb/build-deb.sh \
@@ -122,7 +122,7 @@ jobs:
           set -euo pipefail
           VER="${GITHUB_REF_NAME#v}"
           if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            VER="$(sed -n 's/^project(ghostty-union VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)"
+            VER="$(tr -d '[:space:]' < VERSION)"
           fi
           [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $VER" >&2; exit 1; }
           bash packaging/rpm/build-rpm.sh \
