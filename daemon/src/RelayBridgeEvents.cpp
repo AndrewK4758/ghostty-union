@@ -26,58 +26,20 @@ bool sendEncryptedFrame(proto::NoisePeerSession &noise,
 void RelayBridge::dispatchDecryptedInner(const std::string &device_id,
                                          RoomConn &rc,
                                          const std::vector<uint8_t> &inner_bytes) {
-    if (inner_bytes.empty()) return;
-    const uint8_t raw_type = inner_bytes[0];
-    if (!proto::isRemoteWireFrameType(raw_type)) {
-        if (logger_) logger_->emitAuthRejected("wan_local_ipc_frame_rejected");
-        if (rc.noise && rc.ws) {
-            (void)sendEncryptedFrame(
-                *rc.noise, *rc.ws,
-                proto::ErrorFrame{proto::ErrorCode::AuthRejected, "local_frame_disallowed_on_wan"});
-        }
-        return;
-    }
-    auto decoded = proto::decodeFrame(inner_bytes);
-    if (!decoded) {
-        if (decoded.code() == proto::ErrorCode::FrameTooLarge && logger_) {
-            logger_->emitCodecLimit("wan_inner_frame_too_large");
-        }
-        if (rc.noise && rc.ws) {
-            (void)sendEncryptedFrame(
-                *rc.noise, *rc.ws,
-                proto::ErrorFrame{decoded.code(), decoded.error().message});
-        }
-        return;
-    }
-    if (std::holds_alternative<proto::WorkspaceStateFrame>(decoded.value())) {
-        if (logger_) logger_->emitAuthRejected("wan_workspace_state_rejected");
-        if (rc.noise && rc.ws) {
-            (void)sendEncryptedFrame(
-                *rc.noise, *rc.ws,
-                proto::ErrorFrame{proto::ErrorCode::AuthRejected, "workspace_state_read_only"});
-        }
-        return;
-    }
-    if (const auto *ping = std::get_if<proto::PingFrame>(&decoded.value())) {
-        if (rc.noise && rc.ws) {
-            (void)sendEncryptedFrame(*rc.noise, *rc.ws, proto::PongFrame{ping->nonce});
-        }
-        return;
-    }
-    if (std::holds_alternative<proto::PongFrame>(decoded.value())) {
-        return;
-    }
-    if (!std::holds_alternative<proto::PaneAttachFrame>(decoded.value()) &&
-        !std::holds_alternative<proto::PaneInputFrame>(decoded.value()) &&
-        !std::holds_alternative<proto::LeaseAcquireFrame>(decoded.value()) &&
-        !std::holds_alternative<proto::LeaseReleaseFrame>(decoded.value()) &&
-        !std::holds_alternative<proto::PaneManageFrame>(decoded.value())) {
-        return;
-    }
+    auto validated = dispatchDecryptedRemoteInnerFrame(
+        inner_bytes,
+        "wan",
+        logger_,
+        [&rc](const proto::FrameVariant &reply) {
+            if (rc.noise && rc.ws) {
+                (void)sendEncryptedFrame(*rc.noise, *rc.ws, reply);
+            }
+        });
+    if (!validated) return;
     handoff_active_ = true;
     standby_ = false;
     last_activity_utc_s_ = nowUtcSeconds();
-    if (remote_cb_) remote_cb_(device_id, decoded.value());
+    if (remote_cb_) remote_cb_(device_id, *validated);
 }
 
 void RelayBridge::handleDisconnectPolicy(DeviceSlot &slot, const WsEvent &ev) {

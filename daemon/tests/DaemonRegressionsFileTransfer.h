@@ -1,10 +1,12 @@
 #pragma once
 
+#include "DaemonRegressionsDirect.h"
 #include "DaemonTestUtil.h"
 
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -131,6 +133,204 @@ inline void testRemoteFileTransferPolicyAndManager() {
     DAEMON_CHECK(reply.has_value() && std::holds_alternative<proto::ErrorFrame>(*reply) &&
                  std::get<proto::ErrorFrame>(*reply).code == proto::ErrorCode::InvalidState);
     server.stop();
+}
+
+inline void testRemoteFileTransferEncryptedDirectAndRelay() {
+    using namespace direct_detail;
+    TempDir td("gu-rft-e2e");
+    const std::string html_body = "<html><body><h1>E2E</h1>" + std::string(300, 'a') + "</body></html>";
+    const std::string html_path = td.path() + "/e2e.html";
+    DAEMON_CHECK(writeFileWithMode(html_path, html_body, 0644));
+
+    // 1. DirectListener encrypted Noise_IK end-to-end test.
+    {
+        const std::string sock = td.path() + "/d.sock";
+        const std::string pd = td.path() + "/d-paired.json";
+        const std::string env = td.path() + "/d-relay.env";
+        const std::string hk = td.path() + "/d-host.key";
+        const auto phone_kp = proto::generateX25519Keypair().value();
+        proto::Key32 secret{};
+        randombytes_buf(secret.data(), secret.size());
+        writePairedDevicesJson(pd, "dev-ft-direct", phone_kp.public_key, secret);
+
+        DaemonServerOptions dopts;
+        dopts.paths = {sock, pd, env, hk};
+        dopts.direct_listen = "127.0.0.1:0";
+        dopts.allow_remote_file_open = false;
+        DaemonServer server(std::move(dopts));
+        DAEMON_CHECK(server.start().ok());
+        const uint16_t port = server.directListener()->boundPort();
+        const proto::Key32 host_pub = loadPubkeyFromServer(hk);
+
+        TestSock s = connectLoopback(port);
+        DAEMON_CHECK(s != kInvalidTestSock);
+        proto::NoisePeerSession mob(proto::NoiseRole::Initiator, phone_kp, {host_pub});
+        DAEMON_CHECK(sendFramed(s, mob.startIK(host_pub).value()));
+        std::vector<uint8_t> m2;
+        DAEMON_CHECK(recvFramed(s, m2, &server));
+        DAEMON_CHECK(mob.handleOuterMessage(m2).ok());
+        // Send confirming Ping so responder promotes pending_transport_ -> active_transport_.
+        DAEMON_CHECK(sendFramed(
+            s, mob.encryptTransport(proto::encodeFrame(proto::PingFrame{77}).value()).value()));
+        DAEMON_CHECK(pumpUntil(server, [&]() {
+            return server.directListener()->hasConnectedDevice("dev-ft-direct");
+        }));
+
+        auto recvNextNonWs = [&](proto::NoisePeerSession &sess, TestSock sock_fd) -> std::optional<proto::FrameVariant> {
+            for (int tries = 0; tries < 20; ++tries) {
+                std::vector<uint8_t> outer;
+                if (!recvFramed(sock_fd, outer, &server)) return std::nullopt;
+                auto dec_out = sess.handleOuterMessage(outer);
+                if (!dec_out || !dec_out.value().inner_frame_bytes) continue;
+                auto dec_in = proto::decodeFrame(*dec_out.value().inner_frame_bytes);
+                if (!dec_in) return std::nullopt;
+                if (std::holds_alternative<proto::WorkspaceStateFrame>(dec_in.value()) ||
+                    std::holds_alternative<proto::PongFrame>(dec_in.value())) {
+                    continue;
+                }
+                return std::move(dec_in.value());
+            }
+            return std::nullopt;
+        };
+
+        // Opt-in default false: FileOpenRequest (0x12) reaches DaemonServer and returns disabled error.
+        const proto::FileOpenRequestFrame req{"", html_path, 7};
+        DAEMON_CHECK(sendFramed(s, mob.encryptTransport(proto::encodeFrame(req).value()).value()));
+        auto err_resp = recvNextNonWs(mob, s);
+        DAEMON_CHECK(err_resp.has_value() && std::holds_alternative<proto::ErrorFrame>(*err_resp) &&
+                     std::get<proto::ErrorFrame>(*err_resp).reason == "remote_file_open_disabled");
+
+        // Enable allow_remote_file_open via LocalConfigUpdateFrame and pull file end-to-end.
+        LocalIpcTestClient cli;
+        DAEMON_CHECK(cli.connectTo(sock));
+        server.runOnce(10);
+        proto::LocalConfigUpdateFrame cfg;
+        cfg.direct_listen = "127.0.0.1:0";
+        cfg.allow_remote_file_open = true;
+        DAEMON_CHECK(cli.sendFrame(cfg));
+        for (int i = 0; i < 5; ++i) server.runOnce(5);
+
+        DAEMON_CHECK(sendFramed(s, mob.encryptTransport(proto::encodeFrame(req).value()).value()));
+        auto offer_var = recvNextNonWs(mob, s);
+        DAEMON_CHECK(offer_var.has_value() && std::holds_alternative<proto::FileOfferFrame>(*offer_var));
+        if (offer_var && std::holds_alternative<proto::FileOfferFrame>(*offer_var)) {
+            const auto &offer = std::get<proto::FileOfferFrame>(*offer_var);
+            DAEMON_CHECK_EQ(offer.filename, "e2e.html");
+            DAEMON_CHECK_EQ(offer.request_id, 7u);
+            const proto::FileAckFrame accept{offer.transfer_id, proto::FileAckStatus::Accept, 0, ""};
+            DAEMON_CHECK(sendFramed(s, mob.encryptTransport(proto::encodeFrame(accept).value()).value()));
+            auto chunk_var = recvNextNonWs(mob, s);
+            DAEMON_CHECK(chunk_var.has_value() && std::holds_alternative<proto::FileChunkFrame>(*chunk_var));
+            if (chunk_var && std::holds_alternative<proto::FileChunkFrame>(*chunk_var)) {
+                const auto &chunk = std::get<proto::FileChunkFrame>(*chunk_var);
+                DAEMON_CHECK(chunk.is_last);
+                const proto::FileAckFrame done{offer.transfer_id, proto::FileAckStatus::Completed, 1, ""};
+                DAEMON_CHECK(sendFramed(s, mob.encryptTransport(proto::encodeFrame(done).value()).value()));
+                for (int i = 0; i < 10; ++i) server.runOnce(5);
+            }
+        }
+        testCloseSock(s);
+        server.stop();
+    }
+
+    // 2. RelayBridge encrypted Noise_IK LocalSendFile (0x87) push while allow_remote_file_open=false.
+    {
+        const std::string sock = td.path() + "/r.sock";
+        const std::string pd = td.path() + "/r-paired.json";
+        const std::string env = td.path() + "/r-relay.env";
+        const std::string hk = td.path() + "/r-host.key";
+        const std::string hex64(64, 'e');
+        DAEMON_CHECK(writeFileWithMode(
+            env,
+            "GHOSTTY_UNION_RELAY_URL=wss://relay.example.com/v1/relay\n"
+            "GHOSTTY_UNION_RELAY_ADMISSION_KEY=" + hex64 + "\n",
+            0600));
+
+        const auto phone_kp = proto::generateX25519Keypair().value();
+        proto::Key32 secret{};
+        randombytes_buf(secret.data(), secret.size());
+        writePairedDevicesJson(pd, "dev-ft-relay", phone_kp.public_key, secret);
+
+        std::shared_ptr<MockWsState> ws_state;
+        int64_t now_s = 1000;
+        DaemonServerOptions dopts;
+        dopts.paths = {sock, pd, env, hk};
+        dopts.auto_standby_on_start = true;
+        dopts.allow_remote_file_open = false;
+        dopts.clock_fn = [&]() { return now_s; };
+        dopts.steady_clock_fn = [&]() { return now_s; };
+        dopts.ws_factory = [&]() {
+            ws_state = std::make_shared<MockWsState>();
+            return std::make_unique<MockWsConnection>(ws_state);
+        };
+        DaemonServer server(std::move(dopts));
+        DAEMON_CHECK(server.start().ok());
+        DAEMON_CHECK(ws_state != nullptr);
+        const proto::Key32 host_pub = loadPubkeyFromServer(hk);
+
+        auto drainNextNonWs = [&](proto::NoisePeerSession &sess) -> std::optional<proto::FrameVariant> {
+            while (!ws_state->outbound.empty()) {
+                auto outer = std::move(ws_state->outbound.front());
+                ws_state->outbound.pop_front();
+                auto dec_out = sess.handleOuterMessage(outer);
+                if (!dec_out || !dec_out.value().inner_frame_bytes) return std::nullopt;
+                auto dec_in = proto::decodeFrame(*dec_out.value().inner_frame_bytes);
+                if (!dec_in) return std::nullopt;
+                if (std::holds_alternative<proto::WorkspaceStateFrame>(dec_in.value()) ||
+                    std::holds_alternative<proto::PongFrame>(dec_in.value())) {
+                    continue;
+                }
+                return std::move(dec_in.value());
+            }
+            return std::nullopt;
+        };
+
+        // Complete Noise_IK handshake over mock WebSocket (preserving transport nonce order).
+        proto::NoisePeerSession mob(proto::NoiseRole::Initiator, phone_kp, {host_pub});
+        ws_state->injectBinary(mob.startIK(host_pub).value());
+        server.runOnce(0);
+        DAEMON_CHECK(!ws_state->outbound.empty());
+        const auto m2 = ws_state->outbound.front();
+        ws_state->outbound.pop_front();
+        DAEMON_CHECK(mob.handleOuterMessage(m2).ok());
+        // Send confirming Ping so responder promotes pending_transport_ -> active_transport_.
+        ws_state->injectBinary(
+            mob.encryptTransport(proto::encodeFrame(proto::PingFrame{88}).value()).value());
+        server.runOnce(5);
+        // Decrypt and discard initial WorkspaceState / Pong while advancing rx nonce.
+        DAEMON_CHECK(!drainNextNonWs(mob).has_value());
+
+        // Push file via LocalSendFile (0x87) even with allow_remote_file_open == false.
+        LocalIpcTestClient cli;
+        DAEMON_CHECK(cli.connectTo(sock));
+        server.runOnce(10);
+        DAEMON_CHECK(cli.sendFrame(proto::LocalSendFileFrame{html_path, "dev-ft-relay"}));
+        for (int i = 0; i < 8; ++i) server.runOnce(5);
+
+        const auto local_ack = cli.recvFrame(300);
+        DAEMON_CHECK(local_ack.has_value() && std::holds_alternative<proto::LocalSendFileFrame>(*local_ack));
+
+        auto offer_dec = drainNextNonWs(mob);
+        DAEMON_CHECK(offer_dec.has_value() && std::holds_alternative<proto::FileOfferFrame>(*offer_dec));
+        if (offer_dec && std::holds_alternative<proto::FileOfferFrame>(*offer_dec)) {
+            const auto &offer = std::get<proto::FileOfferFrame>(*offer_dec);
+            DAEMON_CHECK_EQ(offer.filename, "e2e.html");
+
+            const proto::FileAckFrame accept{offer.transfer_id, proto::FileAckStatus::Accept, 0, ""};
+            ws_state->injectBinary(mob.encryptTransport(proto::encodeFrame(accept).value()).value());
+            server.runOnce(5);
+            auto chunk_dec = drainNextNonWs(mob);
+            DAEMON_CHECK(chunk_dec.has_value() && std::holds_alternative<proto::FileChunkFrame>(*chunk_dec));
+            if (chunk_dec && std::holds_alternative<proto::FileChunkFrame>(*chunk_dec)) {
+                DAEMON_CHECK(std::get<proto::FileChunkFrame>(*chunk_dec).is_last);
+            }
+
+            const proto::FileAckFrame done{offer.transfer_id, proto::FileAckStatus::Completed, 1, ""};
+            ws_state->injectBinary(mob.encryptTransport(proto::encodeFrame(done).value()).value());
+            server.runOnce(5);
+        }
+        server.stop();
+    }
 }
 
 } // namespace ghostty_union::daemon::test
