@@ -1,6 +1,6 @@
 #include "E2eTestHarness.h"
-#include "ProtoBridge.h"
-#include "TerminalBridge.h"
+#include "ghostty_union_mobile_core/ProtoBridge.h"
+#include "ghostty_union_mobile_core/TerminalBridge.h"
 
 #include <atomic>
 #include <chrono>
@@ -21,7 +21,7 @@
 #include "relay_server.h"
 
 using namespace ghostty_union;
-using namespace ghostty_union::android_bridge;
+using namespace ghostty_union::mobile_core;
 using namespace ghostty_union::android_e2e_test;
 using namespace ghostty_union::daemon;
 

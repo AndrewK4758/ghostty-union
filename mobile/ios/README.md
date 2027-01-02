@@ -4,7 +4,7 @@ SwiftUI iOS 17+ companion client reusing the exact C++20 `libs/proto` wire proto
 
 ## Layout
 
-- `Bridge/` — Pure C ABI wrapper (`GhosttyUnionIOSBridge.{h,cpp}`, `module.modulemap`, `CMakeLists.txt`) reusing `libs/proto` and the shared C++20 bridge sources in `mobile/android/app/src/main/cpp/` (zero duplicated crypto or VT code, zero JNI dependencies).
+- `Bridge/` — Thin CMake cross-compile entry point delegating to shared `libs/mobile-core/` (unified C++20 core + pure C11 ABI `MobileCoreC.h` + `module.modulemap`, zero duplicated crypto or VT code, zero JNI dependencies).
 - `Sources/GhosttyUnionCore/` — Pure Swift 5.9 core package (pairing URI validator with `&direct=`, wire codec `0x01..0x10`, Keychain multi-host store with dedup, `DirectNoiseTcpTransport` + `RelayWebSocketTransport` + `FallbackRelayTransport`, DECCKM-aware `TerminalKeyEncoder`, bounded `CommandHistoryState`, and `SessionStateMachine`).
 - `Tests/GhosttyUnionCoreTests/` — Deterministic unit tests runnable with `swift test` (no external SPM packages).
 - `App/` — SwiftUI iOS 17+ app (`HostSwitcherView`, `SessionView`, `TerminalCanvasView`, buffered Prompt / Raw toggle, inline history suggestions, searchable `CommandHistorySheetView`, switchable `Keys` / `Arrows` accessory-bar menu, `WorkspaceSheetView`, `MobileSettingsView`).

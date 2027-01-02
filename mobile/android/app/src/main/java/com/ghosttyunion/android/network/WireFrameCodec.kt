@@ -310,11 +310,18 @@ object WireFrameCodec {
                     clientInputSeq = bb.long,
                     data = readBytes32(bb)
                 )
-                TYPE_INPUT_ACK -> RemoteWireFrame.InputAck(
-                    paneId = readString16(bb),
-                    clientInstanceId = readString16(bb),
-                    lastAppliedInputSeq = bb.long
-                )
+                TYPE_INPUT_ACK -> {
+                    val paneId = readString16(bb)
+                    val clientInstanceId = readString16(bb)
+                    if (!WireUtf8.isCanonicalUuid(paneId) || !WireUtf8.isCanonicalUuid(clientInstanceId)) {
+                        return Result.failure(IllegalArgumentException("invalid canonical uuid in InputAck"))
+                    }
+                    RemoteWireFrame.InputAck(
+                        paneId = paneId,
+                        clientInstanceId = clientInstanceId,
+                        lastAppliedInputSeq = bb.long
+                    )
+                }
                 TYPE_LEASE_ACQUIRE -> RemoteWireFrame.LeaseAcquire(
                     paneId = readString16(bb),
                     expectedEpoch = bb.long,

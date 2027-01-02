@@ -6,13 +6,13 @@
 #include <string>
 #include <vector>
 
-#include "ProtoBridge.h"
-#include "TerminalBridge.h"
+#include "ghostty_union_mobile_core/ProtoBridge.h"
+#include "ghostty_union_mobile_core/TerminalBridge.h"
 
 namespace {
 
 using namespace ghostty_union;
-using namespace ghostty_union::android_bridge;
+using namespace ghostty_union::mobile_core;
 
 std::string fromJString(JNIEnv *env, jstring s) {
     if (!s) return {};
@@ -74,7 +74,8 @@ Java_com_ghosttyunion_android_nativebridge_NativeBridge_nativeParsePairingUri(
     if (!res) return nullptr;
     auto &v = res.value();
     jobjectArray arr = toJStringArray(
-        env, {v.relay_url, v.admit_hex64, v.host_pub_b64url, v.room_secret_b64url, v.host_name});
+        env, {v.relay_url, v.admit_hex64, v.host_pub_b64url, v.room_secret_b64url, v.host_name,
+              v.direct_endpoint});
     return arr;
 }
 

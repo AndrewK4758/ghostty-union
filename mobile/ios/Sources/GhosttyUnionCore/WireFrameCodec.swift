@@ -274,9 +274,14 @@ public enum WireFrameCodec {
                 let sz = try reader.readU64()
                 frame = .paneSnapshotEnd(paneId: paneId, snapshotSeq: seq, uncompressedSha256: sha, uncompressedSize: sz)
             case typeInputAck:
+                let paneId = try reader.readString16(maxBytes: 36)
+                let clientInstId = try reader.readString16(maxBytes: 64)
+                guard isCanonicalUuid(paneId), isCanonicalUuid(clientInstId) else {
+                    return .failure(.invalidUuid)
+                }
                 frame = .inputAck(
-                    paneId: try reader.readString16(maxBytes: 36),
-                    clientInstanceId: try reader.readString16(maxBytes: 64),
+                    paneId: paneId,
+                    clientInstanceId: clientInstId,
                     lastAppliedInputSeq: try reader.readU64()
                 )
             case typeLeaseState:

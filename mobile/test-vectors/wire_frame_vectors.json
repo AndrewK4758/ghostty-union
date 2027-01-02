@@ -1,0 +1,240 @@
+{
+  "valid": [
+    {
+      "name": "workspace_state",
+      "kind": "workspace_state",
+      "frame_type": 1,
+      "direction": "daemon_to_client",
+      "hex": "010000006d0001002431313131313131312d323232322d343333332d383434342d353535353535353535353535000a4d61696e205368656c6c000f2f686f6d652f757365722f776f726b00780024020200000000000000070100057461622d3100074261636b656e640000000200037a7368",
+      "num1": 7,
+      "num2": 2,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": "Main Shell"
+    },
+    {
+      "name": "pane_attach",
+      "kind": "pane_attach",
+      "frame_type": 2,
+      "direction": "client_to_daemon",
+      "hex": "0200000068002431313131313131312d323232322d343333332d383434342d353535353535353535353535000000000000002a0005312e312e3000000003002461616161616161612d626262622d346363632d386464642d656565656565656565656565010000000000000009",
+      "num1": 42,
+      "num2": 9,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    },
+    {
+      "name": "pane_delta",
+      "kind": "pane_delta",
+      "frame_type": 3,
+      "direction": "daemon_to_client",
+      "hex": "0300000037002431313131313131312d323232322d343333332d383434342d353535353535353535353535000000000000007b000000000468690d0a",
+      "num1": 123,
+      "num2": 0,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": "hi\r\n"
+    },
+    {
+      "name": "pane_snapshot_begin",
+      "kind": "pane_snapshot_begin",
+      "frame_type": 4,
+      "direction": "daemon_to_client",
+      "hex": "0400000037002431313131313131312d323232322d343333332d383434342d353535353535353535353535000000000000003700010005312e312e30",
+      "num1": 55,
+      "num2": 1,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": "1.1.0"
+    },
+    {
+      "name": "pane_snapshot_chunk",
+      "kind": "pane_snapshot_chunk",
+      "frame_type": 5,
+      "direction": "daemon_to_client",
+      "hex": "050000003a002431313131313131312d323232322d343333332d383434342d35353535353535353535353500000000000000370000000300000004deadbeef",
+      "num1": 55,
+      "num2": 3,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": "deadbeef"
+    },
+    {
+      "name": "pane_snapshot_end",
+      "kind": "pane_snapshot_end",
+      "frame_type": 6,
+      "direction": "daemon_to_client",
+      "hex": "0600000056002431313131313131312d323232322d343333332d383434342d3535353535353535353535350000000000000037000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0000000000001000",
+      "num1": 55,
+      "num2": 4096,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    },
+    {
+      "name": "pane_input",
+      "kind": "pane_input",
+      "frame_type": 7,
+      "direction": "client_to_daemon",
+      "hex": "070000005b002431313131313131312d323232322d343333332d383434342d353535353535353535353535002461616161616161612d626262622d346363632d386464642d6565656565656565656565650000000000000011000000036c730a",
+      "num1": 17,
+      "num2": 0,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": "ls\n"
+    },
+    {
+      "name": "input_ack",
+      "kind": "input_ack",
+      "frame_type": 8,
+      "direction": "daemon_to_client",
+      "hex": "0800000054002431313131313131312d323232322d343333332d383434342d353535353535353535353535002461616161616161612d626262622d346363632d386464642d6565656565656565656565650000000000000011",
+      "num1": 17,
+      "num2": 0,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    },
+    {
+      "name": "lease_acquire",
+      "kind": "lease_acquire",
+      "frame_type": 9,
+      "direction": "client_to_daemon",
+      "hex": "0900000033002431313131313131312d323232322d343333332d383434342d35353535353535353535353500000000000000030050001801",
+      "num1": 3,
+      "num2": 80,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": "24"
+    },
+    {
+      "name": "lease_state",
+      "kind": "lease_state",
+      "frame_type": 10,
+      "direction": "daemon_to_client",
+      "hex": "0a0000003c002431313131313131312d323232322d343333332d383434342d3535353535353535353535350000000000000004020007706978656c2d390034001c",
+      "num1": 4,
+      "num2": 52,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": "pixel-9"
+    },
+    {
+      "name": "lease_release",
+      "kind": "lease_release",
+      "frame_type": 11,
+      "direction": "client_to_daemon",
+      "hex": "0b0000002e002431313131313131312d323232322d343333332d383434342d3535353535353535353535350000000000000004",
+      "num1": 4,
+      "num2": 0,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": ""
+    },
+    {
+      "name": "ping",
+      "kind": "ping",
+      "frame_type": 12,
+      "direction": "bidirectional",
+      "hex": "0c000000080102030405060708",
+      "num1": 72623859790382856,
+      "num2": 0,
+      "str1": "",
+      "str2": ""
+    },
+    {
+      "name": "pong",
+      "kind": "pong",
+      "frame_type": 13,
+      "direction": "bidirectional",
+      "hex": "0d000000080807060504030201",
+      "num1": 578437695752307201,
+      "num2": 0,
+      "str1": "",
+      "str2": ""
+    },
+    {
+      "name": "error",
+      "kind": "error",
+      "frame_type": 14,
+      "direction": "daemon_to_client",
+      "hex": "0e0000000d000800096261645f746f6b656e",
+      "num1": 8,
+      "num2": 0,
+      "str1": "bad_token",
+      "str2": ""
+    },
+    {
+      "name": "rotate_prepare",
+      "kind": "rotate_prepare",
+      "frame_type": 15,
+      "direction": "daemon_to_client",
+      "hex": "0f0000006c000000000007a12100206161616161616161616161616161616161616161616161616161616161616161004062626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262",
+      "num1": 500001,
+      "num2": 0,
+      "str1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "str2": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "name": "pane_manage_create_tab",
+      "kind": "pane_manage_create_tab",
+      "frame_type": 16,
+      "direction": "client_to_daemon",
+      "hex": "10000000080000000064001e00",
+      "num1": 100,
+      "num2": 30,
+      "str1": "",
+      "str2": ""
+    },
+    {
+      "name": "pane_manage_split",
+      "kind": "pane_manage_split",
+      "frame_type": 16,
+      "direction": "client_to_daemon",
+      "hex": "100000002c01002431313131313131312d323232322d343333332d383434342d3535353535353535353535350050001801",
+      "num1": 80,
+      "num2": 24,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": "vertical"
+    },
+    {
+      "name": "pane_notification",
+      "kind": "pane_notification",
+      "frame_type": 17,
+      "direction": "daemon_to_client",
+      "hex": "1100000052002431313131313131312d323232322d343333332d383434342d353535353535353535353535000100000000000e4275696c642066696e6973686564000c6374657374207061737365640000000000002329",
+      "num1": 9001,
+      "num2": 0,
+      "str1": "Build finished",
+      "str2": "ctest passed"
+    }
+  ],
+  "invalid_frames": [
+    {
+      "name": "empty",
+      "hex": ""
+    },
+    {
+      "name": "truncated_header",
+      "hex": "0c0008"
+    },
+    {
+      "name": "disallowed_local_spawn_0x80",
+      "hex": "8000000000"
+    },
+    {
+      "name": "disallowed_local_pair_0x83",
+      "hex": "8300000000"
+    },
+    {
+      "name": "unknown_type_0x12",
+      "hex": "1200000000"
+    },
+    {
+      "name": "unknown_type_0xFF",
+      "hex": "ff00000000"
+    },
+    {
+      "name": "ping_trailing_byte",
+      "hex": "0c000000080000000000000001ff"
+    },
+    {
+      "name": "input_ack_non_canonical_uuid",
+      "hex": "080000005400245a313131313131312d323232322d343333332d383434342d353535353535353535353535002461616161616161612d626262622d346363632d386464642d6565656565656565656565650000000000000001"
+    },
+    {
+      "name": "pane_notification_invalid_kind",
+      "hex": "110000003a002431313131313131312d323232322d343333332d383434342d3535353535353535353535356300000000000001740001620000000000000001"
+    }
+  ]
+}

@@ -16,7 +16,7 @@
 #include "ghostty_union_proto/WireFrames.h"
 #include "ghostty_union_proto/ZlibCodec.h"
 
-namespace ghostty_union::android_bridge {
+namespace ghostty_union::mobile_core {
 
 struct ParsedPairingInfo {
     std::string relay_url;
@@ -24,6 +24,7 @@ struct ParsedPairingInfo {
     std::string host_pub_b64url;
     std::string room_secret_b64url;
     std::string host_name;
+    std::string direct_endpoint;
 
     ~ParsedPairingInfo();
     ParsedPairingInfo() = default;
@@ -56,6 +57,8 @@ struct HandshakeStepResult {
 proto::Result<ParsedPairingInfo> parsePairingUriBridge(
     std::string_view uri,
     bool allow_loopback_ws = false);
+
+bool validateDirectEndpointBridge(std::string_view endpoint);
 
 proto::Result<GeneratedKeypairB64> generateClientKeypairBridge();
 
@@ -128,12 +131,13 @@ private:
     proto::StreamingSnapshotInflater inflater_;
 };
 
-// Wire frame helpers restricting all remote traffic to 0x01..0x0F.
+// Wire frame helpers restricting all remote traffic to 0x01..0x11.
 proto::Result<std::vector<uint8_t>> encodePaneAttachBridge(
     std::string_view pane_id,
     uint64_t last_seen_seq,
     std::string_view client_instance_id,
-    bool force_formatter);
+    bool force_formatter,
+    uint64_t last_applied_input_seq = 0);
 
 proto::Result<std::vector<uint8_t>> encodePaneInputBridge(
     std::string_view pane_id,
@@ -152,10 +156,20 @@ proto::Result<std::vector<uint8_t>> encodeLeaseReleaseBridge(
     std::string_view pane_id,
     uint64_t lease_epoch);
 
+proto::Result<std::vector<uint8_t>> encodePaneManageBridge(
+    proto::PaneManageOp op,
+    std::string_view target_pane_id,
+    uint16_t cols,
+    uint16_t rows,
+    bool split_vertical);
+
+proto::Result<std::vector<uint8_t>> encodePaneNotificationBridge(
+    const proto::PaneNotificationFrame &frame);
+
 proto::Result<std::vector<uint8_t>> encodePingBridge(uint64_t nonce);
 proto::Result<std::vector<uint8_t>> encodePongBridge(uint64_t nonce);
 
 proto::Result<proto::FrameVariant> decodeRemoteFrameBridge(
     std::span<const uint8_t> inner_bytes);
 
-} // namespace ghostty_union::android_bridge
+} // namespace ghostty_union::mobile_core
