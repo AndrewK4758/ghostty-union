@@ -381,6 +381,7 @@ private:
     void applyTerminalPalette() const;
 
     // libghostty-vt C callbacks
+    static void ensureKittyImageDecoderInstalled();
     static void onWritePty(GhosttyTerminal terminal, void *userdata, const uint8_t *data, size_t len);
     static void onTitleChanged(GhosttyTerminal terminal, void *userdata);
     static void onPwdChanged(GhosttyTerminal terminal, void *userdata);

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "AppConfig.h"
-#include "Theme.h"
+#include "ThemePalette.h"
 
 #include <QString>
 #include <ghostty/vt.h>

@@ -1,30 +1,36 @@
-target_sources(ghostty-union-core PRIVATE
+target_sources(ghostty-union-domain PRIVATE
     src/AppConfigMobileParser.cpp
     src/AppConfigMobileParser.h
     src/AppConfigMobileToml.h
+    src/QrCodeEncoder.cpp
+    src/QrCodeEncoder.h
+    src/QrCodePainter.cpp
+    src/QrCodeTables.h
+)
+
+target_sources(ghostty-union-platform PRIVATE
+    src/MobileHandoffActions.cpp
+    src/MobileHandoffController.cpp
+    src/MobileHandoffController.h
+    src/TerminalBackend.cpp
+    src/TerminalBackend.h
+)
+
+target_sources(ghostty-union-ui PRIVATE
     src/HandoffBannerWidget.cpp
     src/HandoffBannerWidget.h
     src/LeasedCloseModal.cpp
     src/LeasedCloseModal.h
     src/MainWindowHandoff.cpp
-    src/MobileHandoffActions.cpp
-    src/MobileHandoffController.cpp
-    src/MobileHandoffController.h
     src/MobilePairDialog.cpp
     src/MobilePairDialog.h
-    src/QrCodeEncoder.cpp
-    src/QrCodeEncoder.h
-    src/QrCodePainter.cpp
-    src/QrCodeTables.h
-    src/TerminalBackend.cpp
-    src/TerminalBackend.h
     src/TerminalWidgetHandoff.cpp
     src/WorkspaceLayoutSync.cpp
     src/WorkspaceLayoutSync.h
 )
 
 if(NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto)
-    target_sources(ghostty-union-core PRIVATE
+    target_sources(ghostty-union-platform PRIVATE
         src/DaemonBackedSession.cpp
         src/DaemonBackedSession.h
         src/DaemonIpcClient.cpp
@@ -33,13 +39,13 @@ if(NOT GHOSTTY_UNION_PACKAGED AND TARGET ghostty-union-proto)
         src/PairedDevicesWriter.h
         src/RelayEnvLoader.cpp
     )
-    target_link_libraries(ghostty-union-core PUBLIC
+    target_link_libraries(ghostty-union-platform PUBLIC
         ghostty-union-proto
         ghostty-union-platform-fs
     )
-    target_compile_definitions(ghostty-union-core PUBLIC GHOSTTY_UNION_HAS_HANDOFF=1)
+    target_compile_definitions(ghostty-union-domain PUBLIC GHOSTTY_UNION_HAS_HANDOFF=1)
 else()
-    target_compile_definitions(ghostty-union-core PUBLIC GHOSTTY_UNION_HAS_HANDOFF=0)
+    target_compile_definitions(ghostty-union-domain PUBLIC GHOSTTY_UNION_HAS_HANDOFF=0)
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_handoff_ui_test.cpp")
