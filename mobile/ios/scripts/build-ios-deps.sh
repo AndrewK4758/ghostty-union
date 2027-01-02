@@ -6,7 +6,7 @@ set -euo pipefail
 #   - libghostty-vt (pinned in packaging/libghostty-vt.env)
 #   - libsodium 1.0.22 (SHA-256 verified)
 #   - libs/proto (Noise_XX/IK, framing, codec)
-#   - libghostty_union_ios_bridge (pure C ABI wrapper)
+#   - libs/mobile-core (libghostty-union-mobile-core.a + pure C11 ABI)
 #
 # Requirements on macOS: Xcode 16+, cmake, ninja, curl, tar, git.
 
@@ -258,7 +258,7 @@ mkdir -p "$DEV_LIB" "$SIM_LIB" "$MAC_LIB"
 merge_slice() {
     local bridge_dir="$1" vt_lib="$2" sodium_lib="$3" out_lib="$4"
     xcrun libtool -static -o "$out_lib" \
-        "${bridge_dir}/libghostty_union_ios_bridge.a" \
+        "${bridge_dir}/mobile_core_build/libghostty-union-mobile-core.a" \
         "${bridge_dir}/proto_build/libghostty-union-proto-core.a" \
         "${bridge_dir}/proto_build/libghostty-union-proto-vt.a" \
         "$vt_lib" \
@@ -271,7 +271,7 @@ merge_slice "$MAC_BRIDGE" "$VT_MAC_A" "${SODIUM_MAC}/lib/libsodium.a" "${MAC_LIB
 
 SYM_FILE="${WORK}/dev-symbols.txt"
 nm -gU "${DEV_LIB}/libGhosttyUnionIOSBridge.a" > "$SYM_FILE" 2>/dev/null || true
-for sym in gu_ios_noise_create gu_ios_term_create ghostty_terminal_new crypto_aead_chacha20poly1305_ietf_encrypt; do
+for sym in gu_mobile_noise_create gu_mobile_term_create gu_mobile_snapshot_create gu_mobile_session_create ghostty_terminal_new crypto_aead_chacha20poly1305_ietf_encrypt; do
     if ! grep -qE "[[:space:]]_${sym}$" "$SYM_FILE"; then
         echo "Error: required symbol _${sym} missing from ios-arm64 merged archive" >&2
         exit 1
@@ -281,8 +281,8 @@ done
 # 7. Package 3-slice GhosttyUnionIOSBridge.xcframework
 HDR_DIR="${WORK}/bridge-headers"
 mkdir -p "$HDR_DIR"
-cp -f "${IOS_DIR}/Bridge/GhosttyUnionIOSBridge.h" "${HDR_DIR}/"
-cp -f "${IOS_DIR}/Bridge/module.modulemap" "${HDR_DIR}/"
+cp -f "${ROOT_DIR}/libs/mobile-core/include/ghostty_union_mobile_core/MobileCoreC.h" "${HDR_DIR}/"
+cp -f "${ROOT_DIR}/libs/mobile-core/include/ghostty_union_mobile_core/module.modulemap" "${HDR_DIR}/"
 
 XCFW_OUT="${OUT_DIR}/GhosttyUnionIOSBridge.xcframework"
 rm -rf "$XCFW_OUT"

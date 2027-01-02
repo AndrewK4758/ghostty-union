@@ -201,7 +201,7 @@ public struct RenderCell: Equatable, Sendable {
     }
 }
 
-/// Binary render frame matching mobile/android/app/src/main/cpp/TerminalRenderPacker.cpp (little-endian).
+/// Binary render frame matching libs/mobile-core/src/TerminalRenderPacker.cpp (little-endian).
 public struct RenderFrame: Equatable, Sendable {
     public static let flagAltScreen: UInt16 = 0x0001
     public static let flagMouseTracking: UInt16 = 0x0002
