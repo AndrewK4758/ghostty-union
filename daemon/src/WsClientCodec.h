@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "ghostty_union_daemon/WsClient.h"
+#include "ghostty_union_proto/ByteBuffer.h"
+#include "ghostty_union_proto/Constants.h"
 #include "ghostty_union_proto/Error.h"
 
 struct ssl_ctx_st;
@@ -72,14 +74,13 @@ public:
     void append(std::span<const uint8_t> bytes);
     Decoded drainNext();
     void reset() noexcept;
-    [[nodiscard]] size_t bufferedCapacityForTest() const noexcept { return in_buf_.capacity(); }
-    [[nodiscard]] size_t bufferedSizeForTest() const noexcept { return in_buf_.size(); }
+    [[nodiscard]] size_t bufferedCapacityForTest() const noexcept { return rx_.capacity(); }
+    [[nodiscard]] size_t bufferedSizeForTest() const noexcept { return rx_.rawSize(); }
 
 private:
     void compactInputIfNeeded();
 
-    std::vector<uint8_t> in_buf_;
-    size_t in_off_{0};
+    proto::CompactingRxBuffer rx_{proto::kRelayMaxOuterWsBytes + 131072u};
     bool in_fragment_{false};
     bool rx_overflowed_{false};
     std::vector<uint8_t> frag_buf_;

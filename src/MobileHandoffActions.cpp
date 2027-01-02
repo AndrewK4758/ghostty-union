@@ -14,6 +14,7 @@
 #include "DaemonIpcClient.h"
 #include "PairedDevicesWriter.h"
 
+#include "ghostty_union_platform_fs/PlatformPaths.h"
 #include "ghostty_union_proto/Constants.h"
 #include "ghostty_union_proto/WireFrames.h"
 #endif
@@ -289,13 +290,21 @@ std::optional<bool> MobileHandoffController::queryDaemonAutostartEnabled() const
 #if !GHOSTTY_UNION_HAS_HANDOFF
     return std::nullopt;
 #elif defined(Q_OS_WIN)
-    QSettings runKey(
-        QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
-        QSettings::NativeFormat);
-    return runKey.contains(QStringLiteral("GhosttyUnionDaemon"));
+    const QString runSubkey = QStringLiteral("HKEY_CURRENT_USER\\") +
+                              QString::fromLatin1(
+                                  ghostty_union::platform_fs::kWinAutostartRunSubkey.data(),
+                                  static_cast<qsizetype>(
+                                      ghostty_union::platform_fs::kWinAutostartRunSubkey.size()));
+    const QString runValue = QString::fromLatin1(
+        ghostty_union::platform_fs::kWinAutostartRunValue.data(),
+        static_cast<qsizetype>(ghostty_union::platform_fs::kWinAutostartRunValue.size()));
+    QSettings runKey(runSubkey, QSettings::NativeFormat);
+    return runKey.contains(runValue);
 #elif defined(Q_OS_MACOS)
-    const QString plistPath = QDir::home().filePath(
-        QStringLiteral("Library/LaunchAgents/io.github.andrewk4758.ghosttyuniond.plist"));
+    const QString plistPath = QDir::home().filePath(QString::fromLatin1(
+        ghostty_union::platform_fs::kMacOsAutostartPlistRelPath.data(),
+        static_cast<qsizetype>(
+            ghostty_union::platform_fs::kMacOsAutostartPlistRelPath.size())));
     const QFileInfo fi(plistPath);
     return fi.exists() && !fi.isSymLink() && fi.isFile();
 #else
@@ -303,8 +312,10 @@ std::optional<bool> MobileHandoffController::queryDaemonAutostartEnabled() const
     if (cfgHome.isEmpty()) {
         cfgHome = QDir::home().filePath(QStringLiteral(".config"));
     }
-    const QString unitPath = QDir(cfgHome).filePath(
-        QStringLiteral("systemd/user/ghostty-uniond.service"));
+    const QString unitPath = QDir(cfgHome).filePath(QString::fromLatin1(
+        ghostty_union::platform_fs::kLinuxAutostartUnitRelPath.data(),
+        static_cast<qsizetype>(
+            ghostty_union::platform_fs::kLinuxAutostartUnitRelPath.size())));
     const QFileInfo fi(unitPath);
     return fi.exists() && !fi.isSymLink() && fi.isFile();
 #endif

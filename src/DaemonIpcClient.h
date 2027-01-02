@@ -7,8 +7,8 @@
 
 #include <cstdint>
 #include <memory>
-#include <vector>
 
+#include "ghostty_union_proto/ByteBuffer.h"
 #include "ghostty_union_proto/WireFrames.h"
 #include "ghostty_union_proto/ZlibCodec.h"
 
@@ -93,7 +93,6 @@ private:
     bool verifyConnectedPeerUid() const;
     void onSocketReadyRead();
     void onSocketDisconnected();
-    void compactRxBuffer();
     void dispatchDecodedFrame(const ghostty_union::proto::FrameVariant &frame);
     void handleSnapshotBegin(const ghostty_union::proto::PaneSnapshotBeginFrame &frame);
     void handleSnapshotChunk(const ghostty_union::proto::PaneSnapshotChunkFrame &frame);
@@ -101,8 +100,7 @@ private:
 
     QString m_socketPathOverride;
     QLocalSocket *m_socket = nullptr;
-    std::vector<uint8_t> m_rxBuf;
-    size_t m_rxOff = 0;
+    ghostty_union::proto::InnerFrameStreamDecoder m_rxDecoder;
     bool m_intentionalDisconnect = false;
     QHash<QString, std::shared_ptr<PendingSnapshot>> m_pendingSnapshots;
 };

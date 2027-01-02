@@ -1,4 +1,5 @@
 #include "ghostty_union_proto/ZlibCodec.h"
+#include "ZlibDetail.h"
 
 #include <algorithm>
 #include <array>
@@ -9,36 +10,11 @@
 
 namespace ghostty_union::proto {
 
-namespace {
-
-constexpr size_t kScratchChunkBytes = 65536;
-constexpr int kRfc1950WindowBits = 15;
-
-void emitLimit(const ProtocolEventCallback &cb, std::string detail) {
-    if (cb) {
-        cb(ProtocolEvent{EventCategory::CodecLimitExceeded,
-                         "handoff.codec.limit_exceeded",
-                         std::move(detail)});
-    }
-}
-
-struct ZDeflateGuard {
-    z_stream zs{};
-    bool active{false};
-    ~ZDeflateGuard() {
-        if (active) deflateEnd(&zs);
-    }
-};
-
-struct ZInflateGuard {
-    z_stream zs{};
-    bool active{false};
-    ~ZInflateGuard() {
-        if (active) inflateEnd(&zs);
-    }
-};
-
-} // namespace
+using zlib_detail::emitLimit;
+using zlib_detail::kRfc1950WindowBits;
+using zlib_detail::kScratchChunkBytes;
+using zlib_detail::ZDeflateGuard;
+using zlib_detail::ZInflateGuard;
 
 struct StreamingSnapshotInflater::Impl {
     ZInflateGuard z;

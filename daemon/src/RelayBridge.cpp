@@ -10,6 +10,7 @@
 #include <sodium.h>
 
 #include "ghostty_union_proto/ByteBuffer.h"
+#include "ghostty_union_proto/CryptoUtil.h"
 #include "ghostty_union_proto/PairingUri.h"
 
 namespace ghostty_union::daemon {
@@ -17,16 +18,8 @@ namespace ghostty_union::daemon {
 namespace {
 
 std::string generateUuidV4() {
-    uint8_t b[16]{};
-    randombytes_buf(b, sizeof(b));
-    b[6] = static_cast<uint8_t>((b[6] & 0x0Fu) | 0x40u);
-    b[8] = static_cast<uint8_t>((b[8] & 0x3Fu) | 0x80u);
-    std::string out(36, '\0');
-    std::snprintf(out.data(), out.size() + 1,
-                  "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-                  b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-                  b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
-    return out;
+    auto res = proto::generateUuidV4();
+    return res ? std::move(res.value()) : std::string{};
 }
 
 bool sendEncrypted(proto::NoisePeerSession &noise,
