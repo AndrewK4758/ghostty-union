@@ -1,8 +1,8 @@
-#include "TerminalBridge.h"
+#include "ghostty_union_mobile_core/TerminalBridge.h"
 
 #include "ghostty_union_proto/Constants.h"
 
-namespace ghostty_union::android_bridge {
+namespace ghostty_union::mobile_core {
 
 namespace {
 
@@ -262,4 +262,4 @@ bool TerminalBridge::isCompressHistorySupported() const noexcept {
     return res != GHOSTTY_TERMINAL_COMPRESSION_RESULT_UNSUPPORTED;
 }
 
-} // namespace ghostty_union::android_bridge
+} // namespace ghostty_union::mobile_core

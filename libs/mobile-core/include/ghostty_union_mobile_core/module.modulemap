@@ -1,4 +1,4 @@
 module CGhosttyUnionBridge {
-    header "GhosttyUnionIOSBridge.h"
+    header "MobileCoreC.h"
     export *
 }
