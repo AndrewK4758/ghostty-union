@@ -44,6 +44,7 @@ final class NativeBridgeIntegrationTests: XCTestCase {
             XCTFail("createTerminal() returned nil")
             return
         }
+        XCTAssertTrue(term.isCompressHistorySupported())
         XCTAssertTrue(term.feedVt(Data("hello ios\r\n".utf8)))
         let frame = term.currentRenderFrame()
         XCTAssertEqual(frame.cols, 40)
@@ -58,6 +59,12 @@ final class NativeBridgeIntegrationTests: XCTestCase {
         let row0 = String(row0Chars)
         XCTAssertTrue(row0.contains("hello ios"), "Expected row 0 to contain 'hello ios', got '\(row0)'")
 
+        // Verify mouse encoding returns empty when tracking is off, and SGR sequence when on.
+        XCTAssertEqual(term.encodeMouseEvent(action: 0, button: 0, col: 2, row: 3, mods: 0), Data())
+        XCTAssertTrue(term.feedVt(Data("\u{1b}[?1000h\u{1b}[?1006h".utf8)))
+        let mouseSeq = term.encodeMouseEvent(action: 0, button: 0, col: 2, row: 3, mods: 0)
+        XCTAssertEqual(mouseSeq, Data("\u{1b}[<0;3;4M".utf8))
+
         // Verify canonical v1 pairing URI accepted by both Swift validator and native C bridge.
         let canonicalUri = "ghostty-union://pair/v1?relay=wss%3A%2F%2Frelay.example.com" +
             "&admit=\(kp.publicKeyB64Url)" +
@@ -69,6 +76,13 @@ final class NativeBridgeIntegrationTests: XCTestCase {
             return XCTFail("Expected PairingUriValidator to accept canonical /v1 URI")
         }
         XCTAssertEqual(parsed.directEndpoint, "192.168.50.10:39471")
+        XCTAssertTrue(bridge.validateDirectEndpoint("192.168.50.10:39471"))
+        XCTAssertFalse(bridge.validateDirectEndpoint("bad-endpoint"))
+        guard let nativeParsed = bridge.parsePairingUri(canonicalUri, allowLoopbackWs: false) else {
+            return XCTFail("Expected CBridgeAdapter.parsePairingUri to accept canonical /v1 URI")
+        }
+        XCTAssertEqual(nativeParsed, parsed)
+        XCTAssertNotNil(bridge.createSnapshotAssembler())
         XCTAssertEqual(bridge.decompressDelta(Data("raw".utf8), codec: WireFrameCodec.codecRaw), Data("raw".utf8))
     }
 }
