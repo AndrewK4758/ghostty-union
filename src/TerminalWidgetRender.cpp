@@ -22,7 +22,9 @@
 #include <cstring>
 #include <limits>
 #include <vector>
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+#include <windows.h>
+#else
 #include <sys/ioctl.h>
 #endif
 
