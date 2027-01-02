@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 
+#include "ghostty_union_mobile_core/FileTransferBridge.h"
 #include "ghostty_union_mobile_core/MobileSessionCore.h"
 #include "ghostty_union_mobile_core/ProtoBridge.h"
 #include "ghostty_union_mobile_core/TerminalBridge.h"
@@ -19,6 +20,10 @@ struct GuMobileNoiseSession {
 
 struct GuMobileSnapshotAssembler {
     std::unique_ptr<ghostty_union::mobile_core::MobileSnapshotAssembler> impl;
+};
+
+struct GuMobileFileReceiver {
+    std::unique_ptr<ghostty_union::mobile_core::MobileFileReceiver> impl;
 };
 
 struct GuMobileTerminal {
@@ -133,6 +138,15 @@ void gu_mobile_free_handshake_step(GuMobileHandshakeStep *step) {
     step->handshake_completed = false;
     step->promoted_pending = false;
     step->has_active_transport = false;
+}
+
+void gu_mobile_free_completed_file(GuMobileCompletedFile *file) {
+    if (!file) return;
+    wipeAndFreeCString(file->transfer_id);
+    wipeAndFreeCString(file->filename);
+    wipeAndFreeCString(file->mime_type);
+    gu_mobile_free_bytes(&file->payload);
+    file->request_id = 0;
 }
 
 bool gu_mobile_parse_pairing_uri(const char *uri,
@@ -575,6 +589,144 @@ bool gu_mobile_encode_pane_notification(const char *pane_id,
     f.body = body;
     f.event_id = event_id;
     return assignResultBytes(mc::encodePaneNotificationBridge(f), out_frame, out_err);
+}
+
+bool gu_mobile_encode_file_open_request(const char *pane_id,
+                                        const char *path,
+                                        uint64_t request_id,
+                                        GuMobileBytes *out_frame,
+                                        GuMobileString *out_err) {
+    if (!path || !out_frame) {
+        setErr(out_err, "invalid_argument");
+        return false;
+    }
+    *out_frame = {};
+    return assignResultBytes(
+        mc::encodeFileOpenRequestBridge(pane_id ? pane_id : "", path, request_id),
+        out_frame,
+        out_err);
+}
+
+bool gu_mobile_encode_file_ack(const char *transfer_id,
+                               uint8_t status,
+                               uint32_t next_chunk_index,
+                               const char *reason,
+                               GuMobileBytes *out_frame,
+                               GuMobileString *out_err) {
+    if (!transfer_id || !out_frame ||
+        status > static_cast<uint8_t>(proto::FileAckStatus::Rejected)) {
+        setErr(out_err, "invalid_argument");
+        return false;
+    }
+    *out_frame = {};
+    return assignResultBytes(
+        mc::encodeFileAckBridge(transfer_id,
+                                static_cast<proto::FileAckStatus>(status),
+                                next_chunk_index,
+                                reason ? reason : ""),
+        out_frame,
+        out_err);
+}
+
+GuMobileFileReceiver *gu_mobile_file_receiver_create(void) {
+    auto impl = std::make_unique<mc::MobileFileReceiver>();
+    return new (std::nothrow) GuMobileFileReceiver{std::move(impl)};
+}
+
+void gu_mobile_file_receiver_destroy(GuMobileFileReceiver *receiver) {
+    delete receiver;
+}
+
+void gu_mobile_file_receiver_reset(GuMobileFileReceiver *receiver) {
+    if (receiver && receiver->impl) {
+        receiver->impl->resetAll();
+    }
+}
+
+bool gu_mobile_file_receiver_on_offer(GuMobileFileReceiver *receiver,
+                                      const char *transfer_id,
+                                      uint64_t request_id,
+                                      const char *filename,
+                                      const char *mime_type,
+                                      uint64_t uncompressed_size,
+                                      uint8_t raw_codec,
+                                      const uint8_t *sha256,
+                                      size_t sha256_len,
+                                      GuMobileBytes *out_ack_frame,
+                                      GuMobileString *out_err) {
+    if (!receiver || !receiver->impl || !transfer_id || !filename || !mime_type ||
+        !sha256 || sha256_len != proto::kSha256Bytes || !out_ack_frame) {
+        setErr(out_err, "invalid_argument");
+        return false;
+    }
+    *out_ack_frame = {};
+    proto::FileOfferFrame offer;
+    offer.transfer_id = transfer_id;
+    offer.request_id = request_id;
+    offer.filename = filename;
+    offer.mime_type = mime_type;
+    offer.uncompressed_size = uncompressed_size;
+    offer.codec = static_cast<proto::CompressionCodec>(raw_codec);
+    std::memcpy(offer.uncompressed_sha256.data(), sha256, proto::kSha256Bytes);
+    const auto ack = receiver->impl->handleOffer(offer);
+    return assignResultBytes(
+        mc::encodeFileAckBridge(ack.transfer_id, ack.status, ack.next_chunk_index, ack.reason),
+        out_ack_frame,
+        out_err);
+}
+
+bool gu_mobile_file_receiver_on_chunk(GuMobileFileReceiver *receiver,
+                                      const char *transfer_id,
+                                      uint32_t chunk_index,
+                                      bool is_last,
+                                      const uint8_t *data,
+                                      size_t data_len,
+                                      GuMobileBytes *out_ack_frame,
+                                      bool *out_completed,
+                                      GuMobileCompletedFile *out_file,
+                                      GuMobileString *out_err) {
+    if (!receiver || !receiver->impl || !transfer_id || (!data && data_len > 0) ||
+        !out_ack_frame || !out_completed || !out_file) {
+        setErr(out_err, "invalid_argument");
+        return false;
+    }
+    *out_ack_frame = {};
+    *out_completed = false;
+    *out_file = {};
+    proto::FileChunkFrame chunk;
+    chunk.transfer_id = transfer_id;
+    chunk.chunk_index = chunk_index;
+    chunk.is_last = is_last;
+    if (data_len > 0) {
+        chunk.data.assign(data, data + data_len);
+    }
+    auto step = receiver->impl->handleChunk(chunk);
+    if (!assignResultBytes(
+            mc::encodeFileAckBridge(step.ack.transfer_id,
+                                    step.ack.status,
+                                    step.ack.next_chunk_index,
+                                    step.ack.reason),
+            out_ack_frame,
+            out_err)) {
+        return false;
+    }
+    if (step.completed.has_value()) {
+        auto &done = *step.completed;
+        out_file->transfer_id = dupCString(done.transfer_id);
+        out_file->request_id = done.request_id;
+        out_file->filename = dupCString(done.filename);
+        out_file->mime_type = dupCString(done.mime_type);
+        out_file->payload = copyBytes(done.bytes);
+        if (!out_file->transfer_id || !out_file->filename || !out_file->mime_type ||
+            (!done.bytes.empty() && !out_file->payload.data)) {
+            gu_mobile_free_completed_file(out_file);
+            gu_mobile_free_bytes(out_ack_frame);
+            setErr(out_err, "out_of_memory");
+            return false;
+        }
+        *out_completed = true;
+    }
+    return true;
 }
 
 bool gu_mobile_encode_ping(uint64_t nonce,

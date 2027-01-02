@@ -456,6 +456,20 @@ bool RelayBridge::hasReadyDevice(std::string_view device_id) const noexcept {
            (it->second.overlap && is_open(it->second.overlap->ws));
 }
 
+std::vector<std::string> RelayBridge::connectedDeviceIds() const {
+    auto is_ready = [](const RoomConn &c) noexcept {
+        return c.ws && c.ws->state() == WsConnState::Open &&
+               c.noise && c.noise->hasActiveTransport();
+    };
+    std::vector<std::string> out;
+    for (const auto &[id, slot] : device_slots_) {
+        if (is_ready(slot.primary) || (slot.overlap && is_ready(*slot.overlap))) {
+            out.push_back(id);
+        }
+    }
+    return out;
+}
+
 uint64_t RelayBridge::currentEpochForDevice(std::string_view device_id) const noexcept {
     auto it = device_slots_.find(std::string(device_id));
     return it == device_slots_.end() ? 0 : it->second.primary.epoch;

@@ -470,7 +470,11 @@ void testPaneManageAndLocalConfigCompat() {
 void testPaneNotificationFrame() {
     const std::string uuid = "123e4567-e89b-12d3-a456-426614174000";
     PROTO_CHECK(isRemoteWireFrameType(static_cast<uint8_t>(FrameType::PaneNotification)));
-    PROTO_CHECK(!isRemoteWireFrameType(0x12u));
+    PROTO_CHECK(isRemoteWireFrameType(static_cast<uint8_t>(FrameType::FileOpenRequest)));
+    PROTO_CHECK(isRemoteWireFrameType(static_cast<uint8_t>(FrameType::FileAck)));
+    PROTO_CHECK(!isRemoteWireFrameType(0x16u));
+    PROTO_CHECK(isLocalIpcFrameType(static_cast<uint8_t>(FrameType::LocalSendFile)));
+    PROTO_CHECK(!isLocalIpcFrameType(0x88u));
     PROTO_CHECK(!isMutatingFrameType(FrameType::PaneNotification));
 
     for (const auto &pn : {
@@ -513,6 +517,64 @@ void testPaneNotificationFrame() {
         uuid, PaneNotificationKind::TerminalNotification, false, 0, "t", "bad\x07", 1u}).ok());
 }
 
+void testRemoteFileTransferFrames() {
+    const std::string tid = "123e4567-e89b-12d3-a456-426614174000";
+    const std::string pid = "abcdef01-2345-6789-abcd-ef0123456789";
+    const Sha256Digest sha = arrayFromHex<32>(
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+
+    const std::vector<FrameVariant> frames = {
+        FileOpenRequestFrame{pid, "./report.html", 7u},
+        FileOpenRequestFrame{"", "/tmp/report.html", 8u},
+        FileOfferFrame{tid, 7u, "report.html", "text/html", 2048u, CompressionCodec::Zlib, sha},
+        FileChunkFrame{tid, 0u, false, {0x78, 0x9c, 0x01, 0x02}},
+        FileChunkFrame{tid, 1u, true, {0x03, 0x04}},
+        FileAckFrame{tid, FileAckStatus::Accept, 0u, ""},
+        FileAckFrame{tid, FileAckStatus::ChunkAck, 1u, ""},
+        FileAckFrame{tid, FileAckStatus::Completed, 2u, ""},
+        FileAckFrame{tid, FileAckStatus::Rejected, 0u, "checksum_mismatch"},
+        LocalSendFileFrame{"/tmp/report.html", "pixel-9"},
+        LocalConfigUpdateFrame{"wss://relay.example.com/v1/relay", 30u, true, true, "", true},
+    };
+
+    for (const auto &f : frames) {
+        auto enc = encodeFrame(f);
+        PROTO_CHECK(enc.ok());
+        auto dec = decodeFrame(enc.value());
+        PROTO_CHECK(dec.ok());
+        PROTO_CHECK_EQ(dec.value().index(), f.index());
+        auto re_enc = encodeFrame(dec.value());
+        PROTO_CHECK(re_enc.ok() && re_enc.value() == enc.value());
+    }
+
+    // Legacy LocalConfigUpdate without trailing allow_remote_file_open byte defaults to false.
+    {
+        LocalConfigUpdateFrame cfg{"wss://relay.example.com/v1/relay", 30u, true, true, "", true};
+        auto enc = encodeFrame(cfg).value();
+        enc.pop_back();
+        const uint32_t new_len = static_cast<uint32_t>(enc.size() - kInnerHeaderBytes);
+        enc[1] = static_cast<uint8_t>((new_len >> 24) & 0xFFu);
+        enc[2] = static_cast<uint8_t>((new_len >> 16) & 0xFFu);
+        enc[3] = static_cast<uint8_t>((new_len >> 8) & 0xFFu);
+        enc[4] = static_cast<uint8_t>(new_len & 0xFFu);
+        auto dec = decodeFrame(enc);
+        PROTO_CHECK(dec.ok() && std::holds_alternative<LocalConfigUpdateFrame>(dec.value()));
+        PROTO_CHECK(!std::get<LocalConfigUpdateFrame>(dec.value()).allow_remote_file_open);
+    }
+
+    // Reject path traversal filenames, >16 MiB offer, invalid ack status, bad UUID.
+    PROTO_CHECK(!encodeFrame(FileOfferFrame{tid, 1u, "../secret", "text/plain", 10u, CompressionCodec::Raw, sha}).ok());
+    PROTO_CHECK(!encodeFrame(FileOfferFrame{tid, 1u, "a/b.txt", "text/plain", 10u, CompressionCodec::Raw, sha}).ok());
+    PROTO_CHECK(!encodeFrame(FileOfferFrame{tid, 1u, "a\\b.txt", "text/plain", 10u, CompressionCodec::Raw, sha}).ok());
+    PROTO_CHECK(!encodeFrame(FileOfferFrame{tid, 1u, ".", "text/plain", 10u, CompressionCodec::Raw, sha}).ok());
+    PROTO_CHECK(!encodeFrame(FileOfferFrame{tid, 1u, "..", "text/plain", 10u, CompressionCodec::Raw, sha}).ok());
+    PROTO_CHECK(!encodeFrame(FileOfferFrame{tid, 1u, "big.bin", "application/octet-stream",
+                                            kMaxRemoteFileBytes + 1u, CompressionCodec::Zlib, sha}).ok());
+    PROTO_CHECK(!encodeFrame(FileAckFrame{tid, static_cast<FileAckStatus>(9), 0u, ""}).ok());
+    PROTO_CHECK(!encodeFrame(FileOpenRequestFrame{"not-a-uuid", "/tmp/a", 1u}).ok());
+    PROTO_CHECK(!encodeFrame(FileOfferFrame{"not-a-uuid", 1u, "a.txt", "text/plain", 1u, CompressionCodec::Raw, sha}).ok());
+}
+
 } // namespace
 
 int main() {
@@ -523,6 +585,7 @@ int main() {
     testPairingUriAdmitBridgeAndRoomRollover();
     testPaneManageAndLocalConfigCompat();
     testPaneNotificationFrame();
+    testRemoteFileTransferFrames();
     if (g_failures > 0) {
         std::cerr << "proto_codec_test: " << g_failures << " failure(s)\n";
         return 1;

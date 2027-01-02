@@ -44,6 +44,7 @@ set(DAEMON_SOURCES
     src/WsClientTls.cpp
     src/WsClient.cpp
     src/DirectListener.cpp
+    src/RemoteFileTransfer.cpp
     src/RelayBridge.cpp
     src/RelayBridgeEvents.cpp
     src/DaemonServer.cpp

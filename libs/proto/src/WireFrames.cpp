@@ -266,6 +266,81 @@ Result<std::vector<uint8_t>> encodeFrame(const FrameVariant &frame) {
             return r.error();
         }
         w.writeU64BE(f->event_id);
+    } else if (const auto *f = std::get_if<FileOpenRequestFrame>(&frame)) {
+        type = FrameType::FileOpenRequest;
+        if (!f->pane_id.empty() && !isCanonicalUuid(f->pane_id)) {
+            return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
+                                                "invalid file request pane_id UUID");
+        }
+        if (f->path.empty() || hasAsciiControlChar(f->path)) {
+            return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
+                                                "invalid file request path");
+        }
+        if (auto r = w.writeString16(f->pane_id, kUuidCanonicalLength); !r) return r.error();
+        if (auto r = w.writeUtf8String16(f->path, kMaxPathBytes); !r) return r.error();
+        w.writeU64BE(f->request_id);
+    } else if (const auto *f = std::get_if<FileOfferFrame>(&frame)) {
+        type = FrameType::FileOffer;
+        if (auto r = w.writeUuid(f->transfer_id); !r) return r.error();
+        w.writeU64BE(f->request_id);
+        if (!isSafeRemoteFilename(f->filename)) {
+            return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
+                                                "unsafe remote filename");
+        }
+        if (auto r = w.writeUtf8String16(f->filename, kMaxRemoteFileNameBytes); !r) {
+            return r.error();
+        }
+        if (f->mime_type.empty() || f->mime_type.size() > kMaxRemoteFileMimeBytes) {
+            return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
+                                                "invalid remote mime_type length");
+        }
+        for (const unsigned char c : f->mime_type) {
+            if (c <= 0x20u || c >= 0x7Fu) {
+                return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
+                                                    "invalid char in remote mime_type");
+            }
+        }
+        if (auto r = w.writeString16(f->mime_type, kMaxRemoteFileMimeBytes); !r) {
+            return r.error();
+        }
+        if (f->uncompressed_size > kMaxRemoteFileBytes) {
+            return Result<std::vector<uint8_t>>(ErrorCode::FrameTooLarge,
+                                                "remote file exceeds 16 MiB cap");
+        }
+        if (!isSupportedCodec(static_cast<uint8_t>(f->codec))) {
+            return Result<std::vector<uint8_t>>(ErrorCode::UnsupportedCodec,
+                                                "unsupported remote file codec");
+        }
+        w.writeU64BE(f->uncompressed_size);
+        w.writeU8(static_cast<uint8_t>(f->codec));
+        w.writeBytes(f->uncompressed_sha256);
+    } else if (const auto *f = std::get_if<FileChunkFrame>(&frame)) {
+        type = FrameType::FileChunk;
+        if (auto r = w.writeUuid(f->transfer_id); !r) return r.error();
+        if (f->data.size() > kMaxRemoteFileChunkBytes) {
+            return Result<std::vector<uint8_t>>(ErrorCode::FrameTooLarge,
+                                                "remote file chunk exceeds cap");
+        }
+        w.writeU32BE(f->chunk_index);
+        w.writeU8(f->is_last ? 1 : 0);
+        if (auto r = w.writeBytes32(f->data); !r) return r.error();
+    } else if (const auto *f = std::get_if<FileAckFrame>(&frame)) {
+        type = FrameType::FileAck;
+        if (auto r = w.writeUuid(f->transfer_id); !r) return r.error();
+        const uint8_t status_u8 = static_cast<uint8_t>(f->status);
+        if (status_u8 > static_cast<uint8_t>(FileAckStatus::Rejected)) {
+            return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
+                                                "invalid file ack status");
+        }
+        if (hasAsciiControlChar(f->reason)) {
+            return Result<std::vector<uint8_t>>(ErrorCode::InvalidArgument,
+                                                "file ack reason contains control chars");
+        }
+        w.writeU8(status_u8);
+        w.writeU32BE(f->next_chunk_index);
+        if (auto r = w.writeUtf8String16(f->reason, kMaxRemoteFileReasonBytes); !r) {
+            return r.error();
+        }
     } else {
         auto local = encodeLocalPayload(frame, type);
         if (!local) return local.error();

@@ -334,6 +334,103 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
                 event_id.value(),
             }};
         }
+        case FrameType::FileOpenRequest: {
+            auto pane_id = r.readString16(kUuidCanonicalLength); if (!pane_id) return pane_id.error();
+            if (!pane_id.value().empty() && !isCanonicalUuid(pane_id.value())) {
+                return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                            "invalid file request pane_id UUID");
+            }
+            auto path = r.readUtf8String16(kMaxPathBytes); if (!path) return path.error();
+            if (path.value().empty() || hasAsciiControlChar(path.value())) {
+                return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                            "invalid file request path");
+            }
+            auto req_id = r.readU64BE(); if (!req_id) return req_id.error();
+            if (auto eof = r.expectEof(); !eof) return eof.error();
+            return FrameVariant{FileOpenRequestFrame{
+                std::move(pane_id.value()),
+                std::move(path.value()),
+                req_id.value(),
+            }};
+        }
+        case FrameType::FileOffer: {
+            auto transfer_id = r.readUuid(); if (!transfer_id) return transfer_id.error();
+            auto req_id = r.readU64BE(); if (!req_id) return req_id.error();
+            auto filename = r.readUtf8String16(kMaxRemoteFileNameBytes);
+            if (!filename) return filename.error();
+            if (!isSafeRemoteFilename(filename.value())) {
+                return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                            "unsafe remote filename");
+            }
+            auto mime = r.readString16(kMaxRemoteFileMimeBytes); if (!mime) return mime.error();
+            if (mime.value().empty()) {
+                return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                            "empty remote mime_type");
+            }
+            for (const unsigned char c : mime.value()) {
+                if (c <= 0x20u || c >= 0x7Fu) {
+                    return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                                "invalid char in remote mime_type");
+                }
+            }
+            auto size = r.readU64BE(); if (!size) return size.error();
+            if (size.value() > kMaxRemoteFileBytes) {
+                return Result<FrameVariant>(ErrorCode::FrameTooLarge,
+                                            "remote file exceeds 16 MiB cap");
+            }
+            auto c_u8 = r.readU8(); if (!c_u8) return c_u8.error();
+            auto codec = parseCodec(c_u8.value()); if (!codec) return codec.error();
+            auto sha = r.readExact(kSha256Bytes); if (!sha) return sha.error();
+            if (auto eof = r.expectEof(); !eof) return eof.error();
+            FileOfferFrame f;
+            f.transfer_id = std::move(transfer_id.value());
+            f.request_id = req_id.value();
+            f.filename = std::move(filename.value());
+            f.mime_type = std::move(mime.value());
+            f.uncompressed_size = size.value();
+            f.codec = codec.value();
+            std::memcpy(f.uncompressed_sha256.data(), sha.value().data(), kSha256Bytes);
+            return FrameVariant{std::move(f)};
+        }
+        case FrameType::FileChunk: {
+            auto transfer_id = r.readUuid(); if (!transfer_id) return transfer_id.error();
+            auto idx = r.readU32BE(); if (!idx) return idx.error();
+            auto is_last = r.readBoolByte(); if (!is_last) return is_last.error();
+            auto data = r.readBytes32(); if (!data) return data.error();
+            if (data.value().size() > kMaxRemoteFileChunkBytes) {
+                return Result<FrameVariant>(ErrorCode::FrameTooLarge,
+                                            "remote file chunk exceeds cap");
+            }
+            if (auto eof = r.expectEof(); !eof) return eof.error();
+            return FrameVariant{FileChunkFrame{
+                std::move(transfer_id.value()),
+                idx.value(),
+                is_last.value(),
+                std::move(data.value()),
+            }};
+        }
+        case FrameType::FileAck: {
+            auto transfer_id = r.readUuid(); if (!transfer_id) return transfer_id.error();
+            auto status_u8 = r.readU8(); if (!status_u8) return status_u8.error();
+            if (status_u8.value() > static_cast<uint8_t>(FileAckStatus::Rejected)) {
+                return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                            "invalid file ack status");
+            }
+            auto next_idx = r.readU32BE(); if (!next_idx) return next_idx.error();
+            auto reason = r.readUtf8String16(kMaxRemoteFileReasonBytes);
+            if (!reason) return reason.error();
+            if (hasAsciiControlChar(reason.value())) {
+                return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                            "file ack reason contains control chars");
+            }
+            if (auto eof = r.expectEof(); !eof) return eof.error();
+            return FrameVariant{FileAckFrame{
+                std::move(transfer_id.value()),
+                static_cast<FileAckStatus>(status_u8.value()),
+                next_idx.value(),
+                std::move(reason.value()),
+            }};
+        }
         default:
             return Result<FrameVariant>(ErrorCode::UnknownFrameType,
                                         "unknown inner frame type");

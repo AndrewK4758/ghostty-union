@@ -202,7 +202,9 @@ class MobileTestVectorsTest {
                 is RemoteWireFrame.Ping,
                 is RemoteWireFrame.Pong,
                 is RemoteWireFrame.PaneManage,
-                is RemoteWireFrame.PaneNotification -> WireFrameCodec.encode(decoded).getOrThrow()
+                is RemoteWireFrame.PaneNotification,
+                is RemoteWireFrame.FileOpenRequest,
+                is RemoteWireFrame.FileAck -> WireFrameCodec.encode(decoded).getOrThrow()
                 else -> null
             }
             if (reencoded != null) {

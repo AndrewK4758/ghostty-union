@@ -3,6 +3,30 @@ import GhosttyUnionCore
 #if canImport(UIKit)
 import UIKit
 #endif
+#if os(iOS) && canImport(QuickLook)
+import QuickLook
+#endif
+
+private func formatFileTransferError(_ code: String) -> String {
+    switch code {
+    case "remote_file_open_disabled":
+        return "Remote file open is disabled on desktop ([mobile].allow_remote_file_open)"
+    case "file_denied_by_policy":
+        return "Blocked by desktop secret-file policy"
+    case "file_exceeds_16mib_limit":
+        return "File exceeds 16 MiB transfer limit"
+    case "file_not_found":
+        return "File not found on desktop"
+    case "not_a_regular_file":
+        return "Path is not a regular file"
+    case "symlink_rejected":
+        return "Symlink rejected for safety"
+    case "checksum_mismatch":
+        return "File integrity check failed"
+    default:
+        return "File open failed: \(code)"
+    }
+}
 
 struct SessionView: View {
     @ObservedObject var viewModel: SessionViewModel
@@ -13,6 +37,7 @@ struct SessionView: View {
     @State private var showHistory = false
     @State private var showSettings = false
     @State private var copiedToast = false
+    @State private var pendingFileLink: String?
 
     private var activePane: PaneSummary? {
         viewModel.snapshot.panes.first { $0.paneId == viewModel.snapshot.activePaneId }
@@ -22,35 +47,102 @@ struct SessionView: View {
         VStack(spacing: 0) {
             topBar
 
-            ZStack(alignment: .topTrailing) {
+            ZStack {
                 TerminalCanvasView(
                     frame: viewModel.snapshot.renderFrame,
                     zoomScale: $zoomScale,
                     onCopyAll: {
                         copyFrameText()
+                    },
+                    onDetectFileLink: { link in
+                        pendingFileLink = link
                     }
                 )
-                if abs(zoomScale - 1.0) > 0.02 {
-                    Button("\(Int((zoomScale * 100).rounded()))% ↺") {
-                        zoomScale = 1.0
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.bgSurface.opacity(0.92))
-                    .foregroundStyle(Color.solarAccent)
-                    .clipShape(Capsule())
-                    .padding(10)
-                }
-                if copiedToast {
-                    Text("Copied")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.green.opacity(0.25))
-                        .foregroundStyle(.white)
+                VStack {
+                    if let tx = viewModel.snapshot.fileTransferStatus {
+                        HStack(spacing: 8) {
+                            let label: String = {
+                                if let err = tx.error {
+                                    return formatFileTransferError(err)
+                                }
+                                if tx.totalBytes > 0 {
+                                    return "Receiving \(tx.filename) (\(tx.receivedBytes / 1024)/\((tx.totalBytes + 1023) / 1024) KiB)"
+                                }
+                                return "Requesting \(tx.filename)..."
+                            }()
+                            Text(label)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(tx.error != nil ? Color.red.opacity(0.95) : Color.white)
+                                .lineLimit(2)
+                            Button("×") {
+                                viewModel.dismissFileTransferStatus()
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(tx.error != nil ? Color.red.opacity(0.24) : Color.bgSurface.opacity(0.94))
                         .clipShape(Capsule())
-                        .padding(10)
+                        .padding(.top, 8)
+                    }
+                    HStack {
+                        Spacer()
+                        if abs(zoomScale - 1.0) > 0.02 {
+                            Button("\(Int((zoomScale * 100).rounded()))% ↺") {
+                                zoomScale = 1.0
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.bgSurface.opacity(0.92))
+                            .foregroundStyle(Color.solarAccent)
+                            .clipShape(Capsule())
+                        }
+                        if copiedToast {
+                            Text("Copied")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.green.opacity(0.25))
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 4)
+
+                    Spacer()
+
+                    if let detected = pendingFileLink, viewModel.snapshot.status == .connected {
+                        HStack(spacing: 8) {
+                            Text("Open \(TerminalFileLinkDetector.displayBasename(detected)) on phone")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Button("Open") {
+                                viewModel.requestOpenFile(detected)
+                                pendingFileLink = nil
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.solarAccent)
+                            .foregroundStyle(.black)
+                            .clipShape(Capsule())
+                            Button("×") {
+                                pendingFileLink = nil
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.bgSurface.opacity(0.95))
+                        .overlay(Capsule().stroke(Color.solarAccent, lineWidth: 1))
+                        .clipShape(Capsule())
+                        .padding(.bottom, 10)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -102,6 +194,26 @@ struct SessionView: View {
         }
         .sheet(isPresented: $showSettings) {
             MobileSettingsView(viewModel: viewModel)
+        }
+        .sheet(item: $viewModel.previewedFile) { item in
+            #if os(iOS) && canImport(QuickLook)
+            QuickLookPreviewView(url: item.url)
+                .ignoresSafeArea()
+            #else
+            NavigationStack {
+                Text(item.filename)
+                    .padding()
+                    .navigationTitle("Preview")
+            }
+            #endif
+        }
+        .onChange(of: viewModel.snapshot.activePaneId) { _, _ in
+            pendingFileLink = nil
+        }
+        .onChange(of: viewModel.snapshot.status) { _, nextStatus in
+            if nextStatus != .connected {
+                pendingFileLink = nil
+            }
         }
     }
 
@@ -393,45 +505,94 @@ private struct TerminalCanvasView: View {
     let frame: RenderFrame
     @Binding var zoomScale: CGFloat
     let onCopyAll: () -> Void
+    let onDetectFileLink: (String?) -> Void
     @State private var baseZoom: CGFloat = 1.0
 
     var body: some View {
-        Canvas { context, size in
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(argb: frame.defaultBgArgb)))
+        GeometryReader { geo in
             let cols = max(1, CGFloat(frame.cols))
             let rows = max(1, CGFloat(frame.rows))
-            let cellW = max(5, (size.width / cols) * zoomScale)
-            let cellH = max(10, min(size.height / rows, cellW * 2.0))
+            let cellW = max(5, (geo.size.width / cols) * zoomScale)
+            let cellH = max(10, min(geo.size.height / rows, cellW * 2.0))
             let font = Font.system(size: cellW * 1.45, design: .monospaced)
 
-            for cell in frame.cells {
-                let x = CGFloat(cell.col) * cellW
-                let y = CGFloat(cell.row) * cellH
-                if cell.bgArgb != frame.defaultBgArgb {
-                    let rect = CGRect(x: x, y: y, width: cellW * CGFloat(cell.spanCols), height: cellH)
-                    context.fill(Path(rect), with: .color(Color(argb: cell.bgArgb)))
-                }
-                if !cell.text.isEmpty {
-                    let text = Text(cell.text).font(font).foregroundColor(Color(argb: cell.fgArgb))
-                    context.draw(text, at: CGPoint(x: x, y: y), anchor: .topLeading)
-                }
-            }
+            Canvas { context, size in
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(argb: frame.defaultBgArgb)))
 
-            if frame.cursorVisible {
-                let cx = CGFloat(frame.cursorX) * cellW
-                let cy = CGFloat(frame.cursorY) * cellH
-                let rect = CGRect(x: cx, y: cy, width: cellW, height: cellH)
-                context.fill(Path(rect), with: .color(Color(argb: frame.cursorArgb).opacity(0.65)))
+                for cell in frame.cells {
+                    let x = CGFloat(cell.col) * cellW
+                    let y = CGFloat(cell.row) * cellH
+                    if cell.bgArgb != frame.defaultBgArgb {
+                        let rect = CGRect(x: x, y: y, width: cellW * CGFloat(cell.spanCols), height: cellH)
+                        context.fill(Path(rect), with: .color(Color(argb: cell.bgArgb)))
+                    }
+                    if !cell.text.isEmpty {
+                        let text = Text(cell.text).font(font).foregroundColor(Color(argb: cell.fgArgb))
+                        context.draw(text, at: CGPoint(x: x, y: y), anchor: .topLeading)
+                    }
+                }
+
+                if frame.cursorVisible {
+                    let cx = CGFloat(frame.cursorX) * cellW
+                    let cy = CGFloat(frame.cursorY) * cellH
+                    let rect = CGRect(x: cx, y: cy, width: cellW, height: cellH)
+                    context.fill(Path(rect), with: .color(Color(argb: frame.cursorArgb).opacity(0.65)))
+                }
             }
+            .gesture(
+                SpatialTapGesture()
+                    .onEnded { value in
+                        let col = min(max(0, Int(value.location.x / cellW)), max(0, Int(frame.cols) - 1))
+                        let row = min(max(0, Int(value.location.y / cellH)), max(0, Int(frame.rows) - 1))
+                        onDetectFileLink(TerminalFileLinkDetector.extractFilePathAt(frame: frame, col: col, row: row))
+                    }
+            )
+            .gesture(
+                MagnificationGesture()
+                    .onChanged { value in zoomScale = min(max(baseZoom * value, 0.7), 3.0) }
+                    .onEnded { _ in baseZoom = zoomScale }
+            )
+            .onLongPressGesture(perform: onCopyAll)
         }
-        .gesture(
-            MagnificationGesture()
-                .onChanged { value in zoomScale = min(max(baseZoom * value, 0.7), 3.0) }
-                .onEnded { _ in baseZoom = zoomScale }
-        )
-        .onLongPressGesture(perform: onCopyAll)
     }
 }
+
+#if os(iOS) && canImport(QuickLook)
+private struct QuickLookPreviewView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(url: url)
+    }
+
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: QLPreviewController, context: Context) {
+        context.coordinator.url = url
+        uiViewController.reloadData()
+    }
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        var url: URL
+
+        init(url: URL) {
+            self.url = url
+        }
+
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
+            1
+        }
+
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+            url as NSURL
+        }
+    }
+}
+#endif
 
 private struct WorkspaceSheetView: View {
     @ObservedObject var viewModel: SessionViewModel

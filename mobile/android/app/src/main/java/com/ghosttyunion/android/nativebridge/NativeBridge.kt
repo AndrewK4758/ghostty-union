@@ -26,6 +26,41 @@ interface NativeSnapshotAssemblerBridge {
     fun close()
 }
 
+data class CompletedRemoteFile(
+    val transferId: String,
+    val requestId: Long,
+    val filename: String,
+    val mimeType: String,
+    val bytes: ByteArray
+)
+
+data class FileReceiverStepResult(
+    val ackFrameBytes: ByteArray,
+    val completedFile: CompletedRemoteFile?
+)
+
+interface NativeFileReceiverBridge {
+    fun onOffer(
+        transferId: String,
+        requestId: Long,
+        filename: String,
+        mimeType: String,
+        uncompressedSize: Long,
+        codec: Int,
+        sha256: ByteArray
+    ): ByteArray?
+
+    fun onChunk(
+        transferId: String,
+        chunkIndex: Int,
+        isLast: Boolean,
+        data: ByteArray
+    ): FileReceiverStepResult?
+
+    fun reset()
+    fun close()
+}
+
 interface NativeTerminalBridge {
     fun feedVt(bytes: ByteArray): Boolean
     fun applyBinarySnapshot(bytes: ByteArray): Boolean
@@ -124,6 +159,105 @@ object NativeBridge {
     external fun nativeTerminalScrollToBottom(handle: Long): Boolean
     external fun nativeTerminalCompressSupported(handle: Long): Boolean
     external fun nativeTerminalPackRenderFrame(handle: Long): ByteArray?
+
+    external fun nativeFileReceiverCreate(): Long
+    external fun nativeFileReceiverDestroy(handle: Long)
+    external fun nativeFileReceiverReset(handle: Long)
+    external fun nativeFileReceiverOnOffer(
+        handle: Long,
+        transferId: String,
+        requestId: Long,
+        filename: String,
+        mimeType: String,
+        uncompressedSize: Long,
+        codec: Int,
+        sha256: ByteArray
+    ): ByteArray?
+    external fun nativeFileReceiverOnChunk(
+        handle: Long,
+        transferId: String,
+        chunkIndex: Int,
+        isLast: Boolean,
+        data: ByteArray
+    ): ByteArray?
+
+    fun unpackFileStep(packed: ByteArray?): FileReceiverStepResult? {
+        if (packed == null || packed.size < 5) return null
+        val bb = ByteBuffer.wrap(packed).order(ByteOrder.LITTLE_ENDIAN)
+        val completedFlag = bb.get().toInt() and 0xFF
+        val ackLen = bb.int
+        if (ackLen < 0 || bb.remaining() < ackLen) return null
+        val ackBytes = ByteArray(ackLen).also { bb.get(it) }
+        if (completedFlag == 0) {
+            return FileReceiverStepResult(ackBytes, null)
+        }
+        fun readLenBytes(): ByteArray? {
+            if (bb.remaining() < 4) return null
+            val n = bb.int
+            if (n < 0 || bb.remaining() < n) return null
+            return ByteArray(n).also { bb.get(it) }
+        }
+        val idBytes = readLenBytes() ?: return null
+        if (bb.remaining() < 8) return null
+        val reqId = bb.long
+        val nameBytes = readLenBytes() ?: return null
+        val mimeBytes = readLenBytes() ?: return null
+        val payloadBytes = readLenBytes() ?: return null
+        return FileReceiverStepResult(
+            ackFrameBytes = ackBytes,
+            completedFile = CompletedRemoteFile(
+                transferId = String(idBytes, Charsets.UTF_8),
+                requestId = reqId,
+                filename = String(nameBytes, Charsets.UTF_8),
+                mimeType = String(mimeBytes, Charsets.UTF_8),
+                bytes = payloadBytes
+            )
+        )
+    }
+
+    fun openFileReceiver(): NativeFileReceiverBridge {
+        ensureLoaded()
+        val handle = nativeFileReceiverCreate()
+        return object : NativeFileReceiverBridge {
+            private val lock = Any()
+            private var ptr = handle
+
+            override fun onOffer(
+                transferId: String,
+                requestId: Long,
+                filename: String,
+                mimeType: String,
+                uncompressedSize: Long,
+                codec: Int,
+                sha256: ByteArray
+            ): ByteArray? = synchronized(lock) {
+                if (ptr != 0L) nativeFileReceiverOnOffer(
+                    ptr, transferId, requestId, filename, mimeType, uncompressedSize, codec, sha256
+                ) else null
+            }
+
+            override fun onChunk(
+                transferId: String,
+                chunkIndex: Int,
+                isLast: Boolean,
+                data: ByteArray
+            ): FileReceiverStepResult? = synchronized(lock) {
+                if (ptr != 0L) unpackFileStep(
+                    nativeFileReceiverOnChunk(ptr, transferId, chunkIndex, isLast, data)
+                ) else null
+            }
+
+            override fun reset() = synchronized(lock) {
+                if (ptr != 0L) nativeFileReceiverReset(ptr)
+            }
+
+            override fun close() = synchronized(lock) {
+                val p = ptr
+                ptr = 0L
+                if (p != 0L) nativeFileReceiverDestroy(p)
+            }
+        }
+    }
 
     fun unpackNoiseStep(packed: ByteArray?): NoiseStepResult? {
         if (packed == null || packed.size < 9) return null

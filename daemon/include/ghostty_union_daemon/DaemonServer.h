@@ -13,6 +13,7 @@
 #include "ghostty_union_daemon/PairedDevicesStore.h"
 #include "ghostty_union_daemon/PtyHost.h"
 #include "ghostty_union_daemon/RelayBridge.h"
+#include "ghostty_union_daemon/RemoteFileTransfer.h"
 #include "ghostty_union_proto/Error.h"
 
 namespace ghostty_union::daemon {
@@ -24,6 +25,7 @@ struct DaemonServerOptions {
     bool allow_loopback_ws{false};
     bool auto_standby_on_start{false};
     bool allow_remote_pane_manage{true};
+    bool allow_remote_file_open{false};
     std::string direct_listen;
     PtyHostFactory pty_factory;
     WsConnectionFactory ws_factory;
@@ -62,6 +64,7 @@ private:
                            const SessionActionResult &res);
     void broadcastFrameToPeers(const proto::FrameVariant &frame);
     bool sendFrameToRemoteDevice(std::string_view device_id, const proto::FrameVariant &frame);
+    [[nodiscard]] int64_t nowUtcSeconds() const noexcept;
     void fanOutPtyOutputs();
     void reloadPairedDevicesFromDisk();
     void reloadRelayEnvFromDisk();
@@ -72,12 +75,14 @@ private:
     LocalIpcServer ipc_;
     std::unique_ptr<RelayBridge> relay_;
     std::unique_ptr<DirectListener> direct_;
+    RemoteFileTransferManager file_transfers_;
 
     std::string paired_devices_path_;
     std::string relay_env_path_;
     std::string host_key_path_;
     std::string direct_listen_addr_;
     bool allow_remote_pane_manage_{true};
+    bool allow_remote_file_open_{false};
     uint64_t manual_stop_client_id_{0};
     bool started_{false};
 };
