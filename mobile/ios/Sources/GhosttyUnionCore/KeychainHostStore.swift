@@ -78,7 +78,7 @@ public final class InMemoryKeychainBackend: KeychainBackend {
 }
 
 /// Multi-host Keychain store with automatic deduplication by hostId or static public key.
-public final class KeychainHostStore {
+public final class KeychainHostStore: HostProfileStoring {
     private static let accountName = "paired_hosts_v1"
     private let backend: KeychainBackend
     private let encoder = JSONEncoder()
