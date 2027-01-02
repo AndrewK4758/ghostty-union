@@ -181,17 +181,23 @@ bool DaemonIpcClient::sendConfigUpdate(const QString &relayUrl,
                                        uint32_t idleTimeoutMinutes,
                                        bool daemonEnabled,
                                        bool allowRemotePaneManage,
-                                       const QString &directListen) {
+                                       const QString &directListen,
+                                       bool allowRemoteFileOpen) {
     return sendFrame(ghostty_union::proto::LocalConfigUpdateFrame{
         relayUrl.toStdString(),
         idleTimeoutMinutes,
         daemonEnabled,
         allowRemotePaneManage,
-        directListen.toStdString()});
+        directListen.toStdString(),
+        allowRemoteFileOpen});
 }
 bool DaemonIpcClient::sendPairControl(const ghostty_union::proto::LocalPairControlFrame &f) { return sendFrame(f); }
 bool DaemonIpcClient::sendWorkspaceState(const ghostty_union::proto::WorkspaceStateFrame &f) { return sendFrame(f); }
 bool DaemonIpcClient::sendWorkspaceLayout(const ghostty_union::proto::LocalWorkspaceLayoutFrame &f) { return sendFrame(f); }
+bool DaemonIpcClient::sendFileToPhone(const QString &path, const QString &targetDeviceId) {
+    return sendFrame(ghostty_union::proto::LocalSendFileFrame{
+        path.toStdString(), targetDeviceId.toStdString()});
+}
 
 void DaemonIpcClient::onSocketReadyRead() {
     if (!m_socket) return;
@@ -332,6 +338,9 @@ void DaemonIpcClient::dispatchDecodedFrame(const ghostty_union::proto::FrameVari
         Q_EMIT remotePaneManageRequested(static_cast<uint8_t>(pm->op),
                                          QString::fromStdString(pm->target_pane_id),
                                          pm->cols, pm->rows, pm->split_vertical);
+    } else if (const auto *sf = std::get_if<LocalSendFileFrame>(&frame)) {
+        Q_EMIT localSendFileAckReceived(QString::fromStdString(sf->path),
+                                        QString::fromStdString(sf->target_device_id));
     } else if (const auto *err = std::get_if<ErrorFrame>(&frame)) {
         logIpcError("daemon_error_frame");
         Q_EMIT errorReceived(static_cast<uint16_t>(err->code), QString::fromStdString(err->reason));

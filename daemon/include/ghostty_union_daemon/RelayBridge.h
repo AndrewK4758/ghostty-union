@@ -110,6 +110,7 @@ public:
     [[nodiscard]] size_t openConnectionCount() const noexcept;
     [[nodiscard]] size_t readyConnectionCount() const noexcept;
     [[nodiscard]] bool hasReadyDevice(std::string_view device_id) const noexcept;
+    [[nodiscard]] std::vector<std::string> connectedDeviceIds() const;
     [[nodiscard]] size_t activeRoomSlotCount() const noexcept { return device_slots_.size(); }
     [[nodiscard]] uint64_t currentEpochForDevice(std::string_view device_id) const noexcept;
     [[nodiscard]] bool isRetryBlockedForDevice(std::string_view device_id) const noexcept;

@@ -267,6 +267,15 @@ bool DirectListener::hasConnectedDevice(std::string_view device_id) const noexce
     return peers_by_device_.contains(std::string(device_id));
 }
 
+std::vector<std::string> DirectListener::connectedDeviceIds() const {
+    std::vector<std::string> out;
+    out.reserve(peers_by_device_.size());
+    for (const auto &[id, peer] : peers_by_device_) {
+        if (peer && peer->authenticated) out.push_back(id);
+    }
+    return out;
+}
+
 bool DirectListener::queueOuterFrame(PeerConn &peer, const std::vector<uint8_t> &outer) {
     if (peer.fd < 0 || outer.empty() || outer.size() > proto::kMaxValidTransportOuterBytes) {
         return false;

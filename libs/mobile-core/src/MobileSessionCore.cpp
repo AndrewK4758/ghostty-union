@@ -167,6 +167,41 @@ proto::Result<MobileSessionStepOutput> MobileSessionCore::handleOuterMessage(
         ev.kind = MobileSessionEvent::Kind::PongReceived;
         ev.ping_pong_nonce = pong->nonce;
         out.events.push_back(std::move(ev));
+    } else if (const auto *offer = std::get_if<proto::FileOfferFrame>(&variant)) {
+        const auto ack = file_receiver_.handleOffer(*offer);
+        auto ack_outer = encryptInnerResult(encodeFileAckBridge(
+            ack.transfer_id, ack.status, ack.next_chunk_index, ack.reason));
+        if (!ack_outer) return ack_outer.error();
+        out.outbound_outer_frames.push_back(std::move(ack_outer.value()));
+        MobileSessionEvent ev;
+        ev.file_offer = *offer;
+        ev.file_total_bytes = offer->uncompressed_size;
+        if (ack.status == proto::FileAckStatus::Rejected) {
+            ev.kind = MobileSessionEvent::Kind::FileTransferFailed;
+            ev.file_error_reason = ack.reason;
+        } else {
+            ev.kind = MobileSessionEvent::Kind::FileOfferReceived;
+        }
+        out.events.push_back(std::move(ev));
+    } else if (const auto *chunk = std::get_if<proto::FileChunkFrame>(&variant)) {
+        auto step = file_receiver_.handleChunk(*chunk);
+        auto ack_outer = encryptInnerResult(encodeFileAckBridge(
+            step.ack.transfer_id, step.ack.status, step.ack.next_chunk_index, step.ack.reason));
+        if (!ack_outer) return ack_outer.error();
+        out.outbound_outer_frames.push_back(std::move(ack_outer.value()));
+        MobileSessionEvent ev;
+        ev.file_received_bytes = step.received_compressed_bytes;
+        ev.file_total_bytes = step.expected_uncompressed_bytes;
+        if (step.ack.status == proto::FileAckStatus::Rejected) {
+            ev.kind = MobileSessionEvent::Kind::FileTransferFailed;
+            ev.file_error_reason = step.ack.reason;
+        } else if (step.completed.has_value()) {
+            ev.kind = MobileSessionEvent::Kind::FileReceived;
+            ev.completed_file = std::move(*step.completed);
+        } else {
+            ev.kind = MobileSessionEvent::Kind::FileTransferProgress;
+        }
+        out.events.push_back(std::move(ev));
     } else {
         return {proto::ErrorCode::AuthRejected, "unexpected_remote_frame_type"};
     }
@@ -231,6 +266,18 @@ proto::Result<std::vector<uint8_t>> MobileSessionCore::managePane(
 
 proto::Result<std::vector<uint8_t>> MobileSessionCore::sendPing(uint64_t nonce) {
     return encryptInnerResult(encodePingBridge(nonce));
+}
+
+proto::Result<std::vector<uint8_t>> MobileSessionCore::requestOpenFile(
+    std::string_view pane_id,
+    std::string_view path,
+    uint64_t *out_request_id) {
+    const uint64_t req_id = next_file_request_id_;
+    auto outer = encryptInnerResult(encodeFileOpenRequestBridge(pane_id, path, req_id));
+    if (!outer) return outer.error();
+    ++next_file_request_id_;
+    if (out_request_id) *out_request_id = req_id;
+    return outer;
 }
 
 proto::Result<void> MobileSessionCore::resizeTerminal(uint16_t cols, uint16_t rows) {

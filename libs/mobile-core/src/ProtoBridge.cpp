@@ -310,6 +310,30 @@ proto::Result<std::vector<uint8_t>> encodePaneNotificationBridge(
     return proto::encodeFrame(frame);
 }
 
+proto::Result<std::vector<uint8_t>> encodeFileOpenRequestBridge(
+    std::string_view pane_id,
+    std::string_view path,
+    uint64_t request_id) {
+    proto::FileOpenRequestFrame f;
+    f.pane_id = std::string(pane_id);
+    f.path = std::string(path);
+    f.request_id = request_id;
+    return proto::encodeFrame(f);
+}
+
+proto::Result<std::vector<uint8_t>> encodeFileAckBridge(
+    std::string_view transfer_id,
+    proto::FileAckStatus status,
+    uint32_t next_chunk_index,
+    std::string_view reason) {
+    proto::FileAckFrame f;
+    f.transfer_id = std::string(transfer_id);
+    f.status = status;
+    f.next_chunk_index = next_chunk_index;
+    f.reason = std::string(reason);
+    return proto::encodeFrame(f);
+}
+
 proto::Result<std::vector<uint8_t>> encodePingBridge(uint64_t nonce) {
     return proto::encodeFrame(proto::PingFrame{nonce});
 }

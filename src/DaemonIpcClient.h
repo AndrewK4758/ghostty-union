@@ -53,10 +53,12 @@ public:
                           uint32_t idleTimeoutMinutes,
                           bool daemonEnabled,
                           bool allowRemotePaneManage = true,
-                          const QString &directListen = {});
+                          const QString &directListen = {},
+                          bool allowRemoteFileOpen = false);
     bool sendPairControl(const ghostty_union::proto::LocalPairControlFrame &frame);
     bool sendWorkspaceState(const ghostty_union::proto::WorkspaceStateFrame &frame);
     bool sendWorkspaceLayout(const ghostty_union::proto::LocalWorkspaceLayoutFrame &frame);
+    bool sendFileToPhone(const QString &path, const QString &targetDeviceId = {});
 
 Q_SIGNALS:
     void connectedChanged(bool connected);
@@ -86,6 +88,7 @@ Q_SIGNALS:
                                    uint16_t cols,
                                    uint16_t rows,
                                    bool splitVertical);
+    void localSendFileAckReceived(const QString &filename, const QString &deviceId);
     void errorReceived(uint16_t code, const QString &reason);
 
 private:

@@ -31,6 +31,51 @@ public protocol SnapshotAssemblerBridgeHandle: AnyObject {
     func reset()
 }
 
+public struct CompletedRemoteFileInfo: Equatable, Sendable {
+    public let transferId: String
+    public let requestId: UInt64
+    public let filename: String
+    public let mimeType: String
+    public let payload: Data
+
+    public init(transferId: String, requestId: UInt64, filename: String, mimeType: String, payload: Data) {
+        self.transferId = transferId
+        self.requestId = requestId
+        self.filename = filename
+        self.mimeType = mimeType
+        self.payload = payload
+    }
+}
+
+public struct FileReceiverStepOutput: Equatable, Sendable {
+    public let ackFrame: Data
+    public let completedFile: CompletedRemoteFileInfo?
+
+    public init(ackFrame: Data, completedFile: CompletedRemoteFileInfo?) {
+        self.ackFrame = ackFrame
+        self.completedFile = completedFile
+    }
+}
+
+public protocol FileReceiverBridgeHandle: AnyObject {
+    func onOffer(
+        transferId: String,
+        requestId: UInt64,
+        filename: String,
+        mimeType: String,
+        uncompressedSize: UInt64,
+        codec: UInt8,
+        sha256: Data
+    ) -> Data?
+    func onChunk(
+        transferId: String,
+        chunkIndex: UInt32,
+        isLast: Bool,
+        data: Data
+    ) -> FileReceiverStepOutput?
+    func reset()
+}
+
 public protocol TerminalBridgeHandle: AnyObject {
     func feedVt(_ bytes: Data) -> Bool
     func resize(cols: UInt16, rows: UInt16) -> Bool
@@ -79,6 +124,7 @@ public protocol GhosttyUnionNativeBridge: AnyObject {
         nextRoomToken: String
     ) -> Bool
     func createSnapshotAssembler() -> SnapshotAssemblerBridgeHandle?
+    func createFileReceiver() -> FileReceiverBridgeHandle?
 }
 
 public extension GhosttyUnionNativeBridge {
@@ -92,6 +138,7 @@ public extension GhosttyUnionNativeBridge {
         nextRoomToken: String
     ) -> Bool { false }
     func createSnapshotAssembler() -> SnapshotAssemblerBridgeHandle? { nil }
+    func createFileReceiver() -> FileReceiverBridgeHandle? { nil }
 }
 
 public enum RoomEpoch {
@@ -227,6 +274,11 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
     public func createSnapshotAssembler() -> SnapshotAssemblerBridgeHandle? {
         guard let ptr = gu_mobile_snapshot_create() else { return nil }
         return CSnapshotAssemblerHandle(handle: ptr)
+    }
+
+    public func createFileReceiver() -> FileReceiverBridgeHandle? {
+        guard let ptr = gu_mobile_file_receiver_create() else { return nil }
+        return CFileReceiverHandle(handle: ptr)
     }
 
     public func createTerminal(cols: UInt16, rows: UInt16) -> TerminalBridgeHandle? {
@@ -385,6 +437,118 @@ public final class CBridgeAdapter: GhosttyUnionNativeBridge {
             defer { lock.unlock() }
             guard let h = handle else { return }
             gu_mobile_snapshot_reset(h)
+        }
+    }
+
+    private final class CFileReceiverHandle: FileReceiverBridgeHandle {
+        private let lock = NSLock()
+        private var handle: OpaquePointer?
+        init(handle: OpaquePointer) { self.handle = handle }
+        deinit {
+            lock.lock()
+            let h = handle
+            handle = nil
+            lock.unlock()
+            if let h { gu_mobile_file_receiver_destroy(h) }
+        }
+
+        func onOffer(
+            transferId: String,
+            requestId: UInt64,
+            filename: String,
+            mimeType: String,
+            uncompressedSize: UInt64,
+            codec: UInt8,
+            sha256: Data
+        ) -> Data? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let h = handle else { return nil }
+            var outAck = GuMobileBytes()
+            var err = GuMobileString()
+            defer { gu_mobile_free_bytes(&outAck); gu_mobile_free_string(&err) }
+            let ok = sha256.withUnsafeBytes { raw in
+                gu_mobile_file_receiver_on_offer(
+                    h,
+                    transferId,
+                    requestId,
+                    filename,
+                    mimeType,
+                    uncompressedSize,
+                    codec,
+                    raw.bindMemory(to: UInt8.self).baseAddress,
+                    raw.count,
+                    &outAck,
+                    &err
+                )
+            }
+            guard ok, let p = outAck.data else { return nil }
+            return Data(bytes: p, count: outAck.len)
+        }
+
+        func onChunk(
+            transferId: String,
+            chunkIndex: UInt32,
+            isLast: Bool,
+            data: Data
+        ) -> FileReceiverStepOutput? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let h = handle else { return nil }
+            var outAck = GuMobileBytes()
+            var completed = false
+            var outFile = GuMobileCompletedFile()
+            var err = GuMobileString()
+            defer {
+                gu_mobile_free_bytes(&outAck)
+                gu_mobile_free_completed_file(&outFile)
+                gu_mobile_free_string(&err)
+            }
+            let ok = data.withUnsafeBytes { raw in
+                gu_mobile_file_receiver_on_chunk(
+                    h,
+                    transferId,
+                    chunkIndex,
+                    isLast,
+                    raw.bindMemory(to: UInt8.self).baseAddress,
+                    raw.count,
+                    &outAck,
+                    &completed,
+                    &outFile,
+                    &err
+                )
+            }
+            guard ok, let ackPtr = outAck.data else { return nil }
+            let ackData = Data(bytes: ackPtr, count: outAck.len)
+            guard completed,
+                  let idPtr = outFile.transfer_id,
+                  let namePtr = outFile.filename,
+                  let mimePtr = outFile.mime_type else {
+                return FileReceiverStepOutput(ackFrame: ackData, completedFile: nil)
+            }
+            let payload: Data
+            if let p = outFile.payload.data, outFile.payload.len > 0 {
+                payload = Data(bytes: p, count: outFile.payload.len)
+            } else {
+                payload = Data()
+            }
+            return FileReceiverStepOutput(
+                ackFrame: ackData,
+                completedFile: CompletedRemoteFileInfo(
+                    transferId: String(cString: idPtr),
+                    requestId: outFile.request_id,
+                    filename: String(cString: namePtr),
+                    mimeType: String(cString: mimePtr),
+                    payload: payload
+                )
+            )
+        }
+
+        func reset() {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let h = handle else { return }
+            gu_mobile_file_receiver_reset(h)
         }
     }
 

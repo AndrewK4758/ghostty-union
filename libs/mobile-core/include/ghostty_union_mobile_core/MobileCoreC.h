@@ -46,8 +46,17 @@ typedef struct GuMobileHandshakeStep {
     bool has_active_transport;
 } GuMobileHandshakeStep;
 
+typedef struct GuMobileCompletedFile {
+    char *transfer_id;
+    uint64_t request_id;
+    char *filename;
+    char *mime_type;
+    GuMobileBytes payload;
+} GuMobileCompletedFile;
+
 typedef struct GuMobileNoiseSession GuMobileNoiseSession;
 typedef struct GuMobileSnapshotAssembler GuMobileSnapshotAssembler;
+typedef struct GuMobileFileReceiver GuMobileFileReceiver;
 typedef struct GuMobileTerminal GuMobileTerminal;
 typedef struct GuMobileSession GuMobileSession;
 
@@ -57,6 +66,7 @@ void gu_mobile_free_pairing_info(GuMobilePairingInfo *info);
 void gu_mobile_free_keypair(GuMobileKeypair *kp);
 void gu_mobile_free_derived_room(GuMobileDerivedRoom *room);
 void gu_mobile_free_handshake_step(GuMobileHandshakeStep *step);
+void gu_mobile_free_completed_file(GuMobileCompletedFile *file);
 
 /* Pairing & crypto helpers */
 bool gu_mobile_parse_pairing_uri(const char *uri,
@@ -173,12 +183,49 @@ bool gu_mobile_encode_pane_notification(const char *pane_id,
                                         uint64_t event_id,
                                         GuMobileBytes *out_frame,
                                         GuMobileString *out_err);
+bool gu_mobile_encode_file_open_request(const char *pane_id,
+                                        const char *path,
+                                        uint64_t request_id,
+                                        GuMobileBytes *out_frame,
+                                        GuMobileString *out_err);
+bool gu_mobile_encode_file_ack(const char *transfer_id,
+                               uint8_t status,
+                               uint32_t next_chunk_index,
+                               const char *reason,
+                               GuMobileBytes *out_frame,
+                               GuMobileString *out_err);
 bool gu_mobile_encode_ping(uint64_t nonce,
                            GuMobileBytes *out_frame,
                            GuMobileString *out_err);
 bool gu_mobile_encode_pong(uint64_t nonce,
                            GuMobileBytes *out_frame,
                            GuMobileString *out_err);
+
+/* Desktop-to-phone file receiver (0x13..0x15) */
+GuMobileFileReceiver *gu_mobile_file_receiver_create(void);
+void gu_mobile_file_receiver_destroy(GuMobileFileReceiver *receiver);
+void gu_mobile_file_receiver_reset(GuMobileFileReceiver *receiver);
+bool gu_mobile_file_receiver_on_offer(GuMobileFileReceiver *receiver,
+                                      const char *transfer_id,
+                                      uint64_t request_id,
+                                      const char *filename,
+                                      const char *mime_type,
+                                      uint64_t uncompressed_size,
+                                      uint8_t raw_codec,
+                                      const uint8_t *sha256,
+                                      size_t sha256_len,
+                                      GuMobileBytes *out_ack_frame,
+                                      GuMobileString *out_err);
+bool gu_mobile_file_receiver_on_chunk(GuMobileFileReceiver *receiver,
+                                      const char *transfer_id,
+                                      uint32_t chunk_index,
+                                      bool is_last,
+                                      const uint8_t *data,
+                                      size_t data_len,
+                                      GuMobileBytes *out_ack_frame,
+                                      bool *out_completed,
+                                      GuMobileCompletedFile *out_file,
+                                      GuMobileString *out_err);
 
 /* libghostty-vt terminal bridge */
 GuMobileTerminal *gu_mobile_term_create(uint16_t cols,

@@ -99,6 +99,8 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
             is RemoteWireFrame.Error -> handleWireError(slot, frame)
             is RemoteWireFrame.RotatePrepare -> handleRotatePrepare(slot, frame)
             is RemoteWireFrame.PaneNotification -> sm.callbacks.onPaneNotification(frame)
+            is RemoteWireFrame.FileOffer -> handleFileOffer(slot, frame)
+            is RemoteWireFrame.FileChunk -> handleFileChunk(slot, frame)
             else -> Unit
         }
     }
@@ -350,6 +352,15 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
 
     private fun handleWireError(slot: SessionSlot, err: RemoteWireFrame.Error) {
         sm.lastErrorReason = err.reason
+        if (err.reason == "remote_file_open_disabled" ||
+            err.reason == "file_denied_by_policy" ||
+            err.reason == "file_exceeds_16mib_limit" ||
+            err.reason == "file_not_found" ||
+            err.reason == "not_a_regular_file" ||
+            err.reason == "symlink_rejected"
+        ) {
+            sm.fileTransferStatus = FileTransferUiState("file", 0L, 0L, err.reason)
+        }
         if (err.code != 15) {
             sm.leaseAcquireInFlightPane?.let { sm.idleRedraw.clearIfPane(it) }
         }
@@ -381,5 +392,67 @@ internal class SessionFrameHandler(private val sm: SessionStateMachine) {
             return
         }
         sm.openSlot(profile, rot.nextEpoch, isPairing = false, isOverlap = true)
+    }
+
+    private fun handleFileOffer(slot: SessionSlot, offer: RemoteWireFrame.FileOffer) {
+        val ackBytes = sm.fileReceiver.onOffer(
+            transferId = offer.transferId,
+            requestId = offer.requestId,
+            filename = offer.filename,
+            mimeType = offer.mimeType,
+            uncompressedSize = offer.uncompressedSize,
+            codec = offer.codec,
+            sha256 = offer.uncompressedSha256
+        ) ?: return
+        val ackFrame = WireFrameCodec.decode(ackBytes).getOrNull() as? RemoteWireFrame.FileAck
+        if (ackFrame != null) {
+            sm.sendEncrypted(slot, ackFrame)
+            sm.fileTransferStatus = if (ackFrame.status == RemoteWireFrame.FileAckStatus.REJECTED) {
+                FileTransferUiState(offer.filename, 0L, offer.uncompressedSize, ackFrame.reason)
+            } else {
+                FileTransferUiState(offer.filename, 0L, offer.uncompressedSize, null)
+            }
+            sm.activeFileName = offer.filename
+            sm.activeFileTotalBytes = offer.uncompressedSize
+            sm.publishUi()
+        }
+    }
+
+    private fun handleFileChunk(slot: SessionSlot, chunk: RemoteWireFrame.FileChunk) {
+        val step = sm.fileReceiver.onChunk(
+            transferId = chunk.transferId,
+            chunkIndex = chunk.chunkIndex,
+            isLast = chunk.isLast,
+            data = chunk.data
+        ) ?: return
+        val ackFrame = WireFrameCodec.decode(step.ackFrameBytes).getOrNull() as? RemoteWireFrame.FileAck
+        if (ackFrame != null) {
+            sm.sendEncrypted(slot, ackFrame)
+        }
+        val completed = step.completedFile
+        if (completed != null) {
+            sm.fileTransferStatus = null
+            sm.activeFileName = null
+            sm.activeFileTotalBytes = 0L
+            sm.publishUi()
+            sm.callbacks.onFileReceived(completed.filename, completed.mimeType, completed.bytes)
+        } else if (ackFrame?.status == RemoteWireFrame.FileAckStatus.REJECTED) {
+            sm.fileTransferStatus = FileTransferUiState(
+                sm.activeFileName ?: "file",
+                0L,
+                sm.activeFileTotalBytes,
+                ackFrame.reason.ifBlank { "transfer_failed" }
+            )
+            sm.publishUi()
+        } else {
+            val prev = sm.fileTransferStatus?.receivedBytes ?: 0L
+            sm.fileTransferStatus = FileTransferUiState(
+                sm.activeFileName ?: "file",
+                prev + chunk.data.size,
+                sm.activeFileTotalBytes,
+                null
+            )
+            sm.publishUi()
+        }
     }
 }

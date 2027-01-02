@@ -149,6 +149,36 @@ struct PaneNotificationFrame {
     uint64_t event_id{0};
 };
 
+struct FileOpenRequestFrame {
+    std::string pane_id; // empty OR canonical UUID
+    std::string path;
+    uint64_t request_id{0};
+};
+
+struct FileOfferFrame {
+    std::string transfer_id; // canonical UUID
+    uint64_t request_id{0};
+    std::string filename;
+    std::string mime_type;
+    uint64_t uncompressed_size{0};
+    CompressionCodec codec{CompressionCodec::Zlib};
+    Sha256Digest uncompressed_sha256{};
+};
+
+struct FileChunkFrame {
+    std::string transfer_id; // canonical UUID
+    uint32_t chunk_index{0};
+    bool is_last{false};
+    std::vector<uint8_t> data;
+};
+
+struct FileAckFrame {
+    std::string transfer_id; // canonical UUID
+    FileAckStatus status{FileAckStatus::Accept};
+    uint32_t next_chunk_index{0};
+    std::string reason;
+};
+
 struct LocalSpawnPaneFrame {
     std::string pane_id;
     std::string program;
@@ -176,6 +206,7 @@ struct LocalConfigUpdateFrame {
     bool daemon_enabled{false};
     bool allow_remote_pane_manage{true};
     std::string direct_listen;
+    bool allow_remote_file_open{false};
 };
 
 struct LocalPairControlFrame {
@@ -207,6 +238,11 @@ struct LocalWorkspaceLayoutFrame {
     std::vector<TabLayoutEntry> tabs;
 };
 
+struct LocalSendFileFrame {
+    std::string path;
+    std::string target_device_id;
+};
+
 using FrameVariant = std::variant<
     WorkspaceStateFrame,
     PaneAttachFrame,
@@ -225,13 +261,18 @@ using FrameVariant = std::variant<
     RotatePrepareFrame,
     PaneManageFrame,
     PaneNotificationFrame,
+    FileOpenRequestFrame,
+    FileOfferFrame,
+    FileChunkFrame,
+    FileAckFrame,
     LocalSpawnPaneFrame,
     LocalPaneMetaFrame,
     LocalConfigUpdateFrame,
     LocalPairControlFrame,
     LocalDetachPaneFrame,
     LocalTerminatePaneFrame,
-    LocalWorkspaceLayoutFrame>;
+    LocalWorkspaceLayoutFrame,
+    LocalSendFileFrame>;
 
 Result<std::vector<uint8_t>> encodeOuterEnvelope(OuterMessageType type,
                                                  std::span<const uint8_t> body);

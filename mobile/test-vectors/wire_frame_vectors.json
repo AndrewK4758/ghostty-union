@@ -197,6 +197,50 @@
       "num2": 0,
       "str1": "Build finished",
       "str2": "ctest passed"
+    },
+    {
+      "name": "file_open_request",
+      "kind": "file_open_request",
+      "frame_type": 18,
+      "direction": "client_to_daemon",
+      "hex": "1200000040002431313131313131312d323232322d343333332d383434342d35353535353535353535353500102f746d702f7265706f72742e68746d6c000000000000000c",
+      "num1": 12,
+      "num2": 0,
+      "str1": "11111111-2222-4333-8444-555555555555",
+      "str2": "/tmp/report.html"
+    },
+    {
+      "name": "file_offer",
+      "kind": "file_offer",
+      "frame_type": 19,
+      "direction": "daemon_to_client",
+      "hex": "130000006f002461616161616161612d626262622d346363632d386464642d656565656565656565656565000000000000000c000b7265706f72742e68746d6c0009746578742f68746d6c000000000000100001000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "num1": 12,
+      "num2": 4096,
+      "str1": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "str2": "report.html"
+    },
+    {
+      "name": "file_chunk",
+      "kind": "file_chunk",
+      "frame_type": 20,
+      "direction": "daemon_to_client",
+      "hex": "1400000033002461616161616161612d626262622d346363632d386464642d656565656565656565656565000000000100000004deadbeef",
+      "num1": 0,
+      "num2": 1,
+      "str1": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "str2": "deadbeef"
+    },
+    {
+      "name": "file_ack",
+      "kind": "file_ack",
+      "frame_type": 21,
+      "direction": "client_to_daemon",
+      "hex": "150000002d002461616161616161612d626262622d346363632d386464642d65656565656565656565656501000000010000",
+      "num1": 1,
+      "num2": 1,
+      "str1": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "str2": ""
     }
   ],
   "invalid_frames": [
@@ -217,8 +261,8 @@
       "hex": "8300000000"
     },
     {
-      "name": "unknown_type_0x12",
-      "hex": "1200000000"
+      "name": "unknown_type_0x16",
+      "hex": "1600000000"
     },
     {
       "name": "unknown_type_0xFF",
@@ -235,6 +279,14 @@
     {
       "name": "pane_notification_invalid_kind",
       "hex": "110000003a002431313131313131312d323232322d343333332d383434342d3535353535353535353535356300000000000001740001620000000000000001"
+    },
+    {
+      "name": "file_offer_unsafe_filename",
+      "hex": "1300000072002461616161616161612d626262622d346363632d386464642d6565656565656565656565650000000000000001000d2e2e2f7365637265742e656e76000a746578742f706c61696e000000000000000a00000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    },
+    {
+      "name": "file_offer_exceeds_16mib",
+      "hex": "130000007b002461616161616161612d626262622d346363632d386464642d65656565656565656565656500000000000000010008687567652e62696e00186170706c69636174696f6e2f6f637465742d73747265616d000000000100000100000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
     }
   ]
 }

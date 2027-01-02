@@ -102,6 +102,13 @@ interface TerminalSessionSink {
     fun currentRenderFrame(): TerminalRenderFrame
 }
 
+data class FileTransferUiState(
+    val filename: String,
+    val receivedBytes: Long,
+    val totalBytes: Long,
+    val error: String? = null
+)
+
 data class SessionUiSnapshot(
     val status: ConnectionStatus = ConnectionStatus.DISCONNECTED,
     val statusDetail: String = "",
@@ -112,7 +119,8 @@ data class SessionUiSnapshot(
     val currentEpoch: Long = 0L,
     val lastErrorReason: String? = null,
     val activeHostId: String? = null,
-    val activeTransportMode: ActiveTransportMode = ActiveTransportMode.NONE
+    val activeTransportMode: ActiveTransportMode = ActiveTransportMode.NONE,
+    val fileTransferStatus: FileTransferUiState? = null
 )
 
 interface SessionCallbacks {
@@ -120,4 +128,6 @@ interface SessionCallbacks {
     fun onPaired(profile: PairedHostProfile)
     fun onObservabilityEvent(event: ObservabilityEvent)
     fun onPaneNotification(notification: RemoteWireFrame.PaneNotification) {}
+    fun onFileReceived(filename: String, mimeType: String, bytes: ByteArray) {}
+    fun onClearSharedFiles() {}
 }

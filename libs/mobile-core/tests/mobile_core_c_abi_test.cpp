@@ -324,6 +324,75 @@ void testLibghosttyVtRenderPasteAndMouse() {
     gu_mobile_term_destroy(term);
 }
 
+void testFileReceiverCAbi() {
+    const std::string text = "<html><body><h1>Hello Phone</h1></body></html>";
+    const std::vector<uint8_t> raw(text.begin(), text.end());
+    proto::StreamingSnapshotDeflater def;
+    MC_CHECK(def.begin(proto::CompressionCodec::Zlib).ok());
+    auto c0 = def.update(std::span<const uint8_t>(raw.data(), 16)).value();
+    auto c1 = def.update(std::span<const uint8_t>(raw.data() + 16, raw.size() - 16)).value();
+    proto::Sha256Digest sha{};
+    uint64_t total_sz = 0;
+    auto tail = def.finish(sha, total_sz).value();
+    c1.insert(c1.end(), tail.begin(), tail.end());
+
+    const char *tid = "22222222-3333-4444-8555-666666666666";
+    GuMobileFileReceiver *rx = gu_mobile_file_receiver_create();
+    MC_CHECK(rx != nullptr);
+    GuMobileString err{};
+    GuMobileBytes ack{};
+    MC_CHECK(gu_mobile_file_receiver_on_offer(
+        rx, tid, 7, "index.html", "text/html", total_sz,
+        static_cast<uint8_t>(proto::CompressionCodec::Zlib),
+        sha.data(), sha.size(), &ack, &err));
+    auto d0 = proto::decodeFrame(std::span<const uint8_t>(ack.data, ack.len));
+    MC_CHECK(d0.ok() && std::holds_alternative<proto::FileAckFrame>(d0.value()) &&
+             std::get<proto::FileAckFrame>(d0.value()).status == proto::FileAckStatus::Accept);
+    gu_mobile_free_bytes(&ack);
+
+    bool completed = false;
+    GuMobileCompletedFile file{};
+    MC_CHECK(gu_mobile_file_receiver_on_chunk(
+        rx, tid, 0, false, c0.data(), c0.size(), &ack, &completed, &file, &err));
+    MC_CHECK(!completed);
+    auto d1 = proto::decodeFrame(std::span<const uint8_t>(ack.data, ack.len));
+    MC_CHECK(d1.ok() &&
+             std::get<proto::FileAckFrame>(d1.value()).status == proto::FileAckStatus::ChunkAck &&
+             std::get<proto::FileAckFrame>(d1.value()).next_chunk_index == 1u);
+    gu_mobile_free_bytes(&ack);
+
+    MC_CHECK(gu_mobile_file_receiver_on_chunk(
+        rx, tid, 1, true, c1.data(), c1.size(), &ack, &completed, &file, &err));
+    MC_CHECK(completed);
+    MC_CHECK(file.filename && std::string(file.filename) == "index.html");
+    MC_CHECK(file.mime_type && std::string(file.mime_type) == "text/html");
+    MC_CHECK(file.payload.len == raw.size() &&
+             std::memcmp(file.payload.data, raw.data(), raw.size()) == 0);
+    gu_mobile_free_completed_file(&file);
+    gu_mobile_free_bytes(&ack);
+
+    // Corrupt SHA-256 fails closed with Rejected ack.
+    auto bad_sha = sha;
+    bad_sha[0] ^= 0xFFu;
+    MC_CHECK(gu_mobile_file_receiver_on_offer(
+        rx, tid, 8, "bad.html", "text/html", total_sz,
+        static_cast<uint8_t>(proto::CompressionCodec::Zlib),
+        bad_sha.data(), bad_sha.size(), &ack, &err));
+    gu_mobile_free_bytes(&ack);
+    MC_CHECK(gu_mobile_file_receiver_on_chunk(
+        rx, tid, 0, false, c0.data(), c0.size(), &ack, &completed, &file, &err));
+    gu_mobile_free_bytes(&ack);
+    MC_CHECK(gu_mobile_file_receiver_on_chunk(
+        rx, tid, 1, true, c1.data(), c1.size(), &ack, &completed, &file, &err));
+    MC_CHECK(!completed);
+    auto df = proto::decodeFrame(std::span<const uint8_t>(ack.data, ack.len));
+    MC_CHECK(df.ok() &&
+             std::get<proto::FileAckFrame>(df.value()).status == proto::FileAckStatus::Rejected);
+    gu_mobile_free_bytes(&ack);
+    gu_mobile_free_string(&err);
+    gu_mobile_file_receiver_destroy(rx);
+}
+
 } // namespace
 
 int main() {
@@ -332,6 +401,7 @@ int main() {
     testNoiseXXIKAndWireEncoders();
     testSnapshotAssemblerCAbi();
     testLibghosttyVtRenderPasteAndMouse();
+    testFileReceiverCAbi();
     if (g_failures > 0) {
         std::cerr << "mobile_core_c_abi_test: " << g_failures << " failure(s)\n";
         return 1;
