@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -54,6 +55,7 @@ struct PaneWsTrack {
 
 struct MetaPollResult {
     std::vector<proto::LocalPaneMetaFrame> meta_updates;
+    std::vector<proto::PaneNotificationFrame> notifications;
     bool workspace_state_changed{false};
     bool remote_workspace_state_changed{false};
 };
@@ -103,6 +105,8 @@ public:
 
     bool pollProcessExit();
     void terminateProcess(int signal_num);
+    std::vector<proto::PaneNotificationFrame> drainNotifications();
+    void setMinCommandNotifyMs(uint32_t ms) noexcept;
 
     [[nodiscard]] const std::string &paneId() const noexcept { return pane_id_; }
     [[nodiscard]] const std::string &historyPath() const noexcept { return history_path_; }
@@ -143,6 +147,16 @@ private:
     static void onReset(GhosttyTerminal terminal, void *userdata);
     static void onSemanticPrompt(GhosttyTerminal terminal, void *userdata,
                                  const GhosttyTerminalSemanticPrompt *event);
+    static void onDesktopNotification(GhosttyTerminal terminal, void *userdata,
+                                      const GhosttyTerminalDesktopNotification *notification);
+    static void onBell(GhosttyTerminal terminal, void *userdata);
+
+    void enqueueNotificationLocked(proto::PaneNotificationKind kind,
+                                   bool has_exit_code,
+                                   int32_t exit_code,
+                                   std::string_view title,
+                                   std::string_view body);
+    std::string fallbackNotificationBodyLocked() const;
 
     proto::PromptState effectivePromptStateLocked() const noexcept;
     std::string effectiveCwdLocked() const;
@@ -171,6 +185,17 @@ private:
 
     bool exited_{false};
     int32_t exit_code_{0};
+
+    std::vector<proto::PaneNotificationFrame> pending_notifications_;
+    bool was_running_{false};
+    std::chrono::steady_clock::time_point running_since_{};
+    std::string active_command_;
+    std::chrono::steady_clock::time_point last_bell_at_{};
+    bool has_bell_at_{false};
+    std::chrono::steady_clock::time_point last_osc_notify_at_{};
+    bool has_osc_notify_at_{false};
+    std::string last_osc_sig_;
+    uint32_t min_command_notify_ms_{3000};
 };
 
 struct SessionActionResult {
@@ -216,6 +241,7 @@ public:
     void flushAllPtyWrites();
     MetaPollResult pollMetaAndWorkspaceChanges(bool force_all = false);
     std::vector<proto::LocalPaneMetaFrame> pollExitedAndMeta(bool force_all = false);
+    void setMinCommandNotifyMs(uint32_t ms) noexcept;
 
     struct PtyPollEntry {
         int fd{-1};
@@ -245,6 +271,8 @@ private:
     std::unordered_map<std::string, proto::LocalPaneMetaFrame> last_meta_;
     std::unordered_map<std::string, PaneWsTrack> last_ws_track_;
     proto::InputDedupLedger dedup_ledger_;
+    uint32_t min_command_notify_ms_{3000};
+    uint64_t next_notification_event_id_{1};
 };
 
 } // namespace ghostty_union::daemon

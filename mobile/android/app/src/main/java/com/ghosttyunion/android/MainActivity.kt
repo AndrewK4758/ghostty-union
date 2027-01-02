@@ -1,14 +1,18 @@
 package com.ghosttyunion.android
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.collectAsState
@@ -26,6 +30,7 @@ import com.ghosttyunion.android.input.TerminalKeyEncoder
 import com.ghosttyunion.android.model.ConnectionStatus
 import com.ghosttyunion.android.model.ObservabilityEvent
 import com.ghosttyunion.android.model.PairedHostProfile
+import com.ghosttyunion.android.model.PaneSummary
 import com.ghosttyunion.android.model.TerminalRenderFrame
 import com.ghosttyunion.android.nativebridge.NativeBridge
 import com.ghosttyunion.android.nativebridge.NativeNoiseBridge
@@ -36,14 +41,18 @@ import com.ghosttyunion.android.network.DirectNoiseTcpTransport
 import com.ghosttyunion.android.network.FallbackRelayTransport
 import com.ghosttyunion.android.network.NoiseBridgeFactory
 import com.ghosttyunion.android.network.OkHttpRelayTransport
+import com.ghosttyunion.android.network.RemoteWireFrame
 import com.ghosttyunion.android.network.SessionCallbacks
 import com.ghosttyunion.android.network.SessionStateMachine
 import com.ghosttyunion.android.network.SessionUiSnapshot
 import com.ghosttyunion.android.network.TerminalSessionSink
+import com.ghosttyunion.android.notifications.AndroidPaneNotifier
+import com.ghosttyunion.android.notifications.PaneNotificationPolicy
 import com.ghosttyunion.android.storage.AccessoryBarMode
 import com.ghosttyunion.android.storage.AndroidKeystoreCryptoEngine
 import com.ghosttyunion.android.storage.DeviceKeystoreStore
 import com.ghosttyunion.android.storage.MobileUiPreferences
+import com.ghosttyunion.android.storage.NotificationSettings
 import com.ghosttyunion.android.storage.TerminalDisplaySettings
 import com.ghosttyunion.android.ui.HostSwitcherSheet
 import com.ghosttyunion.android.ui.MobileSettingsSheet
@@ -60,7 +69,18 @@ class MainActivity : ComponentActivity() {
     private lateinit var snapshotAssembler: NativeSnapshotAssemblerBridge
     private lateinit var sessionMachine: SessionStateMachine
     private lateinit var monitor: AndroidNetworkAndScreenMonitor
+    private lateinit var paneNotifier: AndroidPaneNotifier
+    private val notificationPolicy = PaneNotificationPolicy()
     private val keyEncoder = TerminalKeyEncoder()
+    private val notificationPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Permission result handled dynamically in AndroidPaneNotifier.hasPermission(). */ }
+    @Volatile private var isAppInForeground = false
+    @Volatile private var notificationPermPrompted = false
+    @Volatile private var pendingFocusPaneId: String? = null
+    private val notifyStateLock = Any()
+    private var lastObservedPanes: List<PaneSummary> = emptyList()
+    private var lastObservedHostId: String? = null
 
     private val uiState = MutableStateFlow(SessionUiSnapshot())
     private val savedHosts = MutableStateFlow<List<PairedHostProfile>>(emptyList())
@@ -74,6 +94,7 @@ class MainActivity : ComponentActivity() {
     private val composerDraft = MutableStateFlow<String?>(null)
     private val allowScreenshots = MutableStateFlow(MobileUiPreferences.DEFAULT_ALLOW_SCREENSHOTS)
     private val displaySettings = MutableStateFlow(TerminalDisplaySettings())
+    private val notificationSettings = MutableStateFlow(NotificationSettings())
     private val bufferedPromptMode = MutableStateFlow(MobileUiPreferences.DEFAULT_BUFFERED_PROMPT_MODE)
     private val zoomFactor = MutableStateFlow(1f)
 
@@ -89,12 +110,15 @@ class MainActivity : ComponentActivity() {
         val initialAllowScreenshots = uiPrefs.allowScreenshots()
         allowScreenshots.value = initialAllowScreenshots
         displaySettings.value = uiPrefs.displaySettings()
+        notificationSettings.value = uiPrefs.notificationSettings()
         bufferedPromptMode.value = uiPrefs.bufferedPromptMode()
         quickKeyStripConfig.value = QuickKeyStripConfig.decode(uiPrefs.quickKeyStripRaw())
         commandHistory.value = CommandHistoryState.decode(uiPrefs.commandHistoryRaw())
         recordCommandHistory.value = uiPrefs.recordCommandHistory()
         accessoryBarMode.value = uiPrefs.accessoryBarMode()
         MobileUiPreferences.applyScreenshotPolicy(window, initialAllowScreenshots)
+        paneNotifier = AndroidPaneNotifier(applicationContext)
+        captureFocusPaneIntent(intent)
 
         NativeBridge.ensureLoaded()
         terminalBridge = requireNotNull(NativeBridge.openTerminal(80, 24)) {
@@ -188,7 +212,35 @@ class MainActivity : ComponentActivity() {
             terminalSink = sink,
             callbacks = object : SessionCallbacks {
                 override fun onUiChanged(snapshot: SessionUiSnapshot) {
+                    val alerts = synchronized(notifyStateLock) {
+                        if (snapshot.activeHostId != lastObservedHostId) {
+                            lastObservedHostId = snapshot.activeHostId
+                            lastObservedPanes = emptyList()
+                            notificationPolicy.reset()
+                        }
+                        val nextAlerts = notificationPolicy.evaluateWorkspaceTransitions(
+                            prevPanes = lastObservedPanes,
+                            nextPanes = snapshot.panes,
+                            hostName = snapshot.hostName,
+                            activePaneId = snapshot.activePaneId,
+                            isAppInForeground = isAppInForeground,
+                            settings = notificationSettings.value,
+                            nowMs = System.currentTimeMillis()
+                        )
+                        lastObservedPanes = snapshot.panes
+                        nextAlerts
+                    }
                     uiState.value = snapshot
+                    if (snapshot.status == ConnectionStatus.CONNECTED) {
+                        maybeRequestNotificationPermission()
+                        applyPendingFocusPaneIfAvailable(snapshot)
+                    }
+                    if (isAppInForeground) {
+                        snapshot.activePaneId?.let { paneNotifier.cancelForPane(it) }
+                    }
+                    for (alert in alerts) {
+                        paneNotifier.post(alert)
+                    }
                 }
 
                 override fun onPaired(profile: PairedHostProfile) {
@@ -199,6 +251,26 @@ class MainActivity : ComponentActivity() {
                 override fun onObservabilityEvent(event: ObservabilityEvent) {
                     recordObservabilityEvent(event)
                 }
+
+                override fun onPaneNotification(notification: RemoteWireFrame.PaneNotification) {
+                    val snap = uiState.value
+                    val alert = notificationPolicy.evaluateDaemonNotification(
+                        frame = notification,
+                        hostName = snap.hostName,
+                        panes = snap.panes,
+                        activePaneId = snap.activePaneId,
+                        isAppInForeground = isAppInForeground,
+                        settings = notificationSettings.value,
+                        nowMs = System.currentTimeMillis()
+                    )
+                    if (alert != null) {
+                        paneNotifier.post(alert)
+                    }
+                }
+            },
+            pauseOnScreenOff = {
+                val ns = notificationSettings.value
+                !(ns.notificationsEnabled && ns.keepAlertsOnScreenOff)
             }
         )
 
@@ -225,6 +297,7 @@ class MainActivity : ComponentActivity() {
                 val draft by composerDraft.collectAsState()
                 val allowShots by allowScreenshots.collectAsState()
                 val dispSettings by displaySettings.collectAsState()
+                val notifySettings by notificationSettings.collectAsState()
                 val promptMode by bufferedPromptMode.collectAsState()
                 val zoom by zoomFactor.collectAsState()
                 var showSettings by remember { mutableStateOf(false) }
@@ -259,7 +332,10 @@ class MainActivity : ComponentActivity() {
                         displaySettings = dispSettings,
                         zoomFactor = zoom,
                         onComposerDraftConsumed = { composerDraft.value = null },
-                        onSelectPane = { sessionMachine.selectPane(it) },
+                        onSelectPane = {
+                            paneNotifier.cancelForPane(it)
+                            sessionMachine.selectPane(it)
+                        },
                         onCreateTab = { sessionMachine.requestCreateTab() },
                         onSplitPane = { sessionMachine.requestSplitPane(it) },
                         onCloseExitedPane = { sessionMachine.requestCloseExitedPane(it) },
@@ -334,6 +410,8 @@ class MainActivity : ComponentActivity() {
                     MobileSettingsSheet(
                         allowScreenshots = allowShots,
                         onAllowScreenshotsChange = ::handleAllowScreenshotsChanged,
+                        notificationSettings = notifySettings,
+                        onNotificationSettingsChange = ::handleNotificationSettingsChanged,
                         displaySettings = dispSettings,
                         zoomFactor = zoom,
                         quickKeyStripConfig = stripCfg,
@@ -359,6 +437,50 @@ class MainActivity : ComponentActivity() {
         uiPrefs.setAllowScreenshots(allow)
         allowScreenshots.value = allow
         MobileUiPreferences.applyScreenshotPolicy(window, allow)
+    }
+
+    private fun handleNotificationSettingsChanged(next: NotificationSettings) {
+        val turningOn = !notificationSettings.value.notificationsEnabled && next.notificationsEnabled
+        uiPrefs.setNotificationsEnabled(next.notificationsEnabled)
+        uiPrefs.setNotifyActionFinished(next.notifyActionFinished)
+        uiPrefs.setNotifyNeedsAttention(next.notifyNeedsAttention)
+        uiPrefs.setKeepAlertsOnScreenOff(next.keepAlertsOnScreenOff)
+        notificationSettings.value = next
+        if (turningOn) {
+            notificationPermPrompted = false
+            maybeRequestNotificationPermission()
+        }
+    }
+
+    private fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (!notificationSettings.value.notificationsEnabled || paneNotifier.hasPermission()) return
+        if (notificationPermPrompted) return
+        notificationPermPrompted = true
+        runOnUiThread {
+            if (!paneNotifier.hasPermission()) {
+                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    private fun captureFocusPaneIntent(intent: Intent?) {
+        val target = intent?.getStringExtra(AndroidPaneNotifier.EXTRA_FOCUS_PANE_ID)
+        if (!target.isNullOrBlank()) {
+            pendingFocusPaneId = target
+            if (::sessionMachine.isInitialized) {
+                applyPendingFocusPaneIfAvailable(sessionMachine.snapshot())
+            }
+        }
+    }
+
+    private fun applyPendingFocusPaneIfAvailable(snapshot: SessionUiSnapshot) {
+        val target = pendingFocusPaneId ?: return
+        if (snapshot.panes.any { it.paneId == target }) {
+            pendingFocusPaneId = null
+            paneNotifier.cancelForPane(target)
+            sessionMachine.selectPane(target)
+        }
     }
 
     private fun handleFitWidthChanged(fitWidth: Boolean) {
@@ -490,11 +612,29 @@ class MainActivity : ComponentActivity() {
         android.util.Log.i("GhosttyUnion", "${event.seamType}:${event.eventName}:${event.detail}")
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureFocusPaneIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        isAppInForeground = true
+    }
+
+    override fun onStop() {
+        isAppInForeground = false
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
+        isAppInForeground = true
         if (::sessionMachine.isInitialized) {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
             sessionMachine.onAppResumed(pm?.isInteractive ?: true)
+            sessionMachine.snapshot().activePaneId?.let { paneNotifier.cancelForPane(it) }
         }
     }
 

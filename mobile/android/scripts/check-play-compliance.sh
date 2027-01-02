@@ -246,6 +246,7 @@ req_perms = {
     "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.CAMERA",
+    "android.permission.POST_NOTIFICATIONS",
 }
 opt_perms = {f"{exp_id}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"}
 actual_perms = set(perms)

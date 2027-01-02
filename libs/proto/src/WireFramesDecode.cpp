@@ -322,6 +322,37 @@ Result<FrameVariant> decodeFrame(std::span<const uint8_t> raw) {
                 op, std::move(target.value()), cols.value(), rows.value(), split_v.value(),
             }};
         }
+        case FrameType::PaneNotification: {
+            auto pane_id = readUuid(r); if (!pane_id) return pane_id.error();
+            auto kind_u8 = r.readU8(); if (!kind_u8) return kind_u8.error();
+            if (kind_u8.value() >
+                static_cast<uint8_t>(PaneNotificationKind::TerminalNotification)) {
+                return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                            "invalid pane notification kind");
+            }
+            auto has_exit = readBoolByte(r); if (!has_exit) return has_exit.error();
+            auto exit_u32 = r.readU32BE(); if (!exit_u32) return exit_u32.error();
+            auto title = r.readString16(kMaxNotificationTitleBytes);
+            if (!title) return title.error();
+            auto body = r.readString16(kMaxNotificationBodyBytes);
+            if (!body) return body.error();
+            auto event_id = r.readU64BE(); if (!event_id) return event_id.error();
+            if (auto eof = r.expectEof(); !eof) return eof.error();
+            if (!isValidUtf8(title.value()) || hasAsciiControlChar(title.value()) ||
+                !isValidUtf8(body.value()) || hasAsciiControlChar(body.value())) {
+                return Result<FrameVariant>(ErrorCode::MalformedFrame,
+                                            "invalid pane notification text");
+            }
+            return FrameVariant{PaneNotificationFrame{
+                std::move(pane_id.value()),
+                static_cast<PaneNotificationKind>(kind_u8.value()),
+                has_exit.value(),
+                static_cast<int32_t>(exit_u32.value()),
+                std::move(title.value()),
+                std::move(body.value()),
+                event_id.value(),
+            }};
+        }
         default:
             return Result<FrameVariant>(ErrorCode::UnknownFrameType,
                                         "unknown inner frame type");

@@ -71,7 +71,7 @@ proto::Result<std::optional<std::string>> readStrictPrivateFile(
         return proto::Result<std::optional<std::string>>(
             proto::ErrorCode::AuthRejected, "private file owned by another UID");
     }
-    if ((st.st_mode & 0077) != 0) {
+    if ((st.st_mode & 0777) != 0600) {
         ::close(fd);
         return proto::Result<std::optional<std::string>>(
             proto::ErrorCode::AuthRejected, "private file must have 0600 permissions");

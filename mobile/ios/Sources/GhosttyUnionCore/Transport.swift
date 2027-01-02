@@ -106,7 +106,7 @@ public final class DirectNoiseTcpTransport: RelayTransportFactory {
                 let b2 = UInt32(rxBuffer[rxBuffer.startIndex + 2])
                 let b3 = UInt32(rxBuffer[rxBuffer.startIndex + 3])
                 let frameLen = Int((b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
-                if frameLen <= 0 || frameLen > 1_200_000 {
+                if frameLen <= 0 || frameLen > 1_048_598 {
                     closed = true
                     connection?.cancel()
                     listener?.onFailure(error: "direct_frame_len_invalid")
@@ -286,9 +286,11 @@ public final class FallbackRelayTransport: RelayTransportFactory {
         private let onSelected: ((ActiveTransportMode) -> Void)?
         private var directSocket: RelaySocket?
         private var relaySocket: RelaySocket?
+        private var relayForwarder: RelayUpstreamForwarder?
         private var pendingOutbound: [Data] = []
         private var receivedDirectReply = false
         private var fellBackToRelay = false
+        private var upstreamOpened = false
         private var closed = false
         private var timer: DispatchSourceTimer?
 
@@ -341,16 +343,26 @@ public final class FallbackRelayTransport: RelayTransportFactory {
             let r = relaySocket
             directSocket = nil
             relaySocket = nil
+            relayForwarder = nil
             lock.unlock()
             d?.close(code: code, reason: reason)
             r?.close(code: code, reason: reason)
         }
 
+        private func markUpstreamOpenIfNeeded() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !closed, !upstreamOpened else { return false }
+            upstreamOpened = true
+            return true
+        }
+
         func onOpen() {
             lock.lock()
-            let forward = !closed && !fellBackToRelay
+            let canForward = !closed && !fellBackToRelay && !upstreamOpened
+            if canForward { upstreamOpened = true }
             lock.unlock()
-            if forward { upstream?.onOpen() }
+            if canForward { upstream?.onOpen() }
         }
 
         func onBinaryMessage(_ data: Data) {
@@ -403,12 +415,26 @@ public final class FallbackRelayTransport: RelayTransportFactory {
             let buffered = pendingOutbound
             pendingOutbound.removeAll()
             let forwarder = RelayUpstreamForwarder(owner: self)
+            relayForwarder = forwarder
+            lock.unlock()
+
             onSelected?(.relay)
             let r = relayTransport.open(request: request, listener: forwarder)
-            relaySocket = r
+            var closeRelayNow = false
+            lock.lock()
+            if closed {
+                relayForwarder = nil
+                closeRelayNow = true
+            } else {
+                relaySocket = r
+            }
             lock.unlock()
 
             d?.close(code: 1000, reason: "fallback_\(reason)")
+            if closeRelayNow {
+                r.close(code: 1000, reason: "closed")
+                return
+            }
             for pkt in buffered {
                 _ = r.sendBinary(pkt)
             }
@@ -417,7 +443,11 @@ public final class FallbackRelayTransport: RelayTransportFactory {
         private final class RelayUpstreamForwarder: RelayTransportListener {
             weak var owner: FallbackSocket?
             init(owner: FallbackSocket) { self.owner = owner }
-            func onOpen() { owner?.upstream?.onOpen() }
+            func onOpen() {
+                if owner?.markUpstreamOpenIfNeeded() == true {
+                    owner?.upstream?.onOpen()
+                }
+            }
             func onBinaryMessage(_ data: Data) { owner?.upstream?.onBinaryMessage(data) }
             func onClosed(code: Int, reason: String) { owner?.upstream?.onClosed(code: code, reason: reason) }
             func onFailure(error: String) { owner?.upstream?.onFailure(error: error) }

@@ -80,6 +80,22 @@ inline void testWsDecoderAndLocalIpcPipelinedBuffers() {
     auto dovf = dec_ovf.drainNext();
     DAEMON_CHECK(dovf.kind == Dec::StepKind::MessageTooBig && dovf.close_code == kWsCloseMessageTooBig);
 
+    // Non-canonical 16-bit (len=125) and 64-bit (len=65535) extended lengths -> ProtocolError (1002).
+    {
+        Dec dec_nc16;
+        std::vector<uint8_t> raw{0x82u, 126u, 0x00u, 125u};
+        raw.resize(4u + 125u, 0x41u);
+        dec_nc16.append(raw);
+        auto d16 = dec_nc16.drainNext();
+        DAEMON_CHECK(d16.kind == Dec::StepKind::ProtocolError && d16.close_code == kWsCloseProtocolError);
+
+        Dec dec_nc64;
+        std::vector<uint8_t> raw64{0x82u, 127u, 0, 0, 0, 0, 0, 0, 0xFFu, 0xFFu};
+        dec_nc64.append(raw64);
+        auto d64 = dec_nc64.drainNext();
+        DAEMON_CHECK(d64.kind == Dec::StepKind::ProtocolError && d64.close_code == kWsCloseProtocolError);
+    }
+
     // HTTP 101 missing Upgrade or Connection header rejected.
     const std::string bad_http =
         "HTTP/1.1 101 Switching Protocols\r\n"

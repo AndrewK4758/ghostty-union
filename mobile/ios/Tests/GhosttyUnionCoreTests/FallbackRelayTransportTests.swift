@@ -91,4 +91,55 @@ final class FallbackRelayTransportTests: XCTestCase {
         XCTAssertEqual(modes.last, .direct)
         sock.close(code: 1000, reason: "done")
     }
+
+    func testRelayForwarderRetainedWeaklyAndDoesNotDoubleFireOnOpen() {
+        final class WeakListenerMockFactory: RelayTransportFactory {
+            weak var weakListener: RelayTransportListener?
+            var lastSocket: MockSocket?
+            var fireOpenSynchronously = false
+            func open(request: RelayConnectRequest, listener: RelayTransportListener) -> RelaySocket {
+                weakListener = listener
+                let s = MockSocket()
+                lastSocket = s
+                if fireOpenSynchronously {
+                    listener.onOpen()
+                }
+                return s
+            }
+        }
+
+        let direct = MockFactory()
+        let relay = WeakListenerMockFactory()
+        relay.fireOpenSynchronously = true
+        let fallback = FallbackRelayTransport(
+            directTransport: direct,
+            relayTransport: relay,
+            failoverTimeoutSec: 5.0
+        )
+        let listener = CapturingListener()
+        let req = RelayConnectRequest(
+            relayUrl: "wss://relay.example.com",
+            roomId: "r",
+            roomToken: "t",
+            admitHex64: String(repeating: "0", count: 64),
+            directEndpoint: "192.168.1.10:39471"
+        )
+        let sock = fallback.open(request: req, listener: listener)
+        direct.lastListener?.onOpen()
+        XCTAssertEqual(listener.openCount, 1)
+        let msg1 = Data([0x02, 0xAA])
+        XCTAssertTrue(sock.sendBinary(msg1))
+
+        direct.lastListener?.onFailure(error: "unreachable")
+        XCTAssertNotNil(relay.weakListener, "Relay forwarder must remain retained after fallback")
+        XCTAssertEqual(listener.openCount, 1, "Fallback must not fire upstream onOpen() twice")
+        XCTAssertEqual(relay.lastSocket?.sent, [msg1], "Original msg1 must be replayed exactly once")
+
+        let reply = Data([0x03, 0xBB])
+        relay.weakListener?.onBinaryMessage(reply)
+        XCTAssertEqual(listener.messages, [reply])
+
+        sock.close(code: 1000, reason: "done")
+        XCTAssertNil(relay.weakListener, "Relay forwarder should be released on close")
+    }
 }
