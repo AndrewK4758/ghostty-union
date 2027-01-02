@@ -30,6 +30,10 @@ enum class FrameType : uint8_t {
     RotatePrepare = 0x0F,
     PaneManage = 0x10,
     PaneNotification = 0x11,
+    FileOpenRequest = 0x12,
+    FileOffer = 0x13,
+    FileChunk = 0x14,
+    FileAck = 0x15,
 
     LocalSpawnPane = 0x80,
     LocalPaneMeta = 0x81,
@@ -38,6 +42,7 @@ enum class FrameType : uint8_t {
     LocalDetachPane = 0x84,
     LocalTerminatePane = 0x85,
     LocalWorkspaceLayout = 0x86,
+    LocalSendFile = 0x87,
 };
 
 enum class CompressionCodec : uint8_t {
@@ -73,6 +78,13 @@ enum class PaneNotificationKind : uint8_t {
     CommandFinished = 0,
     NeedsAttention = 1,
     TerminalNotification = 2,
+};
+
+enum class FileAckStatus : uint8_t {
+    Accept = 0,
+    ChunkAck = 1,
+    Completed = 2,
+    Rejected = 3,
 };
 
 enum class PairControlOp : uint8_t {
@@ -124,6 +136,12 @@ inline constexpr uint64_t kMobileKittyImageStorageLimitBytes = 16777216; // 16 M
 inline constexpr size_t kMaxErrorReasonBytes = 512;
 inline constexpr size_t kMaxNotificationTitleBytes = 128;
 inline constexpr size_t kMaxNotificationBodyBytes = 256;
+inline constexpr uint64_t kMaxRemoteFileBytes = 16u * 1024u * 1024u; // 16 MiB
+inline constexpr size_t kRemoteFileChunkUncompressedBytes = 128u * 1024u; // 128 KiB
+inline constexpr size_t kMaxRemoteFileNameBytes = 255;
+inline constexpr size_t kMaxRemoteFileMimeBytes = 128;
+inline constexpr size_t kMaxRemoteFileReasonBytes = 256;
+inline constexpr size_t kMaxRemoteFileChunkBytes = kMaxInnerPayloadBytes - 64;
 inline constexpr size_t kMaxTitleBytes = 512;
 inline constexpr size_t kMaxTabIdBytes = 64;
 inline constexpr size_t kMaxTabTitleBytes = 512;
@@ -169,12 +187,23 @@ inline constexpr bool isSupportedCodec(uint8_t codec) noexcept {
            codec == static_cast<uint8_t>(CompressionCodec::Zlib);
 }
 
+inline constexpr bool isSafeRemoteFilename(std::string_view name) noexcept {
+    if (name.empty() || name.size() > kMaxRemoteFileNameBytes) return false;
+    if (name == "." || name == "..") return false;
+    for (const unsigned char c : name) {
+        if (c < 0x20u || c == 0x7Fu || c == '/' || c == '\\' || c == '\0') {
+            return false;
+        }
+    }
+    return true;
+}
+
 inline constexpr bool isRemoteWireFrameType(uint8_t raw) noexcept {
-    return raw >= 0x01 && raw <= 0x11;
+    return raw >= 0x01 && raw <= 0x15;
 }
 
 inline constexpr bool isLocalIpcFrameType(uint8_t raw) noexcept {
-    return raw >= 0x80 && raw <= 0x86;
+    return raw >= 0x80 && raw <= 0x87;
 }
 
 inline constexpr bool isKnownFrameType(uint8_t raw) noexcept {

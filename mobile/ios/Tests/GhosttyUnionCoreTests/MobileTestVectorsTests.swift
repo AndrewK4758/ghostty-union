@@ -191,6 +191,11 @@ final class MobileTestVectorsTests: XCTestCase {
                 paneId: uuid1,
                 leaseEpoch: 4
             ),
+            "file_open_request": .fileOpenRequest(
+                paneId: uuid1,
+                path: "/tmp/report.html",
+                requestId: 12
+            ),
         ]
 
         for v in file.valid {
@@ -212,7 +217,7 @@ final class MobileTestVectorsTests: XCTestCase {
             }
 
             switch decoded {
-            case .workspaceState, .ping, .pong, .paneManage, .paneNotification:
+            case .workspaceState, .ping, .pong, .paneManage, .paneNotification, .fileAck:
                 guard case .success(let reencoded) = WireFrameCodec.encode(decoded) else {
                     XCTFail("Expected frame vector '\(v.name)' to re-encode")
                     continue

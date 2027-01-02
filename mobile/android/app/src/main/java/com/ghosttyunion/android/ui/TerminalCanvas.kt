@@ -62,6 +62,7 @@ fun TerminalCanvas(
     onViewportDimensionsMeasured: (cols: Int, rows: Int) -> Unit = { _, _ -> },
     onDebouncedGridResize: (cols: Int, rows: Int) -> Unit,
     onTapCanvas: () -> Unit = {},
+    onDetectFileLink: (String?) -> Unit = {},
     onScrollToBottom: () -> Unit = {},
     onCopySelection: (String) -> Unit = {},
     modifier: Modifier = Modifier
@@ -264,6 +265,7 @@ fun TerminalCanvas(
     val latestOnSendMouseEvent by rememberUpdatedState(onSendMouseEvent)
     val latestOnSendRawInput by rememberUpdatedState(onSendRawInput)
     val latestOnTapCanvas by rememberUpdatedState(onTapCanvas)
+    val latestOnDetectFileLink by rememberUpdatedState(onDetectFileLink)
     val latestOnScrollToBottom by rememberUpdatedState(onScrollToBottom)
 
     val gestureState = remember(coroutineScope) {
@@ -287,6 +289,7 @@ fun TerminalCanvas(
             onSendMouseEvent = { a, b, c, r, m -> latestOnSendMouseEvent(a, b, c, r, m) },
             onSendRawInput = { latestOnSendRawInput(it) },
             onTapCanvas = { latestOnTapCanvas() },
+            onDetectFileLink = { latestOnDetectFileLink(it) },
             onScrollToBottom = { latestOnScrollToBottom() },
             getSelection = { activeSelection },
             setSelection = { activeSelection = it },

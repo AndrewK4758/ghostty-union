@@ -41,6 +41,7 @@ internal class TerminalGestureState(
     val onSendMouseEvent: (action: Int, button: Int, col: Int, row: Int, mods: Int) -> Unit,
     val onSendRawInput: (ByteArray) -> Unit,
     val onTapCanvas: () -> Unit,
+    val onDetectFileLink: (String?) -> Unit = {},
     val onScrollToBottom: () -> Unit,
     val getSelection: () -> TerminalSelection? = { null },
     val setSelection: (TerminalSelection?) -> Unit = {},
@@ -253,6 +254,9 @@ internal fun Modifier.terminalTouchInput(state: TerminalGestureState): Modifier 
                         )
                     }
                     TouchTapAction.FocusKeyboard -> {
+                        state.onDetectFileLink(
+                            TerminalFileLinkDetector.extractFilePathAt(state.frame(), col, row)
+                        )
                         state.onScrollToBottom()
                         state.onTapCanvas()
                     }

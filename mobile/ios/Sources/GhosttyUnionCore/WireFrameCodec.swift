@@ -6,6 +6,13 @@ public enum PaneNotificationKind: UInt8, Codable, Equatable, Sendable {
     case terminalNotification = 2
 }
 
+public enum FileAckStatus: UInt8, Codable, Equatable, Sendable {
+    case accept = 0
+    case chunkAck = 1
+    case completed = 2
+    case rejected = 3
+}
+
 public enum RemoteWireFrame: Equatable, Sendable {
     case workspaceState([PaneSummary])
     case paneAttach(paneId: String, lastSeenSeq: UInt64, ghosttyVtVersion: String = WireFrameCodec.ghosttyVtVersion, supportedCodecs: UInt32 = WireFrameCodec.codecBitRaw | WireFrameCodec.codecBitZlib, clientInstanceId: String, forceFormatter: Bool = false, lastAppliedInputSeq: UInt64 = 0)
@@ -24,6 +31,10 @@ public enum RemoteWireFrame: Equatable, Sendable {
     case rotatePrepare(nextEpoch: UInt64, nextRoomId: String, nextRoomToken: String)
     case paneManage(op: PaneManageOp, targetPaneId: String, cols: UInt16, rows: UInt16, splitVertical: Bool)
     case paneNotification(paneId: String, kind: PaneNotificationKind, hasExitCode: Bool, exitCode: Int32, title: String, body: String, eventId: UInt64)
+    case fileOpenRequest(paneId: String, path: String, requestId: UInt64)
+    case fileOffer(transferId: String, requestId: UInt64, filename: String, mimeType: String, uncompressedSize: UInt64, codec: UInt8, uncompressedSha256: Data)
+    case fileChunk(transferId: String, chunkIndex: UInt32, isLast: Bool, data: Data)
+    case fileAck(transferId: String, status: FileAckStatus, nextChunkIndex: UInt32, reason: String)
 }
 
 public enum WireCodecError: Error, Equatable, CustomStringConvertible, Sendable {
@@ -48,7 +59,7 @@ public enum WireCodecError: Error, Equatable, CustomStringConvertible, Sendable 
     }
 }
 
-/// Big-endian binary codec matching libs/proto and Android WireFrameCodec.kt (0x01..0x10).
+/// Big-endian binary codec matching libs/proto and Android WireFrameCodec.kt (0x01..0x15).
 public enum WireFrameCodec {
     public static let ghosttyVtVersion = "1.1.0"
     public static let maxInnerPayloadBytes = 1_048_576
@@ -75,12 +86,30 @@ public enum WireFrameCodec {
     public static let typeRotatePrepare: UInt8 = 0x0F
     public static let typePaneManage: UInt8 = 0x10
     public static let typePaneNotification: UInt8 = 0x11
+    public static let typeFileOpenRequest: UInt8 = 0x12
+    public static let typeFileOffer: UInt8 = 0x13
+    public static let typeFileChunk: UInt8 = 0x14
+    public static let typeFileAck: UInt8 = 0x15
 
     public static let maxNotificationTitleBytes = 128
     public static let maxNotificationBodyBytes = 256
+    public static let maxRemoteFileBytes: UInt64 = 16 * 1024 * 1024
+    public static let maxRemoteFileNameBytes = 255
+    public static let maxRemoteFileMimeBytes = 128
+    public static let maxRemoteFileReasonBytes = 256
+    public static let maxRemoteFileChunkBytes = maxInnerPayloadBytes - 64
 
     public static func isRemoteWireFrameType(_ rawType: UInt8) -> Bool {
-        rawType >= 0x01 && rawType <= 0x11
+        rawType >= 0x01 && rawType <= 0x15
+    }
+
+    public static func isSafeRemoteFilename(_ name: String) -> Bool {
+        let utf8 = name.utf8
+        guard !utf8.isEmpty, utf8.count <= maxRemoteFileNameBytes else { return false }
+        guard name != "." && name != ".." else { return false }
+        return !name.unicodeScalars.contains { s in
+            s.value < 0x20 || s.value == 0x7F || s == "/" || s == "\\"
+        }
     }
 
     public static func isCanonicalUuid(_ value: String) -> Bool {
@@ -187,6 +216,29 @@ public enum WireFrameCodec {
             _ = appendString16(&body, textBody, maxBytes: maxNotificationBodyBytes)
             appendU64(&body, eventId)
             type = typePaneNotification
+        case .fileOpenRequest(let paneId, let path, let requestId):
+            if !paneId.isEmpty {
+                guard isCanonicalUuid(paneId) else { return .failure(.invalidUuid) }
+            }
+            guard !path.isEmpty, !hasAsciiControlChar(path),
+                  appendString16(&body, paneId, maxBytes: 36),
+                  appendString16(&body, path, maxBytes: 4096) else {
+                return .failure(.invalidField("file_open_request"))
+            }
+            appendU64(&body, requestId)
+            type = typeFileOpenRequest
+        case .fileAck(let transferId, let status, let nextChunkIndex, let reason):
+            guard isCanonicalUuid(transferId) else { return .failure(.invalidUuid) }
+            guard !hasAsciiControlChar(reason),
+                  appendString16(&body, transferId, maxBytes: 36) else {
+                return .failure(.invalidField("file_ack"))
+            }
+            body.append(status.rawValue)
+            appendU32(&body, nextChunkIndex)
+            guard appendString16(&body, reason, maxBytes: maxRemoteFileReasonBytes) else {
+                return .failure(.invalidField("file_ack_reason"))
+            }
+            type = typeFileAck
         default:
             return .failure(.invalidField("unsupported_outbound_frame"))
         }
@@ -346,6 +398,72 @@ public enum WireFrameCodec {
                     title: title,
                     body: textBody,
                     eventId: eventId
+                )
+            case typeFileOffer:
+                let transferId = try reader.readString16(maxBytes: 36)
+                guard isCanonicalUuid(transferId) else { return .failure(.invalidUuid) }
+                let requestId = try reader.readU64()
+                let filename = try reader.readString16(maxBytes: maxRemoteFileNameBytes)
+                guard isSafeRemoteFilename(filename) else {
+                    return .failure(.invalidField("unsafe_filename"))
+                }
+                let mimeType = try reader.readString16(maxBytes: maxRemoteFileMimeBytes)
+                guard !mimeType.isEmpty,
+                      !mimeType.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value >= 0x7F }) else {
+                    return .failure(.invalidField("invalid_mime_type"))
+                }
+                let uncompressedSize = try reader.readU64()
+                guard uncompressedSize <= maxRemoteFileBytes else {
+                    return .failure(.payloadTooLarge)
+                }
+                let codec = try reader.readU8()
+                guard codec == codecRaw || codec == codecZlib else {
+                    return .failure(.invalidField("unsupported_codec"))
+                }
+                let sha = try reader.readExact(32)
+                frame = .fileOffer(
+                    transferId: transferId,
+                    requestId: requestId,
+                    filename: filename,
+                    mimeType: mimeType,
+                    uncompressedSize: uncompressedSize,
+                    codec: codec,
+                    uncompressedSha256: sha
+                )
+            case typeFileChunk:
+                let transferId = try reader.readString16(maxBytes: 36)
+                guard isCanonicalUuid(transferId) else { return .failure(.invalidUuid) }
+                let chunkIndex = try reader.readU32()
+                let isLastRaw = try reader.readU8()
+                guard isLastRaw <= 1 else {
+                    return .failure(.invalidField("file_chunk_is_last"))
+                }
+                let data = try reader.readBytes32()
+                guard data.count <= maxRemoteFileChunkBytes else {
+                    return .failure(.payloadTooLarge)
+                }
+                frame = .fileChunk(
+                    transferId: transferId,
+                    chunkIndex: chunkIndex,
+                    isLast: isLastRaw == 1,
+                    data: data
+                )
+            case typeFileAck:
+                let transferId = try reader.readString16(maxBytes: 36)
+                guard isCanonicalUuid(transferId) else { return .failure(.invalidUuid) }
+                guard let status = FileAckStatus(rawValue: try reader.readU8()) else {
+                    return .failure(.invalidField("file_ack_status"))
+                }
+                let nextChunkIndex = try reader.readU32()
+                let reason = try reader.readString16(maxBytes: maxRemoteFileReasonBytes)
+                guard !hasAsciiControlChar(reason) else {
+                    return .failure(.invalidField("file_ack_reason"))
+                }
+                frame = .fileAck(
+                    transferId: transferId,
+                    status: status,
+                    nextChunkIndex: nextChunkIndex,
+                    reason: reason
                 )
             default:
                 return .failure(.invalidField("unexpected_frame_type"))

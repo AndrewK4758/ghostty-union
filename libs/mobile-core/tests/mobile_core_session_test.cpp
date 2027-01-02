@@ -253,6 +253,54 @@ void testMobileSessionCoreEndToEnd() {
     auto local_enc = proto::encodeFrame(proto::LocalDetachPaneFrame{pane_id}).value();
     SESS_CHECK(!srv.encryptTransport(local_enc).ok());
     SESS_CHECK(!mc::decodeRemoteFrameBridge(local_enc).ok());
+
+    // Desktop-to-phone file transfer end-to-end through MobileSessionCore.
+    uint64_t file_req_id = 0;
+    auto req_outer = cli->requestOpenFile(pane_id, "./summary.html", &file_req_id).value();
+    auto srv_req = srv.handleOuterMessage(req_outer).value();
+    auto dec_req = proto::decodeFrame(*srv_req.inner_frame_bytes).value();
+    SESS_CHECK(std::holds_alternative<proto::FileOpenRequestFrame>(dec_req) &&
+               std::get<proto::FileOpenRequestFrame>(dec_req).request_id == file_req_id);
+
+    const std::string html = "<html><body>ok</body></html>";
+    const std::vector<uint8_t> raw_html(html.begin(), html.end());
+    proto::StreamingSnapshotDeflater def;
+    SESS_CHECK(def.begin(proto::CompressionCodec::Zlib).ok());
+    auto fc0 = def.update(std::span<const uint8_t>(raw_html.data(), 10)).value();
+    auto fc1 = def.update(std::span<const uint8_t>(raw_html.data() + 10, raw_html.size() - 10)).value();
+    proto::Sha256Digest fsha{};
+    uint64_t fsz = 0;
+    auto ftail = def.finish(fsha, fsz).value();
+    fc1.insert(fc1.end(), ftail.begin(), ftail.end());
+
+    const std::string tid = "33333333-4444-4555-8666-777777777777";
+    auto offer_step = cli->handleOuterMessage(serverEncrypt(
+        srv, proto::FileOfferFrame{tid, file_req_id, "summary.html", "text/html", fsz,
+                                   proto::CompressionCodec::Zlib, fsha})).value();
+    SESS_CHECK(offer_step.events.size() == 1 &&
+               offer_step.events[0].kind == mc::MobileSessionEvent::Kind::FileOfferReceived &&
+               offer_step.outbound_outer_frames.size() == 1);
+    auto srv_a0 = srv.handleOuterMessage(offer_step.outbound_outer_frames[0]).value();
+    SESS_CHECK(std::get<proto::FileAckFrame>(proto::decodeFrame(*srv_a0.inner_frame_bytes).value()).status ==
+               proto::FileAckStatus::Accept);
+
+    auto c0_step = cli->handleOuterMessage(serverEncrypt(
+        srv, proto::FileChunkFrame{tid, 0, false, fc0})).value();
+    SESS_CHECK(c0_step.events.size() == 1 &&
+               c0_step.events[0].kind == mc::MobileSessionEvent::Kind::FileTransferProgress &&
+               c0_step.outbound_outer_frames.size() == 1);
+    auto srv_a1 = srv.handleOuterMessage(c0_step.outbound_outer_frames[0]).value();
+    SESS_CHECK(std::get<proto::FileAckFrame>(proto::decodeFrame(*srv_a1.inner_frame_bytes).value()).next_chunk_index == 1u);
+
+    auto c1_step = cli->handleOuterMessage(serverEncrypt(
+        srv, proto::FileChunkFrame{tid, 1, true, fc1})).value();
+    SESS_CHECK(c1_step.events.size() == 1 &&
+               c1_step.events[0].kind == mc::MobileSessionEvent::Kind::FileReceived &&
+               c1_step.events[0].completed_file.filename == "summary.html" &&
+               c1_step.events[0].completed_file.bytes == raw_html);
+    auto srv_a2 = srv.handleOuterMessage(c1_step.outbound_outer_frames[0]).value();
+    SESS_CHECK(std::get<proto::FileAckFrame>(proto::decodeFrame(*srv_a2.inner_frame_bytes).value()).status ==
+               proto::FileAckStatus::Completed);
 }
 
 } // namespace

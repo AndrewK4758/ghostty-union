@@ -116,6 +116,48 @@ sealed interface RemoteWireFrame {
         val body: String,
         val eventId: Long
     ) : RemoteWireFrame
+
+    enum class FileAckStatus(val wireValue: Int) {
+        ACCEPT(0),
+        CHUNK_ACK(1),
+        COMPLETED(2),
+        REJECTED(3);
+
+        companion object {
+            fun fromWire(value: Int): FileAckStatus? =
+                entries.firstOrNull { it.wireValue == value }
+        }
+    }
+
+    data class FileOpenRequest(
+        val paneId: String,
+        val path: String,
+        val requestId: Long
+    ) : RemoteWireFrame
+
+    data class FileOffer(
+        val transferId: String,
+        val requestId: Long,
+        val filename: String,
+        val mimeType: String,
+        val uncompressedSize: Long,
+        val codec: Int,
+        val uncompressedSha256: ByteArray
+    ) : RemoteWireFrame
+
+    data class FileChunk(
+        val transferId: String,
+        val chunkIndex: Int,
+        val isLast: Boolean,
+        val data: ByteArray
+    ) : RemoteWireFrame
+
+    data class FileAck(
+        val transferId: String,
+        val status: FileAckStatus,
+        val nextChunkIndex: Int,
+        val reason: String
+    ) : RemoteWireFrame
 }
 
 object WireFrameCodec {
@@ -145,15 +187,31 @@ object WireFrameCodec {
     const val TYPE_ROTATE_PREPARE = 0x0F
     const val TYPE_PANE_MANAGE = 0x10
     const val TYPE_PANE_NOTIFICATION = 0x11
+    const val TYPE_FILE_OPEN_REQUEST = 0x12
+    const val TYPE_FILE_OFFER = 0x13
+    const val TYPE_FILE_CHUNK = 0x14
+    const val TYPE_FILE_ACK = 0x15
 
     const val MAX_NOTIFICATION_TITLE_BYTES = 128
     const val MAX_NOTIFICATION_BODY_BYTES = 256
+    const val MAX_REMOTE_FILE_BYTES = 16L * 1024L * 1024L
+    const val MAX_REMOTE_FILE_NAME_BYTES = 255
+    const val MAX_REMOTE_FILE_MIME_BYTES = 128
+    const val MAX_REMOTE_FILE_REASON_BYTES = 256
+    const val MAX_REMOTE_FILE_CHUNK_BYTES = MAX_INNER_PAYLOAD_BYTES - 64
 
     const val PANE_MANAGE_OP_CREATE_TAB = 0
     const val PANE_MANAGE_OP_SPLIT_PANE = 1
     const val PANE_MANAGE_OP_CLOSE_EXITED = 2
 
-    fun isRemoteWireFrameType(rawType: Int): Boolean = rawType in 0x01..0x11
+    fun isRemoteWireFrameType(rawType: Int): Boolean = rawType in 0x01..0x15
+
+    fun isSafeRemoteFilename(name: String): Boolean {
+        val bytes = name.toByteArray(Charsets.UTF_8)
+        if (bytes.isEmpty() || bytes.size > MAX_REMOTE_FILE_NAME_BYTES) return false
+        if (name == "." || name == "..") return false
+        return name.none { it.code < 0x20 || it.code == 0x7F || it == '/' || it == '\\' || it == '\u0000' }
+    }
 
     fun encodeWorkspaceState(panes: List<PaneSummary>): Result<ByteArray> =
         WireUtf8.encodeWorkspaceStateFrame(panes)
@@ -241,6 +299,33 @@ object WireFrameCodec {
                 body.write(bodyBytes)
                 writeU64(body, frame.eventId)
                 TYPE_PANE_NOTIFICATION
+            }
+            is RemoteWireFrame.FileOpenRequest -> {
+                if (frame.paneId.isNotEmpty() && !WireUtf8.isCanonicalUuid(frame.paneId)) {
+                    return Result.failure(IllegalArgumentException("invalid file request paneId"))
+                }
+                if (frame.path.isEmpty() || hasAsciiControlChar(frame.path)) {
+                    return Result.failure(IllegalArgumentException("invalid file request path"))
+                }
+                writeString16(body, frame.paneId)
+                writeString16(body, frame.path)
+                writeU64(body, frame.requestId)
+                TYPE_FILE_OPEN_REQUEST
+            }
+            is RemoteWireFrame.FileAck -> {
+                if (!WireUtf8.isCanonicalUuid(frame.transferId)) {
+                    return Result.failure(IllegalArgumentException("invalid transferId"))
+                }
+                if (hasAsciiControlChar(frame.reason) ||
+                    frame.reason.toByteArray(Charsets.UTF_8).size > MAX_REMOTE_FILE_REASON_BYTES
+                ) {
+                    return Result.failure(IllegalArgumentException("invalid file ack reason"))
+                }
+                writeString16(body, frame.transferId)
+                body.write(frame.status.wireValue)
+                writeU32(body, frame.nextChunkIndex)
+                writeString16(body, frame.reason)
+                TYPE_FILE_ACK
             }
             else -> return Result.failure(IllegalArgumentException("unsupported outbound frame"))
         }
@@ -397,6 +482,77 @@ object WireFrameCodec {
                         body = textBody,
                         eventId = eventId
                     )
+                }
+                TYPE_FILE_OPEN_REQUEST -> {
+                    val paneId = readString16(bb)
+                    if (paneId.isNotEmpty() && !WireUtf8.isCanonicalUuid(paneId)) {
+                        return Result.failure(IllegalArgumentException("invalid file request paneId"))
+                    }
+                    val path = readString16StrictUtf8(bb, 4096)
+                    if (path.isEmpty() || hasAsciiControlChar(path)) {
+                        return Result.failure(IllegalArgumentException("invalid file request path"))
+                    }
+                    val reqId = bb.long
+                    RemoteWireFrame.FileOpenRequest(paneId, path, reqId)
+                }
+                TYPE_FILE_OFFER -> {
+                    val transferId = readString16(bb)
+                    if (!WireUtf8.isCanonicalUuid(transferId)) {
+                        return Result.failure(IllegalArgumentException("invalid transferId"))
+                    }
+                    val reqId = bb.long
+                    val filename = readString16StrictUtf8(bb, MAX_REMOTE_FILE_NAME_BYTES)
+                    if (!isSafeRemoteFilename(filename)) {
+                        return Result.failure(IllegalArgumentException("unsafe filename"))
+                    }
+                    val mime = readString16StrictUtf8(bb, MAX_REMOTE_FILE_MIME_BYTES)
+                    if (mime.isEmpty() || mime.any { it.code <= 0x20 || it.code >= 0x7F }) {
+                        return Result.failure(IllegalArgumentException("invalid mime type"))
+                    }
+                    val size = bb.long
+                    if (size < 0L || size > MAX_REMOTE_FILE_BYTES) {
+                        return Result.failure(IllegalArgumentException("file exceeds 16 MiB cap"))
+                    }
+                    val codec = bb.get().toInt() and 0xFF
+                    if (codec != CODEC_RAW && codec != CODEC_ZLIB) {
+                        return Result.failure(IllegalArgumentException("unsupported codec"))
+                    }
+                    val sha = ByteArray(32)
+                    if (bb.remaining() < 32) {
+                        return Result.failure(IllegalArgumentException("truncated sha256"))
+                    }
+                    bb.get(sha)
+                    RemoteWireFrame.FileOffer(transferId, reqId, filename, mime, size, codec, sha)
+                }
+                TYPE_FILE_CHUNK -> {
+                    val transferId = readString16(bb)
+                    if (!WireUtf8.isCanonicalUuid(transferId)) {
+                        return Result.failure(IllegalArgumentException("invalid transferId"))
+                    }
+                    val idx = bb.int
+                    val isLastRaw = bb.get().toInt() and 0xFF
+                    if (isLastRaw > 1) {
+                        return Result.failure(IllegalArgumentException("invalid boolean byte"))
+                    }
+                    val data = readBytes32(bb)
+                    if (data.size > MAX_REMOTE_FILE_CHUNK_BYTES) {
+                        return Result.failure(IllegalArgumentException("file chunk exceeds cap"))
+                    }
+                    RemoteWireFrame.FileChunk(transferId, idx, isLastRaw == 1, data)
+                }
+                TYPE_FILE_ACK -> {
+                    val transferId = readString16(bb)
+                    if (!WireUtf8.isCanonicalUuid(transferId)) {
+                        return Result.failure(IllegalArgumentException("invalid transferId"))
+                    }
+                    val status = RemoteWireFrame.FileAckStatus.fromWire(bb.get().toInt() and 0xFF)
+                        ?: return Result.failure(IllegalArgumentException("invalid file ack status"))
+                    val nextIdx = bb.int
+                    val reason = readString16StrictUtf8(bb, MAX_REMOTE_FILE_REASON_BYTES)
+                    if (hasAsciiControlChar(reason)) {
+                        return Result.failure(IllegalArgumentException("control char in file ack reason"))
+                    }
+                    RemoteWireFrame.FileAck(transferId, status, nextIdx, reason)
                 }
                 else -> return Result.failure(IllegalArgumentException("unexpected inbound frame $rawType"))
             }
