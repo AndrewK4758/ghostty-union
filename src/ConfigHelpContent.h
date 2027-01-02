@@ -2,7 +2,7 @@
 
 #include "AppConfig.h"
 #include "KeybindRegistry.h"
-#include "Theme.h"
+#include "ThemePalette.h"
 
 #include <QList>
 #include <QString>
