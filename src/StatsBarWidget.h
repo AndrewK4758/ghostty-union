@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AppConfig.h"
+#include "StatsBarTelemetry.h"
 #include "VpnTypes.h"
 
 #include <QHash>
@@ -42,29 +43,9 @@ class StatsBarWidget final : public QWidget {
     Q_OBJECT
 
 public:
-    struct GpuDescriptor {
-        QString prefix;
-        QString name;
-        QString tag;
-        bool hasPower = true;
-    };
-
-    struct VpnInterfaceCandidate {
-        QString name;        // OS interface name (e.g. "wg-andrew", "home-lan", "btg", "utun3")
-        QString displayName; // Friendly display name (e.g. Windows adapter Alias or OS name)
-        QString description; // Platform driver/devtype hint (Linux uevent DEVTYPE / "tun", Windows Description)
-        QString ipv4;        // IPv4 address string
-        bool isUp = false;
-        bool isRunning = false;
-        bool isPointToPoint = false;
-        bool isLoopback = false;
-    };
-
-    struct ActiveVpnInfo {
-        QString interfaceName;
-        QString ipv4;
-        [[nodiscard]] bool isActive() const { return !ipv4.isEmpty(); }
-    };
+    using GpuDescriptor = GhosttyUnionTelemetry::GpuDescriptor;
+    using VpnInterfaceCandidate = GhosttyUnionTelemetry::VpnInterfaceCandidate;
+    using ActiveVpnInfo = GhosttyUnionTelemetry::ActiveVpnInfo;
 
     struct TelemetrySnapshot {
         QString cpuText;
