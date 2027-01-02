@@ -57,6 +57,59 @@ final class SessionStateMachineTests: XCTestCase {
         func currentRenderFrame() -> RenderFrame { .empty }
     }
 
+    private func makeRawPaneDeltaFrame(paneId: String, seq: UInt64, codec: UInt8, data: Data) -> Data {
+        var body = Data()
+        let paneUtf8 = Array(paneId.utf8)
+        body.append(UInt8((paneUtf8.count >> 8) & 0xFF))
+        body.append(UInt8(paneUtf8.count & 0xFF))
+        body.append(contentsOf: paneUtf8)
+        for shift in stride(from: 56, through: 0, by: -8) {
+            body.append(UInt8((seq >> shift) & 0xFF))
+        }
+        body.append(codec)
+        let dLen = UInt32(data.count)
+        body.append(UInt8((dLen >> 24) & 0xFF))
+        body.append(UInt8((dLen >> 16) & 0xFF))
+        body.append(UInt8((dLen >> 8) & 0xFF))
+        body.append(UInt8(dLen & 0xFF))
+        body.append(data)
+
+        var out = Data(capacity: 5 + body.count)
+        out.append(WireFrameCodec.typePaneDelta)
+        let bLen = UInt32(body.count)
+        out.append(UInt8((bLen >> 24) & 0xFF))
+        out.append(UInt8((bLen >> 16) & 0xFF))
+        out.append(UInt8((bLen >> 8) & 0xFF))
+        out.append(UInt8(bLen & 0xFF))
+        out.append(body)
+        return out
+    }
+
+    private func extractPaneInputPayload(_ raw: Data) -> Data? {
+        let bytes = [UInt8](raw)
+        guard bytes.count >= 5, bytes[0] == WireFrameCodec.typePaneInput else { return nil }
+        let bodyLen = Int(
+            (UInt32(bytes[1]) << 24) | (UInt32(bytes[2]) << 16) |
+            (UInt32(bytes[3]) << 8) | UInt32(bytes[4])
+        )
+        guard bytes.count == 5 + bodyLen else { return nil }
+        var off = 5
+        guard off + 2 <= bytes.count else { return nil }
+        let paneLen = (Int(bytes[off]) << 8) | Int(bytes[off + 1])
+        off += 2 + paneLen
+        guard off + 2 <= bytes.count else { return nil }
+        let instLen = (Int(bytes[off]) << 8) | Int(bytes[off + 1])
+        off += 2 + instLen + 8 // clientInstanceId + clientInputSeq (u64)
+        guard off + 4 <= bytes.count else { return nil }
+        let dataLen = Int(
+            (UInt32(bytes[off]) << 24) | (UInt32(bytes[off + 1]) << 16) |
+            (UInt32(bytes[off + 2]) << 8) | UInt32(bytes[off + 3])
+        )
+        off += 4
+        guard off + dataLen == bytes.count else { return nil }
+        return Data(bytes[off..<(off + dataLen)])
+    }
+
     func testConnectsSendsIKReceivesWorkspaceAndRequestsCreateTab() {
         let transport = StubTransport()
         let bridge = StubBridge()
@@ -90,16 +143,18 @@ final class SessionStateMachineTests: XCTestCase {
         }
         XCTAssertEqual(op, .createTab)
 
-        guard case .success(let zDelta) = WireFrameCodec.encode(
-            .paneDelta(paneId: paneUuid, seq: 1, codec: WireFrameCodec.codecZlib, data: Data([0x78, 0x9C]))
-        ) else {
-            return XCTFail("delta encode failed")
-        }
+        let zDelta = makeRawPaneDeltaFrame(
+            paneId: paneUuid,
+            seq: 1,
+            codec: WireFrameCodec.codecZlib,
+            data: Data([0x78, 0x9C])
+        )
         sm.onBinaryMessage(zDelta)
         XCTAssertEqual(bridge.lastDecompressedCodec, WireFrameCodec.codecZlib)
 
         XCTAssertTrue(sm.sendClipboardPaste("ls\n", allowUnsafe: false))
-        guard case .success(.paneInput(_, _, _, let pasted)) = WireFrameCodec.decode(transport.lastSocket.sent.last!) else {
+        guard let sentPaste = transport.lastSocket.sent.last,
+              let pasted = extractPaneInputPayload(sentPaste) else {
             return XCTFail("Expected PaneInput frame for paste")
         }
         XCTAssertEqual(String(data: pasted, encoding: .utf8), "\u{1b}[200~ls\n\u{1b}[201~")
