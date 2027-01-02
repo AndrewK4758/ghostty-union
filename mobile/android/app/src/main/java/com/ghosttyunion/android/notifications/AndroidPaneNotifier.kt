@@ -17,7 +17,7 @@ import com.ghosttyunion.android.R
 
 class AndroidPaneNotifier(
     private val context: Context
-) {
+) : PaneNotifier {
     private val appContext = context.applicationContext
     private val manager =
         appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -49,7 +49,7 @@ class AndroidPaneNotifier(
         manager.createNotificationChannel(attentionChannel)
     }
 
-    fun hasPermission(): Boolean {
+    override fun hasPermission(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
         return ContextCompat.checkSelfPermission(
             appContext,
@@ -57,7 +57,7 @@ class AndroidPaneNotifier(
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun post(alert: PaneAlert) {
+    override fun post(alert: PaneAlert) {
         if (!hasPermission()) return
         val intent = Intent(appContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -102,7 +102,7 @@ class AndroidPaneNotifier(
         }
     }
 
-    fun cancelForPane(paneId: String) {
+    override fun cancelForPane(paneId: String) {
         val compat = NotificationManagerCompat.from(appContext)
         compat.cancel(PaneNotificationPolicy.notificationId(paneId, AlertChannel.ACTION_FINISHED))
         compat.cancel(PaneNotificationPolicy.notificationId(paneId, AlertChannel.NEEDS_ATTENTION))
