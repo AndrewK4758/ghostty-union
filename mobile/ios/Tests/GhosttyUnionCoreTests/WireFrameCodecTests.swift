@@ -57,7 +57,8 @@ final class WireFrameCodecTests: XCTestCase {
         }
 
         XCTAssertTrue(WireFrameCodec.isRemoteWireFrameType(0x11))
-        XCTAssertFalse(WireFrameCodec.isRemoteWireFrameType(0x12))
+        XCTAssertTrue(WireFrameCodec.isRemoteWireFrameType(0x15))
+        XCTAssertFalse(WireFrameCodec.isRemoteWireFrameType(0x16))
         guard case .success(let notifBytes) = WireFrameCodec.encode(
             .paneNotification(
                 paneId: uuid,
@@ -80,5 +81,43 @@ final class WireFrameCodecTests: XCTestCase {
         XCTAssertEqual(nt, "Command failed")
         XCTAssertEqual(nb, "make test")
         XCTAssertEqual(neid, 77)
+    }
+
+    func testFileTransferFramesAndLinkDetector() {
+        let txId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        XCTAssertTrue(WireFrameCodec.isSafeRemoteFilename("report.html"))
+        XCTAssertFalse(WireFrameCodec.isSafeRemoteFilename("../secret.env"))
+        XCTAssertFalse(WireFrameCodec.isSafeRemoteFilename("dir/file.txt"))
+
+        guard case .success(let reqBytes) = WireFrameCodec.encode(
+            .fileOpenRequest(paneId: uuid, path: "/tmp/report.html", requestId: 5)
+        ) else {
+            return XCTFail("FileOpenRequest encode failed")
+        }
+        XCTAssertEqual(reqBytes.first, WireFrameCodec.typeFileOpenRequest)
+
+        guard case .success(let ackBytes) = WireFrameCodec.encode(
+            .fileAck(transferId: txId, status: .chunkAck, nextChunkIndex: 2, reason: "")
+        ),
+              case .success(.fileAck(let decodedTx, let status, let nextIdx, let reason)) =
+                WireFrameCodec.decode(ackBytes) else {
+            return XCTFail("FileAck round-trip failed")
+        }
+        XCTAssertEqual(decodedTx, txId)
+        XCTAssertEqual(status, .chunkAck)
+        XCTAssertEqual(nextIdx, 2)
+        XCTAssertEqual(reason, "")
+
+        let line = "open \"/tmp/report.html:12:3\","
+        let cells = line.enumerated().map { idx, ch in
+            RenderCell(row: 0, col: UInt16(idx), spanCols: 1, styleFlags: 0, fgArgb: 0xFFFFFFFF, bgArgb: 0xFF000000, text: String(ch))
+        }
+        let frame = RenderFrame(
+            cols: 40, rows: 4, defaultBgArgb: 0xFF000000, defaultFgArgb: 0xFFFFFFFF,
+            cursorArgb: 0xFFFFFFFF, cursorX: 0, cursorY: 0, cursorVisible: true, cursorStyle: 0,
+            modeFlags: 0, cells: cells
+        )
+        XCTAssertEqual(TerminalFileLinkDetector.extractFilePathAt(frame: frame, col: 10, row: 0), "/tmp/report.html:12:3")
+        XCTAssertEqual(TerminalFileLinkDetector.displayBasename("/tmp/report.html:12:3"), "report.html")
     }
 }

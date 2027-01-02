@@ -44,7 +44,8 @@ MobileHandoffController::MobileHandoffController(QString socketPathOverride,
                         static_cast<uint32_t>(m_config->mobile.idleTimeoutMinutes),
                         m_config->session.daemonEnabled,
                         m_config->mobile.allowRemotePaneManage,
-                        m_config->mobile.directListen);
+                        m_config->mobile.directListen,
+                        m_config->mobile.allowRemoteFileOpen);
                 }
             });
 

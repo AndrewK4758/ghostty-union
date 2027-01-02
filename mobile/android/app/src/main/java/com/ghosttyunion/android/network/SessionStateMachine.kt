@@ -10,7 +10,132 @@ import com.ghosttyunion.android.model.ObservabilityEvent
 import com.ghosttyunion.android.model.ObservabilitySeamType
 import com.ghosttyunion.android.model.PairedHostProfile
 import com.ghosttyunion.android.model.PaneSummary
+import com.ghosttyunion.android.nativebridge.CompletedRemoteFile
+import com.ghosttyunion.android.nativebridge.FileReceiverStepResult
+import com.ghosttyunion.android.nativebridge.NativeFileReceiverBridge
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.util.UUID
+import java.util.zip.Inflater
+
+internal class JvmFileReceiverBridge : NativeFileReceiverBridge {
+    private class Active(
+        val transferId: String,
+        val requestId: Long,
+        val filename: String,
+        val mimeType: String,
+        val uncompressedSize: Long,
+        val codec: Int,
+        val expectedSha256: ByteArray
+    ) {
+        var expectedIndex = 0
+        val out = ByteArrayOutputStream()
+        val digest = MessageDigest.getInstance("SHA-256")
+        val inflater = if (codec == WireFrameCodec.CODEC_ZLIB) Inflater() else null
+    }
+
+    private var active: Active? = null
+
+    override fun onOffer(
+        transferId: String,
+        requestId: Long,
+        filename: String,
+        mimeType: String,
+        uncompressedSize: Long,
+        codec: Int,
+        sha256: ByteArray
+    ): ByteArray? {
+        if (!WireFrameCodec.isSafeRemoteFilename(filename) ||
+            uncompressedSize < 0L || uncompressedSize > WireFrameCodec.MAX_REMOTE_FILE_BYTES ||
+            (codec != WireFrameCodec.CODEC_RAW && codec != WireFrameCodec.CODEC_ZLIB)
+        ) {
+            return WireFrameCodec.encode(
+                RemoteWireFrame.FileAck(transferId, RemoteWireFrame.FileAckStatus.REJECTED, 0, "rejected_offer")
+            ).getOrNull()
+        }
+        reset()
+        active = Active(transferId, requestId, filename, mimeType, uncompressedSize, codec, sha256.copyOf())
+        return WireFrameCodec.encode(
+            RemoteWireFrame.FileAck(transferId, RemoteWireFrame.FileAckStatus.ACCEPT, 0, "")
+        ).getOrNull()
+    }
+
+    override fun onChunk(
+        transferId: String,
+        chunkIndex: Int,
+        isLast: Boolean,
+        data: ByteArray
+    ): FileReceiverStepResult? {
+        val tx = active ?: return reject(transferId, "unknown_transfer_id")
+        if (tx.transferId != transferId || chunkIndex != tx.expectedIndex) {
+            reset()
+            return reject(transferId, "chunk_index_mismatch")
+        }
+        try {
+            if (tx.codec == WireFrameCodec.CODEC_RAW) {
+                if (tx.out.size().toLong() + data.size > WireFrameCodec.MAX_REMOTE_FILE_BYTES) {
+                    reset()
+                    return reject(transferId, "file_exceeds_16mib_limit")
+                }
+                tx.out.write(data)
+                tx.digest.update(data)
+            } else {
+                val inf = tx.inflater ?: return reject(transferId, "inflater_missing")
+                inf.setInput(data)
+                val scratch = ByteArray(16384)
+                while (!inf.needsInput() && !inf.finished()) {
+                    val n = inf.inflate(scratch)
+                    if (n == 0) break
+                    if (tx.out.size().toLong() + n > WireFrameCodec.MAX_REMOTE_FILE_BYTES) {
+                        reset()
+                        return reject(transferId, "file_exceeds_16mib_limit")
+                    }
+                    tx.out.write(scratch, 0, n)
+                    tx.digest.update(scratch, 0, n)
+                }
+            }
+            tx.expectedIndex++
+            if (!isLast) {
+                val ack = WireFrameCodec.encode(
+                    RemoteWireFrame.FileAck(transferId, RemoteWireFrame.FileAckStatus.CHUNK_ACK, tx.expectedIndex, "")
+                ).getOrNull() ?: return null
+                return FileReceiverStepResult(ack, null)
+            }
+            val actualSha = tx.digest.digest()
+            val bytes = tx.out.toByteArray()
+            val ok = bytes.size.toLong() == tx.uncompressedSize &&
+                MessageDigest.isEqual(actualSha, tx.expectedSha256)
+            if (!ok) {
+                reset()
+                return reject(transferId, "checksum_mismatch")
+            }
+            val completed = CompletedRemoteFile(tx.transferId, tx.requestId, tx.filename, tx.mimeType, bytes)
+            val nextIdx = tx.expectedIndex
+            reset()
+            val ack = WireFrameCodec.encode(
+                RemoteWireFrame.FileAck(transferId, RemoteWireFrame.FileAckStatus.COMPLETED, nextIdx, "")
+            ).getOrNull() ?: return null
+            return FileReceiverStepResult(ack, completed)
+        } catch (_: Exception) {
+            reset()
+            return reject(transferId, "inflate_failed")
+        }
+    }
+
+    private fun reject(transferId: String, reason: String): FileReceiverStepResult? {
+        val ack = WireFrameCodec.encode(
+            RemoteWireFrame.FileAck(transferId, RemoteWireFrame.FileAckStatus.REJECTED, 0, reason)
+        ).getOrNull() ?: return null
+        return FileReceiverStepResult(ack, null)
+    }
+
+    override fun reset() {
+        try { active?.inflater?.end() } catch (_: Exception) {}
+        active = null
+    }
+
+    override fun close() = reset()
+}
 
 class SessionStateMachine(
     private val transportFactory: RelayTransportFactory,
@@ -20,7 +145,8 @@ class SessionStateMachine(
     private val clockUtcSec: () -> Long = { System.currentTimeMillis() / 1000L },
     val inputQueue: InputDedupQueue = InputDedupQueue(),
     reconnectScheduler: ReconnectScheduler = ExecutorReconnectScheduler(),
-    private val pauseOnScreenOff: () -> Boolean = { true }
+    private val pauseOnScreenOff: () -> Boolean = { true },
+    internal val fileReceiver: NativeFileReceiverBridge = JvmFileReceiverBridge()
 ) {
     internal var activeProfile: PairedHostProfile? = null
     internal var primary: SessionSlot? = null
@@ -42,8 +168,12 @@ class SessionStateMachine(
     internal var pendingReconnectFlushPane: String? = null
     internal var awaitingResyncTelemetryPane: String? = null
     internal val idleRedraw = IdlePromptRedrawTracker()
+    internal var fileTransferStatus: FileTransferUiState? = null
+    internal var activeFileName: String? = null
+    internal var activeFileTotalBytes: Long = 0L
 
     private var nextPingNonce: Long = 1L
+    private var nextFileRequestId: Long = 1L
     private val handler = SessionFrameHandler(this)
     internal val reconnect = SessionReconnectController(this, reconnectScheduler)
 
@@ -302,9 +432,42 @@ class SessionStateMachine(
     }
 
     @Synchronized
+    fun requestOpenFile(path: String): Boolean {
+        val slot = primary ?: return false
+        if (status != ConnectionStatus.CONNECTED || path.isBlank()) return false
+        val reqId = nextFileRequestId++
+        sendEncrypted(
+            slot,
+            RemoteWireFrame.FileOpenRequest(
+                paneId = activePaneId.orEmpty(),
+                path = path,
+                requestId = reqId
+            )
+        )
+        fileTransferStatus = FileTransferUiState(
+            filename = path.substringAfterLast('/'),
+            receivedBytes = 0L,
+            totalBytes = 0L,
+            error = null
+        )
+        publishUi()
+        return true
+    }
+
+    @Synchronized
+    fun dismissFileTransferStatus() {
+        fileTransferStatus = null
+        publishUi()
+    }
+
+    @Synchronized
     fun disconnect() {
         reconnect.resetForNewSession()
         closeAllSockets()
+        fileReceiver.reset()
+        fileTransferStatus = null
+        activeFileName = null
+        activeFileTotalBytes = 0L
         activeProfile = null
         activeTransportMode = ActiveTransportMode.NONE
         pausedForScreenOff = false
@@ -313,12 +476,14 @@ class SessionStateMachine(
         idleRedraw.clear()
         status = ConnectionStatus.DISCONNECTED
         statusDetail = ""
+        callbacks.onClearSharedFiles()
         publishUi()
     }
 
     @Synchronized
     fun close() {
         disconnect()
+        fileReceiver.close()
         reconnect.shutdown()
     }
 
@@ -333,7 +498,8 @@ class SessionStateMachine(
         currentEpoch = primary?.epoch ?: 0L,
         lastErrorReason = lastErrorReason,
         activeHostId = activeProfile?.hostId,
-        activeTransportMode = activeTransportMode
+        activeTransportMode = activeTransportMode,
+        fileTransferStatus = fileTransferStatus
     )
 
     internal fun currentUtcSec(): Long = clockUtcSec()

@@ -131,7 +131,7 @@ private:
     proto::StreamingSnapshotInflater inflater_;
 };
 
-// Wire frame helpers restricting all remote traffic to 0x01..0x11.
+// Wire frame helpers restricting all remote traffic to 0x01..0x15.
 proto::Result<std::vector<uint8_t>> encodePaneAttachBridge(
     std::string_view pane_id,
     uint64_t last_seen_seq,
@@ -165,6 +165,17 @@ proto::Result<std::vector<uint8_t>> encodePaneManageBridge(
 
 proto::Result<std::vector<uint8_t>> encodePaneNotificationBridge(
     const proto::PaneNotificationFrame &frame);
+
+proto::Result<std::vector<uint8_t>> encodeFileOpenRequestBridge(
+    std::string_view pane_id,
+    std::string_view path,
+    uint64_t request_id);
+
+proto::Result<std::vector<uint8_t>> encodeFileAckBridge(
+    std::string_view transfer_id,
+    proto::FileAckStatus status,
+    uint32_t next_chunk_index,
+    std::string_view reason);
 
 proto::Result<std::vector<uint8_t>> encodePingBridge(uint64_t nonce);
 proto::Result<std::vector<uint8_t>> encodePongBridge(uint64_t nonce);

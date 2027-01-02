@@ -83,6 +83,26 @@ final class NativeBridgeIntegrationTests: XCTestCase {
         }
         XCTAssertEqual(nativeParsed, parsed)
         XCTAssertNotNil(bridge.createSnapshotAssembler())
+        guard let receiver = bridge.createFileReceiver() else {
+            return XCTFail("createFileReceiver() returned nil")
+        }
+        // SHA-256 of "ok" (2 bytes): 2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df
+        let okBytes = Data("ok".utf8)
+        let okSha = Data([
+            0x26, 0x89, 0x36, 0x7b, 0x20, 0x5c, 0x16, 0xce,
+            0x32, 0xed, 0x42, 0x00, 0x94, 0x2b, 0x8b, 0x8b,
+            0x1e, 0x26, 0x2d, 0xfc, 0x70, 0xd9, 0xbc, 0x9f,
+            0xbc, 0x77, 0xc4, 0x96, 0x99, 0xa4, 0xf1, 0xdf,
+        ])
+        let txId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        let offerAck = receiver.onOffer(
+            transferId: txId, requestId: 1, filename: "ok.txt", mimeType: "text/plain",
+            uncompressedSize: UInt64(okBytes.count), codec: WireFrameCodec.codecRaw, sha256: okSha
+        )
+        XCTAssertNotNil(offerAck)
+        let step = receiver.onChunk(transferId: txId, chunkIndex: 0, isLast: true, data: okBytes)
+        XCTAssertEqual(step?.completedFile?.filename, "ok.txt")
+        XCTAssertEqual(step?.completedFile?.payload, okBytes)
         XCTAssertEqual(bridge.decompressDelta(Data("raw".utf8), codec: WireFrameCodec.codecRaw), Data("raw".utf8))
     }
 }

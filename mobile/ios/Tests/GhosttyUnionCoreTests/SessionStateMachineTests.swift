@@ -43,6 +43,96 @@ final class SessionStateMachineTests: XCTestCase {
             StubNoise()
         }
         func createTerminal(cols: UInt16, rows: UInt16) -> TerminalBridgeHandle? { StubTerminal() }
+        func createFileReceiver() -> FileReceiverBridgeHandle? { StubFileReceiver() }
+    }
+
+    private final class StubFileReceiver: FileReceiverBridgeHandle {
+        private var buf = Data()
+        private var filename = ""
+        private var mime = ""
+        private var txId = ""
+        private var reqId: UInt64 = 0
+
+        func onOffer(
+            transferId: String,
+            requestId: UInt64,
+            filename: String,
+            mimeType: String,
+            uncompressedSize: UInt64,
+            codec: UInt8,
+            sha256: Data
+        ) -> Data? {
+            txId = transferId
+            reqId = requestId
+            self.filename = filename
+            mime = mimeType
+            buf = Data()
+            guard case .success(let ack) = WireFrameCodec.encode(
+                .fileAck(transferId: transferId, status: .accept, nextChunkIndex: 0, reason: "")
+            ) else { return nil }
+            return ack
+        }
+
+        func onChunk(
+            transferId: String,
+            chunkIndex: UInt32,
+            isLast: Bool,
+            data: Data
+        ) -> FileReceiverStepOutput? {
+            buf.append(data)
+            let status: FileAckStatus = isLast ? .completed : .chunkAck
+            guard case .success(let ack) = WireFrameCodec.encode(
+                .fileAck(transferId: transferId, status: status, nextChunkIndex: chunkIndex + 1, reason: "")
+            ) else { return nil }
+            let completed: CompletedRemoteFileInfo? = isLast
+                ? CompletedRemoteFileInfo(transferId: txId, requestId: reqId, filename: filename, mimeType: mime, payload: buf)
+                : nil
+            return FileReceiverStepOutput(ackFrame: ack, completedFile: completed)
+        }
+
+        func reset() { buf = Data() }
+    }
+
+    private final class FileCaptureDelegate: SessionStateDelegate {
+        var receivedUrl: URL?
+        var cleared = false
+        func sessionDidUpdate(_ snapshot: SessionSnapshot) {}
+        func sessionDidPair(_ host: PairedHostRecord) {}
+        func sessionDidReceiveFile(url: URL, filename: String, mimeType: String) {
+            receivedUrl = url
+        }
+        func sessionDidClearSharedFiles() {
+            cleared = true
+        }
+    }
+
+    private func makeRawFileOfferFrame(txId: String, reqId: UInt64, filename: String, mime: String, size: UInt64, codec: UInt8, sha: Data) -> Data {
+        var body = Data()
+        func u16(_ v: UInt16) { body.append(UInt8(v >> 8)); body.append(UInt8(v & 0xFF)) }
+        func u64(_ v: UInt64) { for s in stride(from: 56, through: 0, by: -8) { body.append(UInt8((v >> s) & 0xFF)) } }
+        func str16(_ s: String) { let b = Array(s.utf8); u16(UInt16(b.count)); body.append(contentsOf: b) }
+        str16(txId); u64(reqId); str16(filename); str16(mime); u64(size); body.append(codec); body.append(sha)
+        var out = Data([WireFrameCodec.typeFileOffer])
+        let len = UInt32(body.count)
+        out.append(contentsOf: [UInt8((len >> 24) & 0xFF), UInt8((len >> 16) & 0xFF), UInt8((len >> 8) & 0xFF), UInt8(len & 0xFF)])
+        out.append(body)
+        return out
+    }
+
+    private func makeRawFileChunkFrame(txId: String, idx: UInt32, isLast: Bool, data: Data) -> Data {
+        var body = Data()
+        let idBytes = Array(txId.utf8)
+        body.append(UInt8(idBytes.count >> 8)); body.append(UInt8(idBytes.count & 0xFF)); body.append(contentsOf: idBytes)
+        body.append(contentsOf: [UInt8((idx >> 24) & 0xFF), UInt8((idx >> 16) & 0xFF), UInt8((idx >> 8) & 0xFF), UInt8(idx & 0xFF)])
+        body.append(isLast ? 1 : 0)
+        let dLen = UInt32(data.count)
+        body.append(contentsOf: [UInt8((dLen >> 24) & 0xFF), UInt8((dLen >> 16) & 0xFF), UInt8((dLen >> 8) & 0xFF), UInt8(dLen & 0xFF)])
+        body.append(data)
+        var out = Data([WireFrameCodec.typeFileChunk])
+        let len = UInt32(body.count)
+        out.append(contentsOf: [UInt8((len >> 24) & 0xFF), UInt8((len >> 16) & 0xFF), UInt8((len >> 8) & 0xFF), UInt8(len & 0xFF)])
+        out.append(body)
+        return out
     }
 
     private final class StubTerminal: TerminalBridgeHandle {
@@ -190,5 +280,47 @@ final class SessionStateMachineTests: XCTestCase {
             }
         }
         wait(for: [exp], timeout: 1.0)
+    }
+
+    func testFileTransferWritesSharedFileAndWipesOnDisconnect() {
+        let transport = StubTransport()
+        let bridge = StubBridge()
+        let delegate = FileCaptureDelegate()
+        let sm = SessionStateMachine(transportFactory: transport, nativeBridge: bridge, clockUtcSec: { 3300 })
+        sm.delegate = delegate
+        let host = PairedHostRecord(
+            hostId: "h1", hostName: "Desktop", relayUrl: "wss://relay.example.com",
+            admitHex64: String(repeating: "0", count: 64),
+            hostStaticPubB64Url: String(repeating: "A", count: 43),
+            roomSecretB64Url: String(repeating: "B", count: 43),
+            clientPrivateKeyB64Url: String(repeating: "C", count: 43),
+            clientPublicKeyB64Url: String(repeating: "D", count: 43),
+            pairedAtUtcSec: 100
+        )
+        sm.connect(host: host)
+        sm.onOpen()
+        let paneUuid = "11111111-2222-4333-8444-555555555555"
+        let pane = PaneSummary(paneId: paneUuid, title: "sh", cwd: "/", cols: 80, rows: 24, promptState: .waitingForInput, leaseHolder: .desktop, leaseEpoch: 1, alive: true)
+        guard case .success(let wsFrame) = WireFrameCodec.encode(.workspaceState([pane])) else {
+            return XCTFail("encode failed")
+        }
+        sm.onBinaryMessage(wsFrame)
+        XCTAssertTrue(sm.requestOpenFile(path: "/tmp/report.html"))
+        XCTAssertEqual(transport.lastSocket.sent.last?.first, WireFrameCodec.typeFileOpenRequest)
+
+        let txId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        let payload = Data("<h1>ok</h1>".utf8)
+        let sha = Data(repeating: 0x11, count: 32)
+        sm.onBinaryMessage(makeRawFileOfferFrame(txId: txId, reqId: 1, filename: "report.html", mime: "text/html", size: UInt64(payload.count), codec: WireFrameCodec.codecRaw, sha: sha))
+        sm.onBinaryMessage(makeRawFileChunkFrame(txId: txId, idx: 0, isLast: true, data: payload))
+        guard let url = delegate.receivedUrl else {
+            return XCTFail("Expected file URL callback")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertEqual(try? Data(contentsOf: url), payload)
+
+        sm.disconnect()
+        XCTAssertTrue(delegate.cleared)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 }

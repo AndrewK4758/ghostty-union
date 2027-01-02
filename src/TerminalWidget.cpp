@@ -4371,6 +4371,20 @@ void TerminalWidget::showContextMenu(const QPointF &localPos, const QPoint &glob
             activateLink(ctxLink);
         });
 
+        if (ctxLink.isLocalFile && m_handoffController &&
+            m_handoffController->isCompiledWithHandoff() &&
+            m_handoffController->isDaemonConnected()) {
+            QAction *openOnPhoneAct = menu->addAction(
+                GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::OpenLink, cyanCol),
+                QStringLiteral("Open on Phone"));
+            connect(openOnPhoneAct, &QAction::triggered, this, [this, ctxLink]() {
+                if (m_handoffController) {
+                    QString err;
+                    (void)m_handoffController->sendFileToPhone(ctxLink.target, {}, &err);
+                }
+            });
+        }
+
         const QString copyLabel = ctxLink.isLocalFile ? QStringLiteral("Copy File Path") : QStringLiteral("Copy Link Address");
         QAction *copyLinkAct = menu->addAction(
             GhosttyUnionTheme::makeSolarForgeMenuIcon(GhosttyUnionTheme::MenuIcon::Copy, cyanCol),

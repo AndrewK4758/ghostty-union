@@ -60,6 +60,17 @@ import com.ghosttyunion.android.network.SessionUiSnapshot
 import com.ghosttyunion.android.storage.AccessoryBarMode
 import com.ghosttyunion.android.storage.TerminalDisplaySettings
 
+internal fun formatFileTransferError(code: String): String = when (code) {
+    "remote_file_open_disabled" -> "Remote file open is disabled on desktop ([mobile].allow_remote_file_open)"
+    "file_denied_by_policy" -> "Blocked by desktop secret-file policy"
+    "file_exceeds_16mib_limit" -> "File exceeds 16 MiB transfer limit"
+    "file_not_found" -> "File not found on desktop"
+    "not_a_regular_file" -> "Path is not a regular file"
+    "symlink_rejected" -> "Symlink rejected for safety"
+    "checksum_mismatch" -> "File integrity check failed"
+    else -> "File open failed: $code"
+}
+
 internal fun shouldShowRetryAction(status: ConnectionStatus): Boolean =
     status == ConnectionStatus.CONNECTING ||
         status == ConnectionStatus.RECONNECTING ||
@@ -110,6 +121,8 @@ fun SessionScreen(
     onOpenHostSwitcher: () -> Unit = {},
     bufferedPromptMode: Boolean = true,
     onBufferedPromptModeChange: (Boolean) -> Unit = {},
+    onRequestOpenFile: (String) -> Unit = {},
+    onDismissFileTransferStatus: () -> Unit = {},
     onDisconnect: () -> Unit
 ) {
     var composerText by remember { mutableStateOf("") }
@@ -117,6 +130,7 @@ fun SessionScreen(
     var workspaceSheetOpen by remember { mutableStateOf(false) }
     var historySheetOpen by remember { mutableStateOf(false) }
     var sheetFocusedTabId by remember { mutableStateOf<String?>(null) }
+    var pendingFileLink by remember(snapshot.activePaneId, snapshot.status) { mutableStateOf<String?>(null) }
     val inputFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusAndShowKeyboard: () -> Unit = {
@@ -182,6 +196,7 @@ fun SessionScreen(
                 onViewportDimensionsMeasured = onViewportDimensionsMeasured,
                 onDebouncedGridResize = onDebouncedResize,
                 onTapCanvas = focusAndShowKeyboard,
+                onDetectFileLink = { pendingFileLink = it },
                 onScrollToBottom = onScrollToBottom,
                 onCopySelection = onCopySelection
             )
@@ -194,6 +209,105 @@ fun SessionScreen(
                         .align(Alignment.Center)
                         .padding(horizontal = 24.dp)
                 )
+            }
+            val transferStatus = snapshot.fileTransferStatus
+            if (transferStatus != null) {
+                Surface(
+                    color = if (transferStatus.error != null) Color(0xEE3E1E24) else Color(0xEE1A1E27),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (transferStatus.error != null) Color(0xFFF87171) else Color(0xFF343E52)
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        val statusText = if (transferStatus.error != null) {
+                            formatFileTransferError(transferStatus.error)
+                        } else if (transferStatus.totalBytes > 0L) {
+                            val rxKb = transferStatus.receivedBytes / 1024L
+                            val totalKb = (transferStatus.totalBytes + 1023L) / 1024L
+                            "Receiving ${transferStatus.filename} ($rxKb/$totalKb KiB)"
+                        } else {
+                            "Requesting ${transferStatus.filename}..."
+                        }
+                        Text(
+                            text = statusText,
+                            color = if (transferStatus.error != null) Color(0xFFFCA5A5) else Color(0xFFE6E9EF),
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "×",
+                            color = Color(0xFF9AA4B2),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clickable(onClick = onDismissFileTransferStatus)
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+                }
+            }
+            val detectedLink = pendingFileLink
+            if (detectedLink != null && snapshot.status == ConnectionStatus.CONNECTED) {
+                Surface(
+                    color = Color(0xEE1A1E27),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SolarAccent),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Open ${TerminalFileLinkDetector.displayBasename(detectedLink)} on phone",
+                            color = Color(0xFFE6E9EF),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            color = SolarAccent,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.clickable {
+                                onRequestOpenFile(detectedLink)
+                                pendingFileLink = null
+                            }
+                        ) {
+                            Text(
+                                text = "Open",
+                                color = Color(0xFF111318),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "×",
+                            color = Color(0xFF9AA4B2),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clickable { pendingFileLink = null }
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+                }
             }
         }
 

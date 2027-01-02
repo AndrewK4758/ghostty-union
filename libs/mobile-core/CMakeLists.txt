@@ -28,6 +28,7 @@ add_library(ghostty-union-mobile-core STATIC
     src/TerminalBridge.cpp
     src/TerminalMouseEncoder.cpp
     src/TerminalRenderPacker.cpp
+    src/FileTransferBridge.cpp
     src/MobileSessionCore.cpp
     src/MobileCoreC.cpp
 )

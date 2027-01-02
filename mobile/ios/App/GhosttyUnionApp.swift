@@ -16,6 +16,13 @@ extension Color {
     }
 }
 
+struct PreviewedSharedFile: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL
+    let filename: String
+    let mimeType: String
+}
+
 enum AccessoryBarMode: String {
     case keys
     case arrows
@@ -34,6 +41,7 @@ final class SessionViewModel: ObservableObject, SessionStateDelegate {
     @Published var recordHistory = true
     @Published var allowScreenshots = false
     @Published var pairingError: String?
+    @Published var previewedFile: PreviewedSharedFile?
 
     private let hostStore = KeychainHostStore()
     private let historyKey = "ghostty_union_ios_command_history_v1"
@@ -75,6 +83,26 @@ final class SessionViewModel: ObservableObject, SessionStateDelegate {
                 self.savedHosts = next
             }
         }
+    }
+
+    nonisolated func sessionDidReceiveFile(url: URL, filename: String, mimeType: String) {
+        Task { @MainActor in
+            self.previewedFile = PreviewedSharedFile(url: url, filename: filename, mimeType: mimeType)
+        }
+    }
+
+    nonisolated func sessionDidClearSharedFiles() {
+        Task { @MainActor in
+            self.previewedFile = nil
+        }
+    }
+
+    func requestOpenFile(_ path: String) {
+        stateMachine.requestOpenFile(path: path)
+    }
+
+    func dismissFileTransferStatus() {
+        stateMachine.dismissFileTransferStatus()
     }
 
     func pair(uri: String) {
